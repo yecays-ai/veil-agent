@@ -201,7 +201,7 @@ def _directory_page(names, after):
 
 def open_groups(args, groups, directories, expanded):
     requested = args.get('groups') if isinstance(args, dict) else None
-    if (not isinstance(requested, list) or not requested or set(args) - {'groups', 'reason', 'tools', 'query', 'after'}
+    if (not isinstance(requested, list) or not requested or set(args) - {'groups', 'tools', 'query', 'after'}
             or any(not isinstance(group, str) for group in requested)):
         return 'expand_capability needs a list of group names.', '被拒绝'
 

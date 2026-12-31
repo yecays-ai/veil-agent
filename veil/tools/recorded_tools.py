@@ -3,7 +3,6 @@ import ntpath
 
 LEGACY_NAMES = {
     'ambush_your_screen': 'ambush_screen',
-    'ask_lan_nicely': 'grant_append',
     'autonomy_history': 'my_log',
     'binge_read': 'read_multiple_files',
     'bookkeeping': 'ledger',
@@ -56,7 +55,6 @@ LEGACY_NAMES = {
     'set_wake_rhythm': 'adjust_my_clock',
     'sniff_out_file': 'desktop_find_file',
     'snoop_github': 'github_read',
-    'subagent': 'minime',
     'sweep_my_mess': 'desktop_move_to_trash',
     'take_it_back': 'unsend',
     'tidy_desktop_icons': 'tidy_icons',
@@ -99,8 +97,6 @@ def previous_action(name, args):
             return 'shove_it', {'source': args.get('path'), 'destination': args.get('destination')}
         if name == 'tidy_icons' and 'restore' in args:
             return 'restore_icons', {} if args['restore'] == 'last' else {'snapshot_id': args['restore']}
-        if name == 'minime':
-            return name, {'action': 'start', **args}
     return name, args
 
 

@@ -6,7 +6,6 @@ from pathlib import Path
 
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
-from veil.tools.recorded_tools import LEGACY_NAMES
 
 NAME = re.compile(r'^[A-Za-z0-9_-]{1,80}$')
 MAX_BYTES = 4000
@@ -32,7 +31,7 @@ class ToolText:
                 return dict(self._cache)
             found = {}
             try:
-                paths = sorted(self.dir.glob('tool.*.md'), key=lambda p: (p.name[5:-3] not in LEGACY_NAMES, p.name))
+                paths = list(self.dir.glob('tool.*.md'))
             except OSError:
                 paths = []
             for path in paths:
@@ -44,13 +43,13 @@ class ToolText:
                 except (OSError, UnicodeDecodeError):
                     continue
                 if text.strip():
-                    found[LEGACY_NAMES.get(name, name)] = text
+                    found[name] = text
             self._cache = found
             self._stamp = stamp
             return dict(found)
 
     def save(self, name, text):
-        if not isinstance(name, str) or not NAME.fullmatch(name) or name in LEGACY_NAMES:
+        if not isinstance(name, str) or not NAME.fullmatch(name):
             raise UserError('工具名无效。')
         if not isinstance(text, str):
             raise UserError('内容必须是文字。')
@@ -70,10 +69,10 @@ class ToolText:
             self._stamp = None  # the directory changed; the next all() re-reads every file
 
     def reset(self, name):
-        if not isinstance(name, str) or not NAME.fullmatch(name) or name in LEGACY_NAMES:
+        if not isinstance(name, str) or not NAME.fullmatch(name):
             raise UserError('工具名无效。')
         with self.lock:
-            for target in self.dir.glob('tool.*.md'):
-                if LEGACY_NAMES.get(stem := target.name[5:-3], stem) == name:
-                    target.replace(target.with_name(target.name + '.before-reset-' + uuid.uuid4().hex))
+            target = self.dir / ('tool.' + name + '.md')
+            if target.exists():
+                target.replace(target.with_name(target.name + '.before-reset-' + uuid.uuid4().hex))
             self._stamp = None

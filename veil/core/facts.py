@@ -433,14 +433,6 @@ def _tool_call_key(row, index, legacy_id=None):
     return row.get('request_id'), call_id
 
 
-def tool_call_groups(rows, legacy_id=None):
-    calls = {}
-    for index, row in enumerate(rows):
-        if key := _tool_call_key(row, index, legacy_id):
-            calls.setdefault(key, []).append(row)
-    return calls.items()
-
-
 def tool_call_outcome(rows):
     start, terminal = {}, {}
     for row in rows:
@@ -464,9 +456,9 @@ def tool_call_outcome(rows):
 
 def tool_fact_rows(rows, *, newest_first=False):
     """Pair start and outcome; keep pre-execution metadata when the outcome is absent."""
-    calls = tool_call_groups(rows)
-    for _, call in reversed(calls) if newest_first else calls:
-        outcome, orphaned = tool_call_outcome(call)
+    history = ToolHistory(rows)
+    for key in reversed(history.calls) if newest_first else history.calls:
+        outcome, orphaned = history.outcome(key)
         if outcome:
             yield outcome, orphaned
 
@@ -482,11 +474,12 @@ class ToolHistory:
             # An unterminated last line can still change. Never cache it.
             return cls(rows + extra) if extra else cls(rows, ledger)
 
-    def __init__(self, rows, ledger=None):
-        self.rows, self.end = rows, len(rows)
+    def __init__(self, rows, ledger=None, *, legacy_id=None):
+        self.rows = rows if isinstance(rows, (list, tuple)) else list(rows)
+        self.end, self.legacy_id = len(self.rows), legacy_id
         start, self.calls = ledger.get('tool_calls', (0, {})) if ledger else (0, {})
         for i in range(start, self.end):
-            if key := _tool_call_key(rows[i], i):
+            if key := _tool_call_key(self.rows[i], i, legacy_id):
                 self.calls.setdefault(key, []).append(i)
         if ledger is not None:
             ledger['tool_calls'] = self.end, self.calls
@@ -497,7 +490,7 @@ class ToolHistory:
 
     def newest(self, *, before=None, indexed=False):
         for i in reversed(range(self.end if before is None else before)):
-            key = _tool_call_key(self.rows[i], i)
+            key = _tool_call_key(self.rows[i], i, self.legacy_id)
             if key and self.calls[key][0] == i:
                 row, orphaned = self.outcome(key)
                 if row:

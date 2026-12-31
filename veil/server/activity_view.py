@@ -3,8 +3,8 @@ from collections import Counter
 
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.core.agent_types import UserError
-from veil.core.facts import queued_delivery
-from veil.tools.tool_facts import tool_call_groups, tool_call_outcome, tool_display_state
+from veil.core.facts import ToolHistory, queued_delivery
+from veil.tools.tool_facts import tool_call_outcome, tool_display_state
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 
@@ -46,8 +46,9 @@ def tool_activity_snapshot(hub, limit=240):
     def legacy_id(row):
         return 'legacy:' + ':'.join(str(row.get(key, '')) for key in ('request_id', 'time', 'tool', 'path'))
 
-    calls = tool_call_groups(rows, legacy_id)
-    for index, ((request_id, call_id), call) in enumerate(calls):
+    calls = ToolHistory(rows, legacy_id=legacy_id).calls
+    for index, ((request_id, call_id), positions) in enumerate(calls.items()):
+        call = [rows[i] for i in positions]
         row, orphaned = tool_call_outcome(call)
         if not row:
             row = call[-1]

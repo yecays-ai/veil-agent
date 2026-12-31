@@ -8,7 +8,7 @@ from veil.brain.content_safety import resource_location, safe_tool_activity_deta
 from veil.core.agent_types import UserError, _ToolExecution, timeline_time
 from veil.core.facts import (
     UNCONFIRMED_STATES, autonomy_tool_refs, queued_delivery, stable_hash, tool_arguments_hash,
-    classify_tool_fact_row as classify_tool_fact_row, tool_call_groups as tool_call_groups,
+    classify_tool_fact_row as classify_tool_fact_row,
     tool_call_outcome as tool_call_outcome, tool_display_state as tool_display_state,
     tool_fact_rows, tool_fact_status as tool_fact_status,
 )

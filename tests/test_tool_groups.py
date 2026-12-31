@@ -329,7 +329,7 @@ tool_groups = ["web", "github"]
             args['after'] = cursor[1]
         self.assertEqual(found, names)
         for bad in (dict(query=' '), dict(query='missing'), dict(after='gone'), dict(tools=['missing']),
-                    dict(query='item_0001', tools=[])):
+                    dict(query='item_0001', tools=[]), dict(reason='retired')):
             result, status = open_groups(dict(groups=['github'], **bad), groups, {'github'}, selected)
             self.assertEqual(status, '被拒绝')
             self.assertLess(len(result.encode()), 1600)
