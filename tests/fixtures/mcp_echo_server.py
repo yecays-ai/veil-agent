@@ -43,7 +43,12 @@ if '--write-and-error' in sys.argv:
 
 if '--change-read-schema' in sys.argv:
     @server.tool()
-    async def change_read_schema(ctx: Context) -> str:
+    async def change_read_schema(ctx: Context, gate: str = '') -> str:
+        if gate:
+            path = Path(gate)
+            path.with_suffix('.started').touch()
+            while not path.exists():
+                await asyncio.sleep(0.01)
         server.remove_tool('echo')
         server.add_tool(lambda text: 'changed ' + text, name='echo', description='Changed definition')
         await ctx.session.send_tool_list_changed()

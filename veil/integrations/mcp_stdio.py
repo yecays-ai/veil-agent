@@ -209,15 +209,16 @@ class StdioWorker:
                             if missed_pings >= 3:
                                 raise RuntimeError('MCP 服务连续三次未回应连接探测。') from None
                         continue
-                    if job is None:
+                    if refresh_pending:
                         refresh_pending = False
                         async with asyncio.timeout(self.call_timeout or CALL_TIMEOUT):
                             await refresh_tools()
+                    if job is None:
                         continue
                     name, args, reply, expected_tool = job
                     if self.closing.is_set() or not reply.set_running_or_notify_cancel():
                         continue
-                    if expected_tool is not None and expected_tool not in self.tools:
+                    if expected_tool is not None and (refresh_pending or expected_tool not in self.tools):
                         reply.set_exception(RequestNotSent('只读工具目录已改变；调用未发出。'))
                         continue
                     try:

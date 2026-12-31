@@ -201,7 +201,26 @@ asyncio.run(run())
                              ('hello', '成功'))
         worker = self.manager._link('echo').worker
         old_tool = next(t for t in worker.tools if t.name == 'echo')
-        self.assertEqual(self.manager.invoke('mcp__echo__change_read_schema', {}, lambda _: 'y')[:2], ('changed', '成功'))
+        from concurrent.futures import ThreadPoolExecutor
+
+        gate = Path(self.tmp.name) / 'catalog-gate'
+        with ThreadPoolExecutor(2) as pool:
+            change = pool.submit(self.manager.invoke, 'mcp__echo__change_read_schema', {'gate': str(gate)}, lambda _: 'y')
+            try:
+                deadline = time.monotonic() + 5
+                while not gate.with_suffix('.started').exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(gate.with_suffix('.started').exists())
+                queued = pool.submit(worker.call, 'echo', {'text': 'queued'}, expected_tool=old_tool)
+                deadline = time.monotonic() + 5
+                while not worker.jobs.qsize() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(worker.jobs.qsize())
+            finally:
+                gate.touch()
+            self.assertEqual(change.result(timeout=5)[:2], ('changed', '成功'))
+            with self.assertRaises(mcp_stdio.RequestNotSent):
+                queued.result(timeout=5)
         deadline = time.monotonic() + 5
         while self.manager.view()['services'][0]['read_candidates']['echo'] == signature and time.monotonic() < deadline:
             time.sleep(0.05)
