@@ -1973,7 +1973,7 @@ daily_budget_cny = "2"
 
         create = {'action': 'create', 'title': 'Finish the fixture', 'goal': 'Write HTML'}
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
-        for existing in (True, False):
+        for existing in ('active', 'blocked', None):
             with self.subTest(existing=existing):
                 root = self.root / str(existing)
                 store = Store(root / 'data')
@@ -1995,12 +1995,12 @@ daily_budget_cny = "2"
                 activity.set(True)
                 controller = AutonomyController(chat, Hub('Test', activity))
                 if existing:
-                    chat.long_tasks.invoke('quest_update', create)
+                    chat.long_tasks.invoke('quest_update', {**create, 'status': existing})
                     goal = chat.long_tasks.read()
                     goal['updated_at'] = (datetime.now().astimezone() - timedelta(days=4)).isoformat()
                     chat.long_tasks._save(goal)
                     view = json.loads(chat.long_tasks.invoke('quest_check', {})[0])
-                    self.assertEqual((view['status'], view['updated_at']), ('active', goal['updated_at']))
+                    self.assertEqual((view['status'], view['updated_at']), (existing, goal['updated_at']))
                     self.assertIn(create['title'], controller._context().memory_query)
                 controller.run()
                 self.assertEqual(chat.long_tasks.read()['status'], 'paused')
