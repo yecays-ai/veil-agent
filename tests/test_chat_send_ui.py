@@ -1152,7 +1152,7 @@ class ChatSendUITests(unittest.TestCase):
                 notice.click()
                 expect(page.locator('[data-message-id="notice-source"]')).to_be_visible()
                 expect(page.get_by_text("A real archived note, not copied into the notice.", exact=True)).to_be_visible()
-                expect(page.locator('[data-message-id="voice-receipt"]').get_by_text('已完整听过 1 次')).to_be_visible()
+                expect(page.locator('[data-message-id="voice-receipt"]').get_by_text('已完整播放 1 次')).to_be_visible()
             self.assertTrue(request('/api/message/action', {'action': 'delete', 'message_id': 'notice-source'})['ok'])
             for page in (phone, desktop):
                 page.reload()

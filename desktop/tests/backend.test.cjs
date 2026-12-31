@@ -564,7 +564,7 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
     '/api/composing', '/api/voice', '/api/send', '/api/composing',
     '/api/composing', '/api/voice', '/api/send', '/api/composing',
   ]);
-  assert.equal(voice.getState().status, '监听中 · Hey Mira（上次已发送）');
+  assert.equal(voice.getState().status, '监听中 · Hey Mira（上次已提交，结果见聊天）');
   for (let i = 0; i < requests.length; i += 4) {
     assert.equal(requests[i].body.composing, true);
     assert.equal(requests[i + 1].body.data, 'd2F2');

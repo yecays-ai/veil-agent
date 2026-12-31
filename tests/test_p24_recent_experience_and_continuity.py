@@ -118,6 +118,34 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
             'media': {'filename': filename, 'mime': 'image/png', 'kind': 'image'},
         })
 
+    def test_search_reopens_my_sent_picture_from_the_snapshot(self):
+        import re
+        from veil.chat import bubbles
+        from veil.chat.attachment_utils import MediaFiles, inspect_attachment
+
+        files = MediaFiles(self.store.root / self.cfg.id / 'media')
+        self.chat.attachment_reader = lambda _: dict(inspect_attachment('kite.png', TINY_PNG), data=TINY_PNG)
+        self.chat.attachment_saver = files.save_attachment
+        self.assertEqual(bubbles.send_message(self.chat, {'text': 'Blue kite', 'file': 'lab/kite.png'}, 'send')[1], '成功')
+
+        def model(messages, **kwargs):
+            results = [m['content'] for m in messages if m['role'] == 'tool']
+            if not results:
+                args = {'keywords': ['kite']}
+            elif len(results) == 1:
+                args = {'message_id': re.search(r'\[(chat:[^\]]+)\] Blue kite', results[0]).group(1)}
+            else:
+                self.assertIn(TINY_DATA_URI, str(messages))
+                return _text_message('Reopened the saved image.'), 100, 10, 0
+            return _tool_message((str(len(results)), 'dig_back', args)), 100, 10, 0
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4},
+                      provider={**self.cfg.provider, 'max_input_tokens': 60000})
+        reopened = Chat(cfg, Store(self.store.root), self.budget, model,
+                        tools=test_chat._tool_fixture(invoke=Mock()), output=lambda _: None)
+        reopened.send('Look at the picture you shared.')
+        self.assertEqual(self.store.read(self.chat.path)[-1]['content'], 'Reopened the saved image.')
+
     def test_older_photos_roll_out_and_exact_chat_search_delivers_original(self):
         # The recalled file must have different bytes from every other fixture.
         a1 = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC')

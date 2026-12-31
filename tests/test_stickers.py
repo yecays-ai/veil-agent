@@ -42,7 +42,10 @@ class StickerTests(unittest.TestCase):
         sticker = self.library.add_bytes('p', 'a', PNG)
         self.assertEqual(self.library.rename_sticker(sticker['id'], 'b'), 'b')
         self.assertTrue(self.library.read_file(sticker['file']))
+        self.assertEqual(self.library.snapshot()['history']['[表情包：p/a]'], sticker['file'])
         self.library.delete_sticker(sticker['id'])
+        for old in ('a', 'b'):
+            self.assertNotEqual(self.library.add_bytes('p', old, PNG)['name'], old)
         self.assertIsNone(self.library.read_file(sticker['file']))
         self.library.delete_pack(pack['id'])
         self.assertEqual(self.library.snapshot(), {'packs': []})

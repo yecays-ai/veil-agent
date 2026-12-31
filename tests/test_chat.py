@@ -860,7 +860,13 @@ class ChatTests(unittest.TestCase):
         before = len(rows)
         bad, state, _ = bubbles.send_message(chat, json.dumps({'sticker': '丑猫/打人', 'text': 'x', 'done': 'yes'}), 'request-bad')
         self.assertEqual(state, '被拒绝')
-        self.assertEqual(len(self.store.read('test/chat.jsonl')), before)  # nothing half-sent
+        chat.attachment_reader = Mock(side_effect=ValueError('missing'))
+        chat.attachment_saver = Mock()
+        mixed = {'sticker': '丑猫/打人', 'text': 'story', 'file': 'lab/gone.txt'}
+        rejected, state, _ = bubbles.send_message(chat, mixed, 'missing-file')
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('nothing was sent', rejected)
+        self.assertEqual(len(self.store.read('test/chat.jsonl')), before)
 
     def test_windows_action_receives_only_the_chat_owner_fact_through_the_tool_directory(self):
         from contextlib import ExitStack

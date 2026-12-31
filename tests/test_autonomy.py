@@ -663,6 +663,29 @@ daily_budget_cny = "2"
         self.assertEqual(processing.processing_batches(reopened)['in1']['state'], 'replied')
         self.assertIsNone(reply_cadence._reply_request(reopened, 'now')['retry_batch'])
 
+    def test_composing_between_bubbles_reports_only_the_first_as_sent(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        self.activity.set(True)
+
+        def output(line):
+            self.hub.output(line)
+            if str(line).endswith(': first'):
+                self.hub.input_coordinator.set_composing(True)
+
+        self.hub.chat = chat = Chat(cfg, self.store, self.budget, self.model, output=output)
+        self.model.side_effect = [
+            (_tool_message(('one', 'bubble_up', {'text': 'first\nsecond'})), 100, 20, 0),
+            (_text_message('Done.'), 100, 20, 0),
+        ]
+        AutonomyController(chat, self.hub).run()
+        first, = self.store.read(chat.path)
+        receipt = self.store.read('test/tools.jsonl')[-1]
+        self.assertIn(first['message_id'], receipt['detail'])
+        self.assertIn('Queued, not delivered yet: 1', receipt['detail'])
+        self.hub.input_coordinator.set_composing(False)
+        self.hub._flush_autonomy_messages()
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['first', 'second'])
+
     def test_each_tool_receipt_tracks_only_its_own_queued_bubbles(self):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
         self.activity.set(True)

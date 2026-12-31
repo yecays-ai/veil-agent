@@ -127,6 +127,8 @@ def _bubble_messages(chat, args):
                 f'No sticker "{str(ref)[:80]}"; nothing was sent. {hint} '
                 'Use the stickers tool to list a pack, and copy "pack/name" exactly.'
             )
+        if not stickers.read_file(found['file']):
+            raise ValueError('That sticker file is unavailable. Nothing was sent.')
         marker = sticker_module.marker(found['pack'], found['name'])
         if has_text or 'capture_ref' in args or 'file' in args:
             prefix = {'text': marker}
@@ -178,7 +180,7 @@ def _publish_batch(chat, pieces, request_id, capture, done, queued):
     # Only the caption can own an attachment. Prepare it before queueing its sticker.
     staged = None
     tail = pieces[-1][0]
-    if chat.turn.autonomy and len(pieces) > 1 and ('file' in tail or 'capture_ref' in tail):
+    if len(pieces) > 1 and ('file' in tail or 'capture_ref' in tail):
         staged, error = _prepare_message(chat, tail, request_id, capture)
         if staged is None:
             return error

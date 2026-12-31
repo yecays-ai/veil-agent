@@ -28,6 +28,7 @@ export function StickerBubble({
   const [historicalUrl, setHistoricalUrl] = useState("");
   useEffect(() => {
     let current = true;
+    setHistoricalUrl("");
     if (sticker.file)
       void window.veilDesktop.stickerUrl(sticker.file).then((v) => { if (current) setHistoricalUrl(v); }).catch(() => {});
     return () => { current = false; };
@@ -41,7 +42,7 @@ export function StickerBubble({
       : "max-w-[160px] max-h-[160px] min-w-[124px] min-h-[124px] w-auto h-auto object-contain drop-shadow-sm";
   return (
     <div onContextMenu={onContextMenu} className="relative p-1 select-none transition-transform duration-150 hover:scale-[1.03] cursor-pointer" title={sticker.label}>
-      {src ? <img src={src} alt={sticker.label} loading="lazy" className={imgClass} /> : <span>{sticker.label}</span>}
+      {src ? <img src={src} alt={sticker.label} loading="lazy" className={imgClass} /> : <span>{sticker.label}（图片不可用）</span>}
     </div>
   );
 }

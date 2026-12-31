@@ -67,6 +67,7 @@ export type Snapshot = {
   message_action_busy?: boolean;
   supports_reply_to?: boolean;
   ready: boolean;
+  sticker_revision?: string;
   transcribing_voice?: boolean;
   pending?: number | null;
   stopped?: boolean;

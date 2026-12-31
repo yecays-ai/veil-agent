@@ -274,7 +274,7 @@ class InteractionAwarenessTests(unittest.TestCase):
                          {'play_state': 'complete', 'play_count': 2, 'transcript_viewed': True})
         history = [{'role': 'assistant', 'content': 'hello'}]
         project_open_state(chat, history, [row])
-        self.assertIn('Voice listened to 2 times', history[0]['content'])
+        self.assertIn('Completed voice playbacks by Lan: 2', history[0]['content'])
         self.assertIn('transcript viewed by Lan', history[0]['content'])
 
     def test_late_reaction_publication_cannot_overwrite_other_side(self):
@@ -443,7 +443,7 @@ class InteractionAwarenessTests(unittest.TestCase):
             search = next(t['function'] for t in tools if t['function']['name'] == 'dig_back')
             self.assertIn('message_id', search['parameters']['properties'])
             request = '\n'.join(str(m['content']) for m in messages)
-            ref = re.search(r'完整听了[^\n]+\[(chat:[^\]]+)\]', request).group(1)
+            ref = re.search(r'播完了[^\n]+\[(chat:[^\]]+)\]', request).group(1)
             lookup = ('look_up_voice', search['name'], {'message_id': ref})
             return _tool_message(lookup), 20, 10, 0, 'tool_calls'
 
@@ -480,13 +480,13 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertTrue(all(x['time'] for x in activity))
         chat.send('wake', autonomy=True, persist_user=False)
         request = '\n'.join(str(m['content']) for m in calls[0]['messages'])
-        self.assertIn('完整听了 Peter 的语音 [chat:a_voice]', request)
-        self.assertIn('又听了一遍 Peter 的语音 [chat:a_voice]', request)
+        self.assertIn('播完了 Peter 的语音 [chat:a_voice]', request)
+        self.assertIn('再次播完了 Peter 的语音 [chat:a_voice]', request)
         self.assertNotIn('Goodnight, sleep well.', request)
         self.assertNotIn('开始听', request)
         tool_result = next(m['content'] for m in calls[1]['messages'] if m['role'] == 'tool')
         self.assertIn('[chat:a_voice] Goodnight, sleep well.', tool_result)
-        self.assertIn('Voice listened to 2 times by Lan', tool_result)
+        self.assertIn('Completed voice playbacks by Lan: 2', tool_result)
         self.assertIn('transcript viewed by Lan', tool_result)
         self.assertIn('查看了', request)
         self.assertNotIn('without playing audio', request)
@@ -505,7 +505,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         visible = interaction.recent_interaction_activity(chat, after=chat.history_window['cutoff'])
         self.assertEqual([row['time'] for row in private_rows], [row['time'] for row in visible])
         timeline = '\n'.join(row['content'] for row in private_rows)
-        self.assertIn('又听了一遍 Peter 的语音', timeline)
+        self.assertIn('再次播完了 Peter 的语音', timeline)
         self.assertNotIn('Goodnight, sleep well.', timeline)
         self.assertIn('[chat:a_voice]', timeline)
         # Does not consume the 2-round chat window.
@@ -676,12 +676,17 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertTrue(any(r.get('origin') == 'interaction_activity' for r in chat.model_history_events))
 
     def test_voice_history_search_uses_persisted_transcript_and_marks_explicit_replay(self):
+        from tests.test_web import WebTests
         from veil.chat.chat_search import ChatHistoryResult
 
         chat, _ = _make_chat(self.root)
+        media_id = 'a' * 32
+        wav = chat.message_media.directory / (media_id + '.wav')
+        wav.parent.mkdir(parents=True, exist_ok=True)
+        wav.write_bytes(WebTests._silent_wav())
         chat.store.append(chat.path, {
             'role': 'user', 'content': '[voice message]', 'message_id': 'voice-send-media-1',
-            'time': '2026-12-23T09:00:00+00:00', 'media': {'id': 'media-1', 'kind': 'voice', 'mime': 'audio/wav'},
+            'time': '2026-12-23T09:00:00+00:00', 'media': {'id': media_id, 'filename': wav.name, 'kind': 'voice', 'mime': 'audio/wav'},
         })
         chat.voice_info = lambda media_id: {'transcript': 'we went to the little bakery'}
 
@@ -691,7 +696,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         replay, _ = query_chat_history(chat, {'message_id': ref}, wrap_untrusted_tool_data, tool_call_id='tool-7')
         self.assertIsInstance(replay, ChatHistoryResult)
         self.assertIn('little bakery', replay)
-        self.assertEqual(replay.voice_replay['id'], 'media-1')
+        self.assertEqual(replay.voice_replay['recording']['id'], media_id)
         self.assertEqual(replay.voice_replay['tool_call_id'], 'tool-7')
         chat.store.append(chat.path, {'role': 'user', 'content': None, 'message_id': 'bad-voice',
                           'media': {'id': 'bad', 'kind': 'voice', 'mime': 'audio/wav'}})
@@ -700,9 +705,14 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertIn('bakery', query_chat_history(chat, {'keywords': ['bakery']}, wrap_untrusted_tool_data)[0])
         clipped, _ = query_chat_history(chat, {'message_id': ref}, wrap_untrusted_tool_data, tool_call_id='tool-8')
         self.assertLessEqual(len(clipped.encode('utf-8')), 256)
+        wav.unlink()
+        missing, _ = query_chat_history(chat, {'message_id': ref}, wrap_untrusted_tool_data)
+        self.assertIn('Original recording unavailable', missing)
+        self.assertIn('bakery', missing)
+        self.assertIsNone(missing.voice_replay)
 
         published = self.live_events(chat)
-        listen = partial(interaction.record_character_voice_listen, chat, 'voice-send-media-1', 'media-1')
+        listen = partial(interaction.record_character_voice_listen, chat, 'voice-send-media-1', media_id)
         self.assertEqual(listen('request-1', 'tool-7', replay=True), 1)
         self.assertFalse(listen('request-1', 'tool-7', replay=True))
         self.assertEqual(listen('request-2', 'input'), 2)

@@ -71,7 +71,7 @@ function createVoiceWake({
         media: { id: uploaded.media.id },
       }, true);
       if (isActive(activeChild)) {
-        status = result.delivery_rejected ? '语音消息被拒收' : listeningText + '（上次已发送）';
+        status = result.delivery_rejected ? '语音消息被拒收' : listeningText + '（上次已提交，结果见聊天）';
       }
     } catch {
       if (isActive(activeChild)) status = '语音发送结果未确认，请先查看聊天记录';

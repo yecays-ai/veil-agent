@@ -956,11 +956,12 @@ class MobileLanTest(TestCase):
 
     def test_html_preview_stays_phone_local(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, _):
-            preview = '/mobile-preview/' + 'a' * 32 + '.html?t=' + KEY
-            status, headers, body = self.request(port, preview)
-            self.assertEqual(status, 200)
-            self.assertIn('sandbox allow-scripts', headers['Content-Security-Policy'])
-            self.assertEqual(body, b'<p>Example attachment</p>')
+            for suffix in ('.htm', '.html'):
+                preview = '/mobile-preview/' + 'a' * 32 + suffix + '?t=' + KEY
+                status, headers, body = self.request(port, preview)
+                self.assertEqual(status, 200)
+                self.assertIn('sandbox allow-scripts', headers['Content-Security-Policy'])
+                self.assertEqual(body, b'<p>Example attachment</p>')
 
 
     @skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')

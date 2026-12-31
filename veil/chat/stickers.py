@@ -234,6 +234,7 @@ class StickerLibrary:
         self.root = Path(root)
         self.files, self.index_path = self.root / 'files', self.root / 'index.json'
         self.fetch, self.lock = fetch, threading.RLock()
+        self.revision = secrets.token_hex(8)
 
     def _load(self):
         try:
@@ -248,6 +249,7 @@ class StickerLibrary:
 
     def _save(self, data):
         atomic_write_bytes(self.index_path, json.dumps(data, ensure_ascii=False, indent=1).encode('utf-8'), mode=None, sync_parent=False)
+        self.revision = secrets.token_hex(8)
 
     @contextmanager
     def _edit(self):
@@ -262,10 +264,16 @@ class StickerLibrary:
         return next((p for p in data['packs'] if p.get('id') == ref or str(p.get('name', '')).casefold() == wanted), None)
 
     @staticmethod
-    def _archive(data, pack, stickers):
+    def _archive(data, pack, stickers, *, erase=False):
         history = data.setdefault('history', {})
         for s in stickers:
             history.setdefault(marker(pack['name'], s['name']), s['file'])
+        if erase:
+            # Reserve every previous name while allowing the owner to remove the bytes.
+            removed = {s['file'] for s in stickers}
+            for label, file in history.items():
+                if file in removed:
+                    history[label] = ''
 
     @staticmethod
     def _history_names(data, pack_name, *, current_file=None):
@@ -301,7 +309,8 @@ class StickerLibrary:
             result = {'packs': [{'id': p['id'], 'name': p['name'], 'stickers': [
                 {'id': s['id'], 'name': s['name'], 'file': s['file'], 'mime': MIME_BY_SUFFIX[s['file'].rsplit('.', 1)[1]],
                  'by': s.get('by', 'user')} for s in p['stickers']]} for p in data['packs']]}
-            return {**result, 'history': data['history']} if data.get('history') else result
+            history = {k: v for k, v in data.get('history', {}).items() if v}
+            return {**result, 'history': history} if history else result
 
     @staticmethod
     def _new_pack(data, name, by):
@@ -341,7 +350,7 @@ class StickerLibrary:
             if pack['name'].casefold() != name.casefold() and any(
                     s['name'].casefold() in self._history_names(data, name, current_file=s['file']) for s in pack['stickers']):
                 raise StickerError('That name would replace a picture from an older chat bubble.')
-            if by is not None and pack['name'] != name:
+            if pack['name'] != name:
                 self._archive(data, pack, pack['stickers'])
             pack['name'] = name
 
@@ -353,8 +362,7 @@ class StickerLibrary:
                     raise StickerError('That pack does not exist.')
                 return
             self._check_owner(pack, by)
-            if by is not None:
-                self._archive(data, pack, pack['stickers'])
+            self._archive(data, pack, pack['stickers'], erase=by is None)
             data['packs'].remove(pack)
             self._save(data)
             self._cleanup_files(data, pack['stickers'])
@@ -431,7 +439,7 @@ class StickerLibrary:
                 raise StickerError('That sticker does not exist.')
             self._check_owner(pack, by, sticker)
             name = self._unique_name(data, pack, name, current=sticker)
-            if by is not None and sticker['name'] != name:
+            if sticker['name'] != name:
                 self._archive(data, pack, [sticker])
             sticker['name'] = name
             return name
@@ -445,15 +453,17 @@ class StickerLibrary:
                     raise StickerError('That sticker does not exist.')
                 return
             self._check_owner(pack, by, sticker)
-            if by is not None:
-                self._archive(data, pack, [sticker])
+            self._archive(data, pack, [sticker], erase=by is None)
             pack['stickers'].remove(sticker)
             self._save(data)
             self._cleanup_files(data, [sticker])
 
-    def find(self, pack_name, name):
+    def find(self, pack_name, name, *, historical=False):
         with self.lock:
-            pack, wanted = self._pack(self._load(), pack_name), str(name).strip().casefold()
+            data = self._load()
+            pack, wanted = self._pack(data, pack_name), str(name).strip().casefold()
+            if historical and (file := data.get('history', {}).get(marker(pack_name, name))):
+                return {'pack': pack_name, 'name': name, 'file': file}
             return next(({**s, 'pack': pack['name']} for s in (pack['stickers'] if pack else ()) if s['name'].casefold() == wanted), None)
 
     def resolve_marker(self, text):
@@ -588,7 +598,7 @@ def run_tool(library, args, lab_reader=None, *, send_tool='bubble_up', author='c
         if args.get('svg') is not None or args.get('file') is not None:
             return 'svg and file are only used together with add.', '被拒绝'
         if args.get('look') is not None:
-            if not (sticker := library.find(pack_ref, args['look']) if isinstance(args['look'], str) else None):
+            if not (sticker := library.find(pack_ref, args['look'], historical=True) if isinstance(args['look'], str) else None):
                 return 'Nothing was shown. ' + not_found_hint(library, pack_ref, args['look']), '被拒绝'
             if not (read := library.read_file(sticker['file'])):
                 return 'That sticker file is missing.', '出错'

@@ -110,19 +110,19 @@ function useFileDraft({draft, delivery}: ChatComposerProps, setTrayTab: (tab: Tr
     choosingFiles.current = true;
     setPreparingFiles(true);
     setFileError("");
-    let err = "";
+    const errors: string[] = [];
     try {
       const room = Math.max(0, 6 - files.length), ready: File[] = [];
-      if (selected.length > room) err = "一次最多 6 个文件";
+      if (selected.length > room) errors.push("一次最多 6 个文件");
       for (const file of selected.slice(0, room)) {
         try {
           ready.push(await prepareChatFile(file));
         } catch (e) {
-          err = errorMessage(e);
+          errors.push(file.name + " · " + errorMessage(e));
         }
       }
       setFiles((old) => [...old, ...ready]);
-      if (err) setFileError(err);
+      if (errors.length) setFileError(errors.join(" / "));
       if (ready.length) setTrayTab("main");
     } finally {
       choosingFiles.current = false;

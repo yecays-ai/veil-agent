@@ -305,7 +305,6 @@ export default function App() {
   const fail = (e: unknown) => setError(errorMessage(e));
 
   useEffect(() => {
-    if (chatScope) void fetchStickerCatalog().catch(() => {});
     return phone?.configurePush(setPushState);
   }, []);
 
@@ -313,6 +312,9 @@ export default function App() {
   const draft = useChatDraft();
   const signals = useRef<TimelineSignals>({ error: fail });
   const timeline = useLiveTimeline(chatScope, signals, profileScope || detachedView === "life");
+  useEffect(() => {
+    if (chatScope && timeline.snapshot?.sticker_revision) void fetchStickerCatalog().catch(fail);
+  }, [chatScope, timeline.snapshot?.sticker_revision]);
   const pendingApprovals = usePendingApprovals(chatScope || detachedView === "activity", !detached);
   const { approvals, approvalError, refreshApprovals, decideApproval } = pendingApprovals;
 

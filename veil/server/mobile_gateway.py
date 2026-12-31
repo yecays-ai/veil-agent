@@ -151,7 +151,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
             if not post and (raw_path.startswith('/mobile-preview/')
                              or raw_path.startswith('/media/')
                              or raw_path.startswith('/sticker/')):
-                preview = re.fullmatch(r'/mobile-preview/([0-9a-f]{32}\.html)', raw_path)
+                preview = re.fullmatch(r'/mobile-preview/([0-9a-f]{32}\.html?)', raw_path)
                 path = '/media/' + preview.group(1) if preview else raw_path
                 if FILES.fullmatch(path) and '..' not in path:
                     return await handler._relay_request(path, file_request=True, preview=preview)

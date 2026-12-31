@@ -348,6 +348,7 @@ function LiveMediaItem({message, compact, showTranscript, transcriptStatus}: Med
   const [remaining, setRemaining] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
   const audio = useRef<HTMLAudioElement>(null);
+  const [syncFailed, setSyncFailed] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -376,7 +377,7 @@ function LiveMediaItem({message, compact, showTranscript, transcriptStatus}: Med
   };
   const reportVoice = (state: "played_complete" | "played_partial" | "transcript_viewed") => {
     if (message.sender === "peter")
-      void api("/api/message/action", { action: "voice_state", message_id: message.id, state }).catch(() => {});
+      void api("/api/message/action", { action: "voice_state", message_id: message.id, state }).catch(() => setSyncFailed(true));
   };
   const transcript = voiceTranscript(message);
   useEffect(() => {
@@ -386,8 +387,8 @@ function LiveMediaItem({message, compact, showTranscript, transcriptStatus}: Med
   if (isVoice(media)) {
     const voiceStatus = message.voiceState;
     const receipt = voiceStatus && [
-      voiceStatus.play_state === 'complete' ? `已完整听过 ${voiceStatus.play_count} 次` :
-        voiceStatus.play_state === 'partial' ? '已听部分' : '未播放',
+      voiceStatus.play_state === 'complete' ? `已完整播放 ${voiceStatus.play_count} 次` :
+        voiceStatus.play_state === 'partial' ? '已播放部分' : '无播放记录',
       voiceStatus.transcript_viewed && '已查看转文字',
     ].filter(Boolean).join(' · ');
     return (
@@ -435,6 +436,7 @@ function LiveMediaItem({message, compact, showTranscript, transcriptStatus}: Med
           {media.delivery_error && <span role="status" className="text-[11px] text-danger">{media.delivery_error}</span>}
           {failed && <span role="status" className="text-[11px] text-danger">录音不可用</span>}
         </div>
+        {syncFailed && <span role="status" className="text-xs text-danger">有语音互动记录未同步</span>}
         {receipt && !compact && <span className="text-[11px] text-ink-muted">{receipt}</span>}
         {!compact && showTranscript && (
           <p data-voice-transcript className={`max-w-full rounded-[18px] px-4 py-2.5 chat-bubble-content leading-[1.6] whitespace-pre-wrap break-words ${message.sender === "user" ? "veil-bubble-user" : "veil-bubble-ai"}`}>

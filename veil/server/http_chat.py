@@ -121,6 +121,9 @@ class ChatRoutes:
                 self.hub.push('error', chat_timeline.MEDIA_WARNING)
         if result == 'quote':
             return http_response(409, {'error': 'quote', 'message': '引用已失效，请取消引用后重试。'})
+        if result == 'media_missing':
+            return http_response(400, {'error': 'invalid media', 'code': 'media_missing',
+                                       'message': '附件暂存已失效，请重新发送。'})
         if result in ('media', 'media_command'):
             return http_response(400, {'error': 'invalid media' if result == 'media' else 'media cannot be sent with a command'})
         storage = result in ('storage', 'media_storage')

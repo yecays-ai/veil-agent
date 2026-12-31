@@ -1790,7 +1790,7 @@ class WebTests(unittest.TestCase):
                          and any(part.get('type') == 'image_url' for part in item['content']))
         self.assertIsInstance(sent_user['content'], list)
         self.assertIn(timeline_texts(sent_user['content'])[0], (
-            '[from desktop] What do you see in this photo?',
+            '[from desktop] [图片]',
             '[from desktop] [Lan sent a photo] [chat:test-request-1]',
         ))
         self.assertEqual(sent_user['content'][-1], {
@@ -1837,6 +1837,8 @@ class WebTests(unittest.TestCase):
         self.assertNotEqual(first['id'], replacement['media']['id'])
         self.assertIsNone(self.hub.media.pending_media.get(first['id']))
         self.assertFalse((self.hub.media.root / '.uploads' / first['filename']).exists())
+        status, error = self.call('/api/send', {'text': '[图片]', 'media': {'id': first['id']}})
+        self.assertEqual((status, error['code']), (400, 'media_missing'))
 
     def test_image_request_rejects_bad_metadata_and_commands(self):
         self.hub.busy = False
@@ -3813,7 +3815,7 @@ class WebTests(unittest.TestCase):
         self.assertTrue(self.hub.input_coordinator.is_empty())
         parts = incoming['content']
         self.assertEqual([part['text'] for part in parts if part['type'] == 'text'],
-                         ['[from phone] What do you see in this photo?'])
+                         ['[from phone] [图片]'])
         last = self.store.read('test/chat.jsonl')[-1]
         self.assertEqual((last['request_id'], last['content'], last['source']),
                          ('current-autonomy', '[图片]', 'phone'))

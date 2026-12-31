@@ -500,6 +500,8 @@ class Hub:
             try:
                 media = self.media.commit_uploads(media_id, request_id, digest)
                 if media_id is not None and not media:
+                    if isinstance(media_id, str) and not self.media.info(media_id):
+                        return SubmissionReceipt('media_missing')
                     return SubmissionReceipt('media')
                 local = item.persisted and not external
                 with chat.store.mutex if local else nullcontext():
@@ -717,6 +719,7 @@ class Hub:
             gap = 0 < after < self.trimmed_through
             data = {'events': self.events_after(0 if gap else after), 'busy': busy, 'event_gap': gap,
                     'message_action_busy': self.message_action_busy, 'supports_reply_to': True,
+                    'sticker_revision': self.sticker_library.revision if self.sticker_library else None,
                     'transcribing_voice': self.input_coordinator.transcribing_voice, 'stopping': self.stopping and not self.stopped,
                     'stopped': self.stopped, 'started_at': self.started_at, 'pending': self.pending, 'ready': self.ready,
                     'role_id': getattr(getattr(self.chat, 'cfg', None), 'id', None),

@@ -203,7 +203,7 @@ export function useChatDelivery({
         row.mediaId = result.media.id;
       } catch (e) {
         removeOptimistic(row.requestId);
-        setError(errorMessage(e));
+        setError(file.name + " · " + errorMessage(e));
         return false;
       }
     }
@@ -212,7 +212,7 @@ export function useChatDelivery({
       content: text, id: row.requestId, afterMedia: row.afterMedia, confirm: accepted,
       quote: retry?.id === row.requestId ? retry.quote : quote,
     };
-    return (await sendPart("file", message, row.mediaId)) && row.requestId;
+    return (await sendPart("file", message, file)) && row.requestId;
   }
 
   async function send(
@@ -251,18 +251,20 @@ export function useChatDelivery({
     }
   }
 
-  async function sendPart(source: SendSource, message: Submission, mediaId?: string): Promise<boolean> {
+  async function sendPart(source: SendSource, message: Submission, file?: File): Promise<boolean> {
     const { content, id } = message;
+    const upload = file && fileRequests.current.get(file);
     const awaitingOriginal = retries.current.get(source)?.id === id;
     retries.current.delete(source);
     try {
       await deliver({
         text: content, request_id: id, after_media: message.afterMedia, reply_to: message.quote?.id,
-        media: mediaId ? { id: mediaId } : undefined,
+        media: upload?.mediaId ? { id: upload.mediaId } : undefined,
       });
     } catch (e) {
       removeOptimistic(id);
-      sendError.current = { id, text: errorMessage(e) };
+      if (upload && (e as { data?: { code?: string } })?.data?.code === "media_missing") delete upload.mediaId;
+      sendError.current = { id, text: file ? file.name + " · " + errorMessage(e) : errorMessage(e) };
       setError(sendError.current.text);
       // The server checks duplicate and in-flight submissions before validating a quote.
       if ((e as { data?: { error?: string } })?.data?.error === "quote") releaseQuote(message.quote);
