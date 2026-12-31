@@ -92,6 +92,7 @@ class BookkeepingTests(unittest.TestCase):
         view = dict(action='view', id=row['id'])
         self.tool('ledger', view, 'before')
         self.api('edit_transaction', dict(row, title='Bus'), expected=row)
+        self.fixture.hub.chat.recent()  # Refreshing history must not grant an unseen newer version.
         args = dict(action='comment', id=row['id'], comment='Tea?')
         self.assertEqual(self.tool('ledger', args, 'old').state, '被拒绝')
         self.assertNotIn('comment', self.api()['transactions'][0])
