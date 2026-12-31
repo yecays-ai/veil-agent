@@ -495,13 +495,13 @@ class ToolHistory:
         # Other readers may have indexed later confirmations since this snapshot was taken.
         return tool_call_outcome(self.rows[i] for i in self.calls.get(key, ()) if i < self.end)
 
-    def newest(self):
-        for i in reversed(range(self.end)):
+    def newest(self, *, before=None, indexed=False):
+        for i in reversed(range(self.end if before is None else before)):
             key = _tool_call_key(self.rows[i], i)
             if key and self.calls[key][0] == i:
                 row, orphaned = self.outcome(key)
                 if row:
-                    yield row, orphaned
+                    yield (i, row, orphaned) if indexed else (row, orphaned)
 
 
 def activity_deliveries(store, cfg, rows):

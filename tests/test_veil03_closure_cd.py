@@ -15,7 +15,7 @@ from veil.chat.chat_search import search_tool_history
 from veil.core.agent_types import now
 from veil.core.budget import Budget
 from veil.system.ledger_recovery import Store
-from veil.core.facts import tool_arguments_hash
+from veil.core.facts import ToolHistory, tool_arguments_hash
 from veil.integrations.mcp_services import MCPServices
 from veil.integrations.qq_adapter import QQAdapter
 from veil.integrations.qq_social import Social
@@ -407,7 +407,7 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         self.assertIn('status: unconfirmed', facts_ctx)
         self.assertIn('status: confirmation requested by tool | result truncated', facts_ctx)
         search_out = search_tool_history(
-            tool_fact_rows(rows, newest_first=True), '*', '', sanitize=lambda s, limit=600: s[:limit], wrap_result=lambda s: s
+            ToolHistory(rows), '*', '', sanitize=lambda s, limit=600: s[:limit], wrap_result=lambda s: s
         )
         self.assertIn('status: unconfirmed', search_out)
         self.assertIn('status: confirmation requested by tool | result truncated', search_out)

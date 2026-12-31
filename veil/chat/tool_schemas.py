@@ -276,7 +276,7 @@ def tool_schemas(chat, *, full=False, remaining=float('inf')):
                 props['pending_only'] = _p(
                     'boolean', description='Only items pending when this Dream began. Omit to browse all visible history.')
                 if schema['function']['name'] == 'dig_back':
-                    props['after'] = _p('string', description='With pending_only=true: resume after the previous page\'s next_after message ID.')
+                    props['after'] = _p('string', description='With tool or pending_only=true: reuse next_after from the previous page.')
                 schemas[i] = schema
     elif chat.tool_groups:
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
