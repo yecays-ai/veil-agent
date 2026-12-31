@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from veil.brain.content_safety import resource_location
 from veil.chat.attachment_utils import printer_image_result
-from veil.core.agent_types import RequestNotSent, TruncatedToolResult
+from veil.core.agent_types import RequestNotSent, ToolRejected, TruncatedToolResult
 from veil.core.facts import mcp_result_object, requests_write_confirmation
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE, MCPConfigError
 
@@ -152,7 +152,7 @@ class StdioWorker:
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import stdio_client
             from mcp.shared.exceptions import McpError
-            from mcp.types import CONNECTION_CLOSED, PaginatedRequestParams
+            from mcp.types import CONNECTION_CLOSED, INVALID_PARAMS, METHOD_NOT_FOUND, PaginatedRequestParams
             self.loop, self.main_task, self.jobs = asyncio.get_running_loop(), asyncio.current_task(), asyncio.Queue()
             if self.closing.is_set():
                 raise RequestNotSent('MCP 服务已停用，请求未发出。')
@@ -204,6 +204,9 @@ class StdioWorker:
                         private = self.service['id'] == 'printer' and name in ('preview_note', 'preview_image', 'read_print')
                         text = _mcp_content_text(resp.content)
                         if resp.isError:
+                            if (self.service['id'] == 'printer' and name == 'submit_print'
+                                    and (resp.meta or {}).get('veil/printSubmitted') is False):
+                                raise ToolRejected(text)
                             if private:
                                 reason = text.removeprefix(f'Error executing tool {name}: ') if name != 'read_print' else ''
                                 raise RuntimeError(_PRINTER_PREVIEW_ERRORS.get(reason, 'The printer could not return a proof.'))
@@ -230,6 +233,8 @@ class StdioWorker:
                     except McpError as exc:
                         if exc.error.code == CONNECTION_CLOSED:
                             exc = MCPCallUncertain('MCP 服务在回包前断开，执行结果未知。')
+                        elif exc.error.code in (INVALID_PARAMS, METHOD_NOT_FOUND):
+                            exc = ToolRejected(str(exc))
                         reply.set_exception(exc)
                     except (ConnectionError, EOFError, BrokenResourceError, ClosedResourceError, EndOfStream):
                         reply.set_exception(MCPCallUncertain('MCP 服务在回包前断开，执行结果未知。'))

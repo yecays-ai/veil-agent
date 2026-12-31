@@ -321,6 +321,39 @@ asyncio.run(run())
         self.assertEqual((Path(self.tmp.name) / 'started').read_text(), 'once\n')
         self.assertEqual(state, '结果未知')
 
+    def test_tool_error_after_write_blocks_replay_and_remains_unconfirmed(self):
+        from tests.chat_fixture import _text_message, _tool_message
+        from veil.core.veil_agent import Budget, Chat, Store
+        from veil.tools.tool_facts import unresolved_foreground_actions
+
+        config = self.config(permission='direct')
+        config['services'][0]['args'][1] = '--write-and-error'
+        self.manager.save(config)
+        self.await_status('connected')
+        root = Path(self.tmp.name)
+        cfg = write_character(root, input_tokens=32000, output_tokens=1000, config='[tools]\nenabled=true\nmax_steps=5')
+        store = Store(root / 'data')
+        receipts = []
+
+        def model(messages, **kwargs):
+            receipts.append([m['content'] for m in messages if m['role'] == 'tool'])
+            if len(receipts) <= 2:
+                name = next(t['function']['name'] for t in kwargs['tools'] if t['function']['name'].endswith('__slow'))
+                return _tool_message((f'call-{len(receipts)}', name, {})), 100, 12, 0
+            return _text_message('Checking.'), 100, 12, 0
+
+        chat = Chat(cfg, store, Budget(store), model, output=lambda *_: None)
+        chat.mcp_services.close()
+        chat.mcp_services = self.manager
+        chat.send('Run the slow operation once.')
+        self.assertEqual((root / 'started').read_text(), 'once\n')
+        self.assertIn('结果未知', receipts[1][-1])
+        self.assertIn('Follow-up step failed', receipts[1][-1])
+        self.assertIn('unconfirmed', receipts[2][-1])
+        pending = list(unresolved_foreground_actions(store, cfg.id))
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]['tool'], 'mcp__echo__slow')
+
     def test_disconnection_is_visible(self):
         config = self.config()
         config['services'][0]['args'].append('--exit-after')
@@ -351,10 +384,40 @@ asyncio.run(run())
         for fail, expected in ((True, 'could not return a proof'), (False, 'No usable printer proof')):
             result, state, _ = self.manager.invoke('mcp__printer__preview_note', {'fail': fail},
                                                    lambda _: self.fail('approval should not be requested'))
-            self.assertNotEqual(state, '成功')
+            self.assertEqual(state, '出错')
             self.assertIn(expected, result)
             self.assertNotIn('PRIVATE_PRINT_SOURCE', result)
             self.assertNotIn('not-valid-png', result)
+
+    def test_print_can_retry_unsent_proof_but_spool_timeout_needs_verification(self):
+        script = FIXTURE.parents[2] / 'scripts' / 'veil_printer_mcp.py'
+        launcher = """import json, runpy, subprocess, sys
+from unittest.mock import Mock
+render = dict(png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',
+              spec='fixture', width_mm=58, height_mm=80, font_pt=10)
+subprocess.CREATE_NO_WINDOW = 0
+subprocess.run = Mock(side_effect=[subprocess.CompletedProcess([], 0, json.dumps(render).encode()),
+                                   subprocess.TimeoutExpired('fake spool', 12)])
+runpy.run_path(sys.argv[2], run_name='__main__')
+"""
+        config = self.config(permission='direct')
+        config['services'][0].update(id='printer', args=['-c', launcher, self.tmp.name, str(script)])
+        self.manager.save(config)
+        self.await_status('connected')
+        preview, state, _ = self.manager.invoke('mcp__printer__preview_note', {'text': 'fixture'}, None)
+        self.assertEqual(state, '成功', preview)
+        proof = preview.split()[2]
+        original = Path(self.tmp.name) / (proof + '.png')
+        original.touch()
+        submit = 'mcp__printer__submit_print'
+        rejected, state, _ = self.manager.invoke(submit, {'proof': proof}, None)
+        self.assertEqual(state, '出错')
+        self.assertIn('nothing was sent', rejected)
+        original.unlink()
+        result, state, _ = self.manager.invoke(submit, {'proof': proof}, None)
+        self.assertEqual(state, '结果未知')
+        self.assertIn('AY-D33', result)
+        self.assertTrue(original.read_bytes())
 
     def managed_nowhere(self, *args):
         return {**self.config(permission='direct', service_enabled=False)['services'][0],

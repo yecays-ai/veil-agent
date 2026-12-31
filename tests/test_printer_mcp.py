@@ -62,6 +62,8 @@ class PrinterMcpTests(unittest.TestCase):
                              {'text': text, 'picture': '', 'margin_mm': 3, 'font_pt': 0, 'width_mm': 0})
             self.assertEqual(json.loads(execute.call_args_list[1].kwargs['input']),
                              {'picture': rendered['png'], 'spec': rendered['spec']})
-            with self.assertRaisesRegex(ValueError, 'already submitted'):
-                self.printer['submit_print'](proof)
+            rejected = self.printer['submit_print'](proof)
+            self.assertTrue(rejected.isError)
+            self.assertIs(rejected.meta['veil/printSubmitted'], False)
+            self.assertIn('already submitted', rejected.content[0].text)
             self.assertEqual(execute.call_count, 2)

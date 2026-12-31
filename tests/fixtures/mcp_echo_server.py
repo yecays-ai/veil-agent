@@ -21,9 +21,11 @@ async def slow() -> str:
     """Wait long enough to exercise a client timeout."""
     if sys.argv[1:2] == ['--started']:
         Path(sys.argv[2]).touch()
-    if sys.argv[1:2] == ['--write-and-exit']:
+    if sys.argv[1:2] in (['--write-and-exit'], ['--write-and-error']):
         with Path(sys.argv[2]).open('a', encoding='utf-8') as output:
             output.write('once\n')
+        if sys.argv[1] == '--write-and-error':
+            raise RuntimeError('Follow-up step failed.')
         os._exit(1)
     await asyncio.sleep(25)
     return 'done'

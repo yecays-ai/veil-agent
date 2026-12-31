@@ -210,7 +210,8 @@ class ToolAttempt:
         else:
             result = self._dispatch(chat, offered, messages, target)
         if self.side_effect and result.state == '出错' and (
-            result.outcome_unknown or journal.turn.autonomy and name not in WINDOWS_WRITES | {'hold', 'trace_mem', 'generate_image'}
+            result.outcome_unknown or (journal.turn.autonomy and not name.startswith('mcp__')
+                                       and name not in WINDOWS_WRITES | {'hold', 'trace_mem', 'generate_image'})
         ):
             result = replace(result, state='结果未确认')
         if self.private_browser:

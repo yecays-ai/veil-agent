@@ -10,7 +10,7 @@ from threading import Lock
 from uuid import uuid4
 
 from mcp.server.fastmcp import FastMCP, Image
-from mcp.types import ImageContent, ToolAnnotations
+from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 
 server = FastMCP("VEIL printer")
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -198,18 +198,22 @@ def preview_image(file: str, width_mm: float = 0, margin_mm: int = 3) -> list:
     return _preview(picture=file, margin_mm=margin_mm, width_mm=width_mm)
 
 
-@server.tool(annotations=WRITE)
-def submit_print(proof: str) -> str:
+@server.tool(annotations=WRITE, structured_output=False)
+def submit_print(proof: str) -> str | CallToolResult:
     """Print one private proof on AY-D33. Chat only shows that a print was submitted."""
+    def not_submitted(reason):
+        return CallToolResult(isError=True, content=[TextContent(type="text", text=reason)],
+                              _meta={"veil/printSubmitted": False})
+
     with lock:
         entry = pending.get(proof)
         if entry is None:
-            raise ValueError("Proof is expired, invalid, or was already submitted.")
+            return not_submitted("Proof is expired, invalid, or was already submitted.")
         result, text = entry
         try:
             _write_original(_archive(), proof, base64.b64decode(result["png"]), text)
-        except OSError as error:
-            raise ValueError("Could not save the private original; nothing was sent.") from error
+        except OSError:
+            return not_submitted("Could not save the private original; nothing was sent.")
         del pending[proof]
     try:
         _powershell(SPOOL, {"picture": result["png"], "spec": result["spec"]})
