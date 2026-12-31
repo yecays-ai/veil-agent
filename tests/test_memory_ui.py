@@ -1,42 +1,22 @@
 """Fictional memories through the shipped pages, HTTP handlers and temporary Brain DB."""
 import json
-import os
 import sqlite3
 import threading
 import urllib.error
 import urllib.request
 from types import SimpleNamespace
-import unittest
 
 import test_event_memory as fixtures
-from test_chat_send_ui import open_renderer, RENDERER_URL, RENDERER
+from test_chat_send_ui import open_renderer, RENDERER_URL
+from tests.renderer_fixture import RendererTestCase
 from veil.core.veil_agent import ActivityState
 from veil.brain.brain_p4_api import memory_sha256
 from veil.server.web_agent import Hub, create_local_server
 
 
-class MemoryUIFlowTests(unittest.TestCase):
-    def start_browser(self):
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            if os.environ.get('VEIL_REQUIRE_MEMORY_UI') == '1':
-                raise
-            self.skipTest('Playwright is not installed')
-        if not (RENDERER / 'index.html').is_file() and os.environ.get('VEIL_REQUIRE_MEMORY_UI') != '1':
-            self.skipTest('compiled React renderer is not built')
-        pw = self.enterContext(sync_playwright())
-        try:
-            browser = pw.chromium.launch(executable_path=os.environ.get("VEIL_CHROMIUM_PATH") or None)
-        except Exception as exc:
-            if "Executable doesn't exist" in str(exc) and os.environ.get('VEIL_REQUIRE_MEMORY_UI') != '1':
-                self.skipTest('Playwright Chromium is not installed')
-            raise
-        self.addCleanup(browser.close)
-        return browser
-
-    def open_page(self, browser, transport, *, detached=False, request=None, view='memory'):
-        page = browser.new_page(viewport={'width': 600 if detached else 1100, 'height': 850})
+class MemoryUIFlowTests(RendererTestCase):
+    def open_page(self, transport, *, detached=False, request=None, view='memory'):
+        page = self.new_page(viewport={'width': 600 if detached else 1100, 'height': 850})
         page.set_default_timeout(8000)
         errors = []
         page.on('pageerror', lambda exc: errors.append(str(exc)))
@@ -103,7 +83,6 @@ window.veilDesktop = new Proxy({
         return hub, request, requests, edit_statuses
 
     def test_library_events_and_chat_use_one_memory_surface(self):
-        browser = self.start_browser()
         from playwright.sync_api import expect
 
         fixture = fixtures.EventMemoryTests()
@@ -123,7 +102,7 @@ window.veilDesktop = new Proxy({
         hub, request, requests, edit_statuses = self.serve_brain(fixture, memory_id)
 
         for detached in [False, True]:
-            page, _, errors = self.open_page(browser, '', detached=detached, request=request)
+            page, _, errors = self.open_page('', detached=detached, request=request)
             page.on('dialog', lambda d: d.accept())
             page.get_by_role('tab',name='共同经历').click()
             page.get_by_role('button').filter(has_text='The charcoal note').first.click()
@@ -229,9 +208,8 @@ window.veilDesktop = new Proxy({
         self.addCleanup(fixture.doCleanups)
         seed_brain_memory(fixture.memory, 'shared', 'Earlier version', title='Shared card')
         _, request, _, _ = self.serve_brain(fixture, 'shared')
-        browser = self.start_browser()
-        detached, _, _ = self.open_page(browser, '', request=request, detached=True)
-        main, _, _ = self.open_page(browser, '', request=request)
+        detached, _, _ = self.open_page('', request=request, detached=True)
+        main, _, _ = self.open_page('', request=request)
         detached.get_by_role('button').filter(has_text='Shared card').first.click()
         expect(detached.locator('article').get_by_text('Earlier version', exact=True).last).to_be_visible()
         self.open_memory(main, 'Shared card').fill('Updated content')
@@ -261,7 +239,7 @@ window.veilDesktop = new Proxy({
         original = 'historical first line\r\nhistorical second line'
         seed_brain_memory(fixture.memory, 'crlf-card', original, title='Historical card')
         _, request, _, edit_statuses = self.serve_brain(fixture, 'crlf-card')
-        page, _, _ = self.open_page(self.start_browser(), '', request=request)
+        page, _, _ = self.open_page('', request=request)
         editor = self.open_memory(page,'Historical card')
         shown = editor.input_value()
         self.assertEqual(shown, original.replace('\r\n', '\n'))
@@ -274,7 +252,6 @@ window.veilDesktop = new Proxy({
         self.assertEqual((item['body_exact'],item['version_count']), (original,0))
 
     def test_full_event_story_edit_and_restore_do_not_use_the_short_search_projection(self):
-        browser = self.start_browser()
         from playwright.sync_api import expect
 
         fixture = fixtures.EventMemoryTests()
@@ -289,7 +266,7 @@ window.veilDesktop = new Proxy({
         self.assertIn('indigo', full)
         _, request, _, _ = self.serve_brain(fixture, memory_id)
 
-        page, _, errors = self.open_page(browser, '', detached=True, request=request)
+        page, _, errors = self.open_page('', detached=True, request=request)
         page.on('dialog',lambda d:d.accept())
         current=request('/api/memory/library?id='+memory_id)['data']['items'][0]
         editor=self.open_memory(page,current['title'])
@@ -385,7 +362,6 @@ window.veilDesktop = new Proxy({
         from veil.tools.user_notices import UserNotices
         from playwright.sync_api import expect
 
-        browser = self.start_browser()
         fixture = fixtures.EventMemoryTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -437,7 +413,7 @@ window.veilDesktop = new Proxy({
         threading.Thread(target=gateway.serve_forever, daemon=True).start()
         self.addCleanup(gateway.server_close)
         self.addCleanup(gateway.shutdown)
-        phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+        phone = self.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
         self.addCleanup(phone.close)
         requests = []
         phone.on('request', lambda req: requests.append((req.method, req.url)))
@@ -482,7 +458,7 @@ window.veilDesktop = new Proxy({
         expect(association).not_to_be_checked()
         phone.reload()
         expect(association).not_to_be_checked()
-        engine, _, errors = self.open_page(browser, '', request=rpc, view='brain-home', detached=True)
+        engine, _, errors = self.open_page('', request=rpc, view='brain-home', detached=True)
         desktop_switch = engine.get_by_role('switch', name='联想候选')
         expect(desktop_switch).not_to_be_checked()
         desktop_switch.click()
@@ -501,7 +477,7 @@ window.veilDesktop = new Proxy({
         expect(phone.get_by_text('Fictional read failure',exact=True)).to_be_visible()
         expect(phone.get_by_text(target,exact=True)).to_have_count(0)
 
-        desktop, _, errors=self.open_page(browser,'',request=rpc,view='diagnostics',detached=True)
+        desktop, _, errors = self.open_page('', request=rpc, view='diagnostics', detached=True)
         expect(desktop.get_by_text('Fictional read failure',exact=True)).to_be_visible()
         issue=desktop.locator('article').filter(has_text='Fictional read failure')
         issue.get_by_role('button',name='查看这一轮').click()
@@ -509,7 +485,7 @@ window.veilDesktop = new Proxy({
         self.assertFalse(errors,errors)
         self.assertEqual(fixture.store.read(f'{role}/tools.jsonl')[0]['state'],'结果未确认')
 
-        health, _, errors = self.open_page(browser, '', request=rpc, view='brain-health', detached=True)
+        health, _, errors = self.open_page('', request=rpc, view='brain-health', detached=True)
         health.get_by_text('按日期范围巡检').click()
         health.get_by_label('巡检开始日期').fill('2026-12-15')
         health.get_by_label('巡检结束日期').fill('2026-12-16')
@@ -528,7 +504,6 @@ window.veilDesktop = new Proxy({
         self.assertFalse(any(method=='POST' and '/api/diagnostics/' in url for method,url in requests))
 
     def test_late_reads_after_navigation_cannot_replace_the_selected_memory(self):
-        browser = self.start_browser()
         from playwright.sync_api import expect
 
         transport = r"""
@@ -544,7 +519,7 @@ window.veilDesktop = new Proxy({
               return Promise.resolve({ok: true, status: 200, data: {events: [], items: [], records: [], packs: []}});
             };
         """
-        page, _, errors = self.open_page(browser, transport, detached=True)
+        page, _, errors = self.open_page(transport, detached=True)
         def finish(key, data, *, newest=False):
             page.wait_for_function('key => delayedReads.some(read => read.key === key)',arg=key)
             page.evaluate("""([key,data,newest]) => {
@@ -592,8 +567,7 @@ window.veilDesktop = new Proxy({
 
     def test_mobile_memory_tabs_are_local_after_profile_navigation(self):
         from playwright.sync_api import expect
-        browser = self.start_browser()
-        page = browser.new_page(viewport={'width':430,'height':932}, is_mobile=True, has_touch=True)
+        page = self.new_page(viewport={'width':430,'height':932}, is_mobile=True, has_touch=True)
         page.add_init_script("""
           window.veilDesktop = {
             request: async (path, body) => {
