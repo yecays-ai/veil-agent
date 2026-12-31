@@ -17,16 +17,18 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from veil.brain.health_checks import (
-    _ScanTimeout, _check, _check_distribution, _check_duplicates, _check_events,
-    _check_integrity, _check_memory_links, _check_retrieval_index,
-    _deadline_reached, _exact_duplicate_groups, _guard, _memory_vector_issues,
-)
+from veil.brain import health_checks
+from veil.brain.health_checks import _check, _deadline_reached, _guard, _ScanTimeout
+from veil.brain.storage.brain_events import event_columns
 from veil.brain.storage.brain_read import (
-    RAW_MARKDOWN_SQL, connect_readonly as _ro_connect,
-    continuation_targets, event_bodies, resolved_event_body,
+    RAW_MARKDOWN_SQL,
+    connect_readonly,
+    continuation_targets,
+    event_bodies,
+    resolved_event_body,
 )
-from veil.brain.storage.primitives import load_json_dict as _read_json_dict, record_wall_time as _parse_dt
+from veil.brain.storage.primitives import load_json_dict as _read_json_dict
+from veil.brain.storage.primitives import record_wall_time as _parse_dt
 from veil.core.facts import reportable_cache_tokens
 from veil.paths import atomic_write_bytes
 from veil.system.diagnostic_report import _parse_time, read_observations
@@ -196,50 +198,43 @@ def _save_report(root, role_id, report):
     _write_json(rdir / 'latest.json', report)
 
 
-def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, *, mem_rows, stories,
-                        event_rows, stats, dangling_evidences, ev_link_issues, vec_by_id, vector_identity, vector_issues):
+def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, *, live_mems, created_count,
+                        event_rows, stats, dangling_evidences, ev_link_issues, period_ids, p_dups, vector_issues):
     _guard(deadline)
     event_total, stage_total, version_total = stats['events_total'], stats['event_stages_total'], stats['versions_total']
     events_sampled = len(event_rows) < event_total
-    created_in_range = [r for r in mem_rows if _in_range(r['created'], dt_from, dt_to)]
-    period_mems = [
-        r for r in created_in_range
-        if not r['is_tombstone'] and not r['is_deleted'] and (r['bucket'] or '') != 'archive'
-    ]
-    period_ids = {r['id'] for r in period_mems}
-    ev_time = lambda ev: (ev['created_at'] or ev['first_at']) if 'created_at' in ev.keys() else ev['first_at']
-    period_events = [ev for ev in event_rows if _in_range(ev_time(ev), dt_from, dt_to)]
+    period_events = [ev for ev in event_rows if _in_range(ev['created_at'] or ev['first_at'], dt_from, dt_to)]
     period_event_ids = {ev['event_id'] for ev in period_events}
-    stage_times = conn.execute('SELECT at FROM event_stages LIMIT ?', (EVENT_ROW_LIMIT,)).fetchall() if 'event_stages' in tables else []
-    version_times = conn.execute('SELECT time FROM versions ORDER BY seq DESC LIMIT ?', (EVENT_ROW_LIMIT,)).fetchall() if 'versions' in tables else []
 
-    p_dups = list(_exact_duplicate_groups(period_mems, stories))
+    def sample(table, sql):
+        if table not in tables:
+            return Counter()
+        return Counter(_in_range(stamp, dt_from, dt_to) for stamp, in conn.execute(sql, (EVENT_ROW_LIMIT,)))
+
+    stages = sample('event_stages', 'SELECT at FROM event_stages LIMIT ?')
+    versions = sample('versions', 'SELECT time FROM versions ORDER BY seq DESC LIMIT ?')
     event_links = [ev for ev in ev_link_issues if ev.get('eventId') in period_event_ids]
+    p_index = [issue for issue in vector_issues if 'memId' in issue and issue['memId'] in period_ids]
     p_dangling = [ev for ev in dangling_evidences if ev.get('memId') in period_ids] + event_links
-    p_index = [
-        issue for row in period_mems
-        for issue in (vector_issues[row['id']] if row['id'] in vector_issues
-                      else _memory_vector_issues(row, vec_by_id.get(row['id']), vector_identity))
-    ]
     growth = {
-        'memories_created': len(created_in_range), 'events_created': len(period_events),
-        'event_stages': sum(_in_range(r['at'], dt_from, dt_to) for r in stage_times),
-        'versions': sum(_in_range(r['time'], dt_from, dt_to) for r in version_times),
+        'memories_created': created_count, 'events_created': len(period_events),
+        'event_stages': stages[True],
+        'versions': versions[True],
         'event_stages_total': stage_total, 'versions_total': version_total,
     }
     coverage = {
-        'memory_created_missing': sum(1 for r in mem_rows if not r['is_tombstone'] and not r['is_deleted'] and _parse_dt(r['created']) is None),
-        'event_time_missing_in_sample': sum(_parse_dt(ev['first_at'] or ev_time(ev)) is None for ev in event_rows),
+        'memory_created_missing': sum(1 for r in live_mems if _parse_dt(r['created']) is None),
+        'event_time_missing_in_sample': sum(_parse_dt(ev['first_at'] or ev['created_at']) is None for ev in event_rows),
         'events_checked': len(event_rows), 'events_total': event_total, 'events_sampled': events_sampled,
-        'event_stages_checked': len(stage_times), 'event_stages_total': stage_total,
-        'versions_checked': len(version_times), 'versions_total': version_total,
+        'event_stages_checked': stages.total(), 'event_stages_total': stage_total,
+        'versions_checked': versions.total(), 'versions_total': version_total,
         'time_basis': 'memories.created / events.created_at|first_at / event_stages.at / versions.time',
     }
-    if events_sampled or len(stage_times) < stage_total or len(version_times) < version_total:
+    if events_sampled or stages.total() < stage_total or versions.total() < version_total:
         coverage.update(partial=True, note='事件/阶段/版本超过单次取样上限，期间计数只覆盖已读取部分；未读取部分没有被当成“不存在”。')
     period.update({
         'status': 'available', 'growth': growth, 'coverage': coverage,
-        'duplicates': {'count': len(p_dups), 'evidences': [{'label': ' / '.join(ids), 'note': '期间创建的记忆正文完全一致或规范化相同'} for ids in p_dups[:10]]},
+        'duplicates': {'count': len(p_dups), 'evidences': [{'label': ' / '.join(sorted(ids)), 'note': '期间创建的记忆正文完全一致或规范化相同'} for ids in p_dups[:10]]},
         'dangling': {'count': len(p_dangling), 'evidences': p_dangling[:10]},
         'index_anomalies': {'count': len(p_index), 'evidences': p_index[:10]},
     })
@@ -342,57 +337,33 @@ def _scan_runtime_logs(checks, rdir, deadline, *, range_requested, from_date, to
         + (f"（{cached_input}/{actual_input} tokens）" if actual_input else '')
         + f"；后续工具请求省略空记忆提示 {sum(omitted_by_req.values())} 块。"
     )
-    evidences = [
-        {
-            'label': f"历史判官失败 · {'原因不可考（旧 schema）' if g == 'unattributed' else g}",
-            'note': f'{c} 次',
-            'group': g,
-            'basis': 'recall-diagnostics.jsonl judge.reason/detail',
-        }
-        for g, c in judge_groups.most_common(5)
-    ] + [
-        {
-            'label': f'召回降级 · {g}',
-            'note': f'{c} 次',
-            'basis': 'recall-diagnostics.jsonl degraded',
-        }
-        for g, c in degraded_groups.most_common(3)
-    ]
+    evidence = []
+    for group, count in judge_groups.most_common(5):
+        label = '原因不可考（旧 schema）' if group == 'unattributed' else group
+        evidence.append({'label': f"历史判官失败 · {label}", 'note': f'{count} 次', 'group': group,
+                         'basis': 'recall-diagnostics.jsonl judge.reason/detail'})
+    for group, count in degraded_groups.most_common(3):
+        evidence.append({'label': f'召回降级 · {group}', 'note': f'{count} 次', 'basis': 'recall-diagnostics.jsonl degraded'})
     breakdown = {'degraded': dict(degraded_groups)}
     if judge_groups:
         breakdown['judge'] = dict(judge_groups)
-    _check(
-        checks,
-        'H-8',
-        '运行期召回与注入异常统计',
-        'warn' if runtime_warns else 'good',
-        (
-            f"{runtime_warns} 次运行降级/异常"
-            if runtime_warns
-            else ('运行平稳' if range_requested or not retained_warns else f"当前运行平稳（历史窗口 {retained_warns} 次）")
-        ),
-        impact,
-        obj=obj,
-        basis=f"统计窗口 {window_from or '全部'}..{window_to or '最新'}；日志保留窗口，不是完整生命周期",
-        source='role runtime jsonl',
-        confidence=('高可信（真实日志计数；旧 schema 无原因的行单独标为不可考）' if judge_groups.get('unattributed')
-                    else '高可信（真实日志计数）'),
-        evidences=evidences,
-        scope='range' if range_requested else 'current+retained-history',
-        runtime=runtime_identity(),
-        retention=retention,
-        period=period,
-        window={'from': window_from, 'to': window_to, 'recall_rows': len(recall_rows)},
-        breakdown=breakdown,
-    )
+    status = f"{runtime_warns} 次运行降级/异常" if runtime_warns else '运行平稳'
+    if not runtime_warns and not range_requested and retained_warns:
+        status = f"当前运行平稳（历史窗口 {retained_warns} 次）"
+    _check(checks, 'H-8', '运行期召回与注入异常统计', 'warn' if runtime_warns else 'good', status, impact,
+           obj=obj, basis=f"统计窗口 {window_from or '全部'}..{window_to or '最新'}；日志保留窗口，不是完整生命周期",
+           source='role runtime jsonl',
+           confidence=('高可信（真实日志计数；旧 schema 无原因的行单独标为不可考）' if judge_groups.get('unattributed')
+                       else '高可信（真实日志计数）'),
+           evidences=evidence, scope='range' if range_requested else 'current+retained-history',
+           runtime=runtime_identity(), retention=retention, period=period,
+           window={'from': window_from, 'to': window_to, 'recall_rows': len(recall_rows)}, breakdown=breakdown)
     return False
 
 
 def _check_background_maintenance(checks, experience_status):
     exp = experience_status or {}
-    labels = []
-    if exp.get('enabled') and exp.get('available') is False:
-        labels.append('近期经历与漏记补录不可用')
+    unavailable = exp.get('enabled') and exp.get('available') is False
     identity = runtime_identity()
     pending_chat = exp.get('pending_chat')
     chat_note = f'待 Dream 补查聊天 {pending_chat} 条' if pending_chat is not None else '由 Dream 夜间补查'
@@ -400,12 +371,12 @@ def _check_background_maintenance(checks, experience_status):
         f"近期经历与漏记补录：{'已开启' if exp.get('enabled') else '已关闭'}（可用={bool(exp.get('available'))}，{chat_note}）；"
         f"运行代码 {identity['code_version']}，进程启动 {identity['process_started_at']}。"
     )
-    _check(checks, 'H-9', '记忆辅助机制与护栏状态', 'warn' if labels else 'good',
-           ' · '.join(labels) if labels else '护栏正常', impact,
+    _check(checks, 'H-9', '记忆辅助机制与护栏状态', 'warn' if unavailable else 'good',
+           '近期经历与漏记补录不可用' if unavailable else '护栏正常', impact,
            obj='ExperienceMemory',
            basis='直接读取运行组件 status()', source='live runtime components',
            confidence='高可信（实时状态读数）',
-           evidences=[], scope='current', runtime=identity)
+           scope='current', runtime=identity)
 
 
 def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, timed_out):
@@ -416,7 +387,7 @@ def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, time
     try:
         learned_db = rdir / 'learned-context.sqlite3'
         if learned_db.stat().st_size > 0:
-            with closing(_ro_connect(learned_db)) as db:
+            with closing(connect_readonly(learned_db)) as db:
                 learned_count = sum(_in_range(json.loads(r[0]).get('time'), dt_from, dt_to)
                                     for r in db.execute('SELECT change FROM revisions WHERE change IS NOT NULL'))
     except FileNotFoundError:
@@ -489,7 +460,12 @@ def _scan_database(conn, checks, stats, period, bounds, deadline):
     version_total, empty_versions = (conn.execute(
         "SELECT COUNT(*), COALESCE(SUM(CASE WHEN TRIM(COALESCE(old_content, '')) = '' THEN 1 ELSE 0 END), 0) FROM versions"
     ).fetchone() if 'versions' in tables else (0, 0))
-    event_rows = conn.execute('SELECT * FROM events LIMIT ?', (EVENT_ROW_LIMIT,)).fetchall() if 'events' in tables else []
+    event_rows = []
+    if event_total:
+        col = event_columns({r[1] for r in conn.execute('PRAGMA table_info(events)')})
+        event_rows = conn.execute(
+            f"SELECT event_id,title,memory_id,first_at,last_at,payload_json,{col('created_at')} AS created_at "
+            "FROM events LIMIT ?", (EVENT_ROW_LIMIT,)).fetchall()
     events_sampled = event_total > len(event_rows)
     _guard(deadline)
     vector_rows = conn.execute('SELECT memory_id, dim, content_hash, length(vector) AS bytes FROM vectors').fetchall() if 'vectors' in tables else []
@@ -503,26 +479,27 @@ def _scan_database(conn, checks, stats, period, bounds, deadline):
         archived_memories=len(live_mems) - len(active_mems),
         versions_total=version_total, vectors_total=len(vector_rows),
     )
-    # Old cards may contain a projection. H-1/H-2 inspect what the reader sees;
-    # integrity and vector checks below still inspect original SQLite bytes.
+    created = [r for r in mem_rows if _in_range(r['created'], *bounds)] if period['requested'] else []
+    period_ids = {r['id'] for r in created if r['id'] in live_ids and r['bucket'] != 'archive'}
+    # Integrity and vector checks still use stored bytes, not the linked story.
     owners = event_bodies(conn, [r['id'] for r in active_mems])
-    stories = {r['id']: resolved_event_body(r['body'], *entry[1:])
+    stories = {r['id']: resolved_event_body(r['body'], entry[1])
                for r in active_mems if (entry := owners.get(r['id']))}
-    _check_distribution(checks, live_mems, stats, stories)
-    _check_duplicates(checks, active_mems, stories)
-    dangling = _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline)
-    ev_links = _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled,
-                             deadline, archived_ids={r['id'] for r in live_mems if r['bucket'] == 'archive'})
-    _check_integrity(conn, checks, live_mems, empty_versions, deadline)
-    vec_by_id, vector_identity, vector_issues = _check_retrieval_index(
+    health_checks._check_distribution(checks, live_mems, stats, stories)
+    duplicates = health_checks._check_duplicates(checks, active_mems, stories, period_ids)
+    dangling = health_checks._check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline)
+    ev_links = health_checks._check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled,
+                                           deadline, archived_ids={r['id'] for r in live_mems if r['bucket'] == 'archive'})
+    health_checks._check_integrity(conn, checks, live_mems, empty_versions, deadline)
+    vector_identity, vector_issues = health_checks._check_retrieval_index(
         conn, tables, checks, active_mems, live_ids, vector_rows, stats['embedding_model'], deadline)
     stats.update(embedding_model=vector_identity['stored_model'] or vector_identity['configured_model'],
                  vector_dimensions=vector_identity['dimensions'])
     if period['requested']:
         _scan_dated_changes(conn, tables, checks, period, *bounds, deadline,
-                            mem_rows=mem_rows, stories=stories, event_rows=event_rows, stats=stats,
+                            live_mems=live_mems, created_count=len(created), event_rows=event_rows, stats=stats,
                             dangling_evidences=dangling, ev_link_issues=ev_links,
-                            vec_by_id=vec_by_id, vector_identity=vector_identity, vector_issues=vector_issues)
+                            period_ids=period_ids, p_dups=duplicates, vector_issues=vector_issues)
     if events_sampled:
         return {'checked': len(event_rows), 'total': event_total}
 
@@ -563,7 +540,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             return report
 
         sampled_events = None
-        with closing(_ro_connect(db)) as conn:
+        with closing(connect_readonly(db)) as conn:
             if conn.execute('PRAGMA journal_mode').fetchone()[0] == 'wal':
                 conn.execute('BEGIN DEFERRED')  # Keep one snapshot without blocking commits.
             try:

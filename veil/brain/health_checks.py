@@ -1,10 +1,13 @@
 """Read-only checks of Brain records, links, events and retrieval integrity."""
 import sqlite3
 import time
-from collections import Counter
+from collections import Counter, defaultdict
+from itertools import islice
 
 from veil.brain.storage.brain_events import STAGE_EVIDENCE
-from veil.brain.storage.primitives import json_load as _json_load, record_wall_time as _parse_dt, sha256_hex
+from veil.brain.storage.primitives import json_load as _json_load
+from veil.brain.storage.primitives import record_wall_time as _parse_dt
+from veil.brain.storage.primitives import sha256_hex
 
 ORPHAN_SAMPLE_LIMIT = 15
 
@@ -41,25 +44,25 @@ def _safe_title(title, memory_id):
     return (text[:40] + ('…' if len(text) > 40 else '')) if text else str(memory_id)
 
 
-def _exact_duplicate_groups(memories, stories):
-    groups = {}
-    for record in memories:
+def _check_duplicates(checks, active_mems, stories, period_ids):
+    # Keep the first in-range occurrence order even when an earlier copy exists outside the period.
+    groups, dated = defaultdict(list), defaultdict(list)
+    for record in active_mems:
         body = stories.get(record['id'], record['body']) or ''
         norm = _norm_text(body)
-        groups.setdefault(norm if len(norm) >= 12 else body, []).append(record)
-    return {tuple(sorted(r['id'] for r in group)): group for group in groups.values() if len(group) > 1}
-
-
-def _check_duplicates(checks, active_mems, stories):
-    groups = list(_exact_duplicate_groups(active_mems, stories).values())
+        key = norm if len(norm) >= 12 else body
+        groups[key].append(record)
+        if record['id'] in period_ids:
+            dated[key].append(record['id'])
     evidences = [{'memId': g[0]['id'], 'label': f"{_safe_title(g[0]['title'], g[0]['id'])} 等 {len(g)} 条",
-                  'note': '正文内容完全一致或规范化相同'} for g in groups]
+                  'note': '正文内容完全一致或规范化相同'} for g in groups.values() if len(g) > 1]
     _check(checks, 'H-2', '重复记忆检查', 'warn' if evidences else 'good',
            f"发现 {len(evidences)} 组重复" if evidences else '未见重复记忆',
            f"发现 {len(evidences)} 组正文完全一致或规范化相同的记录（仅提示供人工查看，不自动合并删除）。"
            if evidences else '当前未检测到精确或规范化重复记忆。',
            obj='当前有效正文', basis='精确原文 + 规范化有效正文全量比对',
            confidence='高可信（精确比对）', evidences=evidences[:20])
+    return [ids for ids in dated.values() if len(ids) > 1]
 
 
 def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline):
@@ -328,13 +331,11 @@ def _check_retrieval_index(conn, tables, checks, active_mems, live_ids, vector_r
         vec_issues.append({'label': '库内向量维度不统一',
                            'note': f"已存维度分布：{distribution}；主导维度 {dominant_dim} 维（未假定固定维度）",
                            'basis': 'vectors.dim GROUP BY'})
-    issues_by_id = {}
     for i, r in enumerate(active_mems):
         if i % 500 == 0:
             _guard(deadline)
-        issues_by_id[r['id']] = _memory_vector_issues(r, vec_by_id.get(r['id']), identity)
-        vec_issues.extend(issues_by_id[r['id']])
-    for tid in [vr['memory_id'] for vr in vector_rows if vr['memory_id'] not in live_ids][:10]:
+        vec_issues.extend(_memory_vector_issues(r, vec_by_id.get(r['id']), identity))
+    for tid in islice((vr['memory_id'] for vr in vector_rows if vr['memory_id'] not in live_ids), 10):
         vec_issues.append({'label': f"残留向量 {tid}", 'note': '对应记忆已删除或成为墓碑',
                            'basis': 'vectors vs memories 活跃集合'})
     parts = []
@@ -351,4 +352,4 @@ def _check_retrieval_index(conn, tables, checks, active_mems, live_ids, vector_r
            obj='memories(vector_state, body_sha256) vs vectors(dim, content_hash, length) / meta.embedding_model',
            basis='逐条外键、哈希与长度对账；维度以库内分布和记录值为准，不使用固定维度',
            confidence='高可信（确定性对账）', evidences=vec_issues[:20], vector_identity=identity)
-    return vec_by_id, identity, issues_by_id
+    return identity, vec_issues
