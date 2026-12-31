@@ -460,9 +460,11 @@ class FollowupTests(ChatTestCase):
             _tool_message(('renew', 'reply_later', dict(id='rl-1', minutes=2)),
                           ('new', 'reply_later', dict(note='ask about tea', minutes=5))),
             _text_message('Checked.'))
-        chat = Chat(cfg, self.store, Budget(self.store), model)
-        chat_cadence.reply_later_due(chat, chat.claim_due_reply_later(), Mock())
+        output = []
+        chat = Chat(cfg, self.store, Budget(self.store), model, output=output.append)
+        chat_cadence.reply_later_due(chat, chat.claim_due_reply_later(), output.append)
         results = {m['tool_call_id']: m['content'] for m in seen[-1][0] if m['role'] == 'tool'}
+        self.assertTrue(any('at most 1' in str(event) for event in output))
         self.assertIn('at most 1', results['renew'])
         self.assertIn('Saved', results['new'])
         row, = followups.pending(chat)
