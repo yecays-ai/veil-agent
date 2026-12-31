@@ -23,47 +23,39 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     throw 'Git is required to fetch the pinned Nowhere source.'
 }
 
-if (-not (Test-Path -LiteralPath $source)) {
+$fresh = -not (Test-Path -LiteralPath $source)
+if ($fresh) {
     New-Item -ItemType Directory -Force -Path $runtime | Out-Null
-    try {
-        New-Item -ItemType Directory -Path $source | Out-Null
+    New-Item -ItemType Directory -Path $source | Out-Null
+} elseif (-not (Test-Path -LiteralPath (Join-Path $source '.git') -PathType Container)) {
+    throw 'The Nowhere source path exists without installer metadata; it was left untouched.'
+}
+
+try {
+    if ($fresh) {
         & git -C $source init --quiet
         if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the pinned Nowhere source folder.' }
         & git -C $source remote add origin $repository
         if ($LASTEXITCODE -ne 0) { throw 'Could not configure the Nowhere source remote.' }
-        & git -C $source fetch --depth 1 origin $revision
+    }
+    # An interrupted first fetch leaves an unborn HEAD. Use Git's quiet probe:
+    # redirecting native stderr under Windows PowerShell 5.1 can terminate the script.
+    $actualRevision = & git -C $source rev-parse --verify --quiet HEAD
+    if ($LASTEXITCODE -eq 1) {
+        if (Get-ChildItem -LiteralPath $source -Force | Where-Object Name -ne '.git') {
+            throw 'Nowhere has no checked-out revision but contains files; it was left untouched.'
+        }
+        & git -C $source fetch --depth 1 $repository $revision
         if ($LASTEXITCODE -ne 0) { throw 'Could not download the pinned Nowhere revision.' }
         & git -C $source checkout --detach FETCH_HEAD
         if ($LASTEXITCODE -ne 0) { throw 'Could not select the pinned Nowhere revision.' }
-    } catch {
-        Remove-Item -LiteralPath $source -Recurse -Force -ErrorAction SilentlyContinue
-        throw
+        $actualRevision = & git -C $source rev-parse HEAD
     }
-} else {
-    $existingRevision = (& git -C $source rev-parse HEAD 2>$null)
-    if ($LASTEXITCODE -ne 0) {
-        if (-not (Test-Path -LiteralPath (Join-Path $source '.git'))) {
-            throw 'The Nowhere source path exists without installer metadata; it was left untouched.'
-        }
-        Remove-Item -LiteralPath $source -Recurse -Force
-        New-Item -ItemType Directory -Path $source | Out-Null
-        try {
-            & git -C $source init --quiet
-            if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the pinned Nowhere source folder.' }
-            & git -C $source remote add origin $repository
-            if ($LASTEXITCODE -ne 0) { throw 'Could not configure the Nowhere source remote.' }
-            & git -C $source fetch --depth 1 origin $revision
-            if ($LASTEXITCODE -ne 0) { throw 'Could not download the pinned Nowhere revision.' }
-            & git -C $source checkout --detach FETCH_HEAD
-            if ($LASTEXITCODE -ne 0) { throw 'Could not select the pinned Nowhere revision.' }
-        } catch {
-            Remove-Item -LiteralPath $source -Recurse -Force -ErrorAction SilentlyContinue
-            throw
-        }
-    }
+} catch {
+    if ($fresh) { Remove-Item -LiteralPath $source -Recurse -Force -ErrorAction SilentlyContinue }
+    throw
 }
 
-$actualRevision = (& git -C $source rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $actualRevision -ne $revision) {
     throw "Nowhere source is not at the required revision $revision; it was left untouched."
 }
@@ -88,25 +80,23 @@ if ($brokenCount -eq 1) {
     throw 'The pinned Nowhere source has an unexpected observer announcement; refusing an unverified patch.'
 }
 
+$checkPython = 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'
 if (Test-Path -LiteralPath $python) {
-    & $python -c "import sys; assert sys.version_info[:2] == (3, 12)"
+    & $python -c $checkPython
     if ($LASTEXITCODE -ne 0) { throw 'The existing Nowhere environment is not Python 3.12; it was left untouched.' }
 } else {
     $bootstrap = $null
-    if ($BootstrapPythonPath -and (Test-Path -LiteralPath $BootstrapPythonPath)) {
-        $candidate = (Resolve-Path -LiteralPath $BootstrapPythonPath).Path
-        & $candidate -c "import sys; assert sys.version_info[:2] == (3, 12)" 2>$null
-        if ($LASTEXITCODE -eq 0) { $bootstrap = $candidate }
-    }
-    if (-not $bootstrap) {
-        $repositoryPython = Join-Path $root '.venv\Scripts\python.exe'
-        if (Test-Path -LiteralPath $repositoryPython) {
-            & $repositoryPython -c "import sys; assert sys.version_info[:2] == (3, 12)" 2>$null
-            if ($LASTEXITCODE -eq 0) { $bootstrap = (Resolve-Path -LiteralPath $repositoryPython).Path }
+    foreach ($candidate in $BootstrapPythonPath, (Join-Path $root '.venv\Scripts\python.exe')) {
+        if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        $candidate = (Resolve-Path -LiteralPath $candidate).Path
+        & $candidate -c $checkPython
+        if ($LASTEXITCODE -eq 0) {
+            $bootstrap = $candidate
+            break
         }
     }
     if (-not $bootstrap -and (Get-Command py -ErrorAction SilentlyContinue)) {
-        & py -3.12 -c "import sys; assert sys.version_info[:2] == (3, 12)" 2>$null
+        & py -3.12 -c $checkPython
         if ($LASTEXITCODE -eq 0) { $bootstrap = 'py' }
     }
     if (-not $bootstrap) { throw 'Nowhere requires Python 3.12. Install it or rerun setup with a Python 3.12 VEIL environment.' }
@@ -120,11 +110,12 @@ if (Test-Path -LiteralPath $python) {
 $lockFile = Join-Path $root 'requirements.nowhere.lock.txt'
 $lockHash = (Get-FileHash -LiteralPath $lockFile -Algorithm SHA256).Hash
 $stampFile = Join-Path $runtime 'deps-installed.sha256'
+$checkImports = 'import fastmcp, numpy, scipy, timezonefinder'
 $depsCurrent = $false
 if (Test-Path -LiteralPath $stampFile) {
     $stamped = (Get-Content -LiteralPath $stampFile -Raw).Trim()
     if ($stamped -eq $lockHash) {
-        & $python -c "import fastmcp, numpy, scipy, timezonefinder" 2>$null
+        & $python -c $checkImports
         if ($LASTEXITCODE -eq 0) { $depsCurrent = $true }
     }
 }
@@ -133,9 +124,9 @@ if ($depsCurrent) {
 } else {
     & $python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes -r $lockFile
     if ($LASTEXITCODE -ne 0) { throw 'Could not install the locked Nowhere dependencies.' }
+    & $python -c $checkImports
+    if ($LASTEXITCODE -ne 0) { throw 'The isolated Nowhere environment did not pass its import check.' }
+    Set-Content -LiteralPath $stampFile -Value $lockHash -Encoding ascii
 }
-& $python -c "import fastmcp, numpy, scipy, timezonefinder"
-if ($LASTEXITCODE -ne 0) { throw 'The isolated Nowhere environment did not pass its import check.' }
-Set-Content -LiteralPath $stampFile -Value $lockHash -Encoding ascii
 
 Write-Output "Nowhere $revision is installed in its own Python environment."
