@@ -33,6 +33,18 @@ class SharedCalendarTests(CalendarFixture):
         self.records.write({'id': hers['id'], 'title': '她自己改'}, 'Peter')   # nothing actually changed
         self.assertEqual(self.changes, [])
 
+    def test_paused_series_resumes_without_checking_an_occurrence(self):
+        with mock.patch.object(life_records, 'now', return_value='2026-07-31T10:00:00+08:00'):
+            for repeat in ('daily', 'weekly'):
+                row = self.records.write(dict(kind='note', repeat=repeat, date='2026-08-07', title='Future'), 'user')
+                for state in ('paused', 'active'):
+                    args = dict(action='update', id=row['id'], state=state)
+                    self.assertEqual(json.loads(self.records.invoke(args)[0])['state'], state)
+                self.assertEqual(self.records.pending_daily('2026-07-31'), [])
+                self.assertEqual(self.records.daily_checks()['days'], {})
+                moved = self.records.invoke(dict(action='update', id=row['id'], state='active', date='2026-08-14'))
+                self.assertEqual(json.loads(moved[0])['date'], '2026-08-14')
+
     def test_turning_lans_note_into_a_daily_one_is_reported(self):
         note = self.records.write({'kind': 'note', 'title': '喝水'}, 'Lan')
         self.records.write({'id': note['id'], 'repeat': 'daily'}, 'Peter')
@@ -77,12 +89,27 @@ class SharedCalendarTests(CalendarFixture):
         old = records.write(dict(kind='event', title='Archive', date='2020-01-01'), 'user')
         records._save(records.read() + [dict(old, id=str(i)) for i in range(100)])
         records.write(dict(kind='event', title='Today'), 'user')
-        rows = json.loads(records.invoke(dict(action='list'))[0])
+        first = json.loads(records.invoke(dict(action='list'))[0])
+        self.assertEqual(first['total'], 105)
+        rows = first['items']
         self.assertEqual([r['title'] for r in rows[:4]], ['Today', 'Diary', 'Trip', 'Filed'])
         query = dict(action='list', kind='deadline')
         self.assertEqual(json.loads(records.invoke(query)[0]), [])
         done, = json.loads(records.invoke(dict(query, state='completed'))[0])
         self.assertEqual((done['title'], done['state']), ('Filed', 'completed'))
+
+    def test_paged_calendar_keeps_the_tail_and_folded_notes_reachable(self):
+        event = self.records.write(dict(kind='event', title='Visit', date='2026-12-31'), 'user')
+        note = self.records.write(dict(kind='note', title='Finished', state='completed'), 'user')
+        self.records._save([dict(event, id=f'e{i}') for i in range(202)] +
+                           [dict(note, id=f'n{i}') for i in range(35)])
+        query = dict(action='list', kind='event', date=event['date'], limit=200)
+        first = json.loads(self.records.invoke(query)[0])
+        tail = json.loads(self.records.invoke(dict(query, offset=first['next_offset']))[0])
+        self.assertEqual([r['id'] for r in tail['items']], ['e200', 'e201'])
+        self.assertIsNone(tail['next_offset'])
+        notes = json.loads(self.records.invoke(dict(action='list', kind='note', offset=30))[0])
+        self.assertEqual((notes['total'], len(notes['items'])), (35, 5))
 
     def test_range_list_returns_every_event_in_order(self):
         for day, time in (('2026-11-21', ''), ('2026-11-20', '18:00'), ('2026-11-20', '09:00'), ('2026-12-01', '')):
@@ -96,7 +123,8 @@ class SharedCalendarTests(CalendarFixture):
 class DailyLogTests(CalendarFixture):
     def test_each_tick_is_logged_by_day_and_the_last_one_wins(self):
         self.records.ensure_checks_started('2026-11-18')
-        todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
+        with mock.patch.object(life_records, 'now', return_value='2026-11-18T08:00:00+08:00'):
+            todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
         with mock.patch.object(life_records, 'now', return_value='2026-11-18T23:40:00+08:00'):
             self.records.write({'id': todo['id'], 'state': 'completed'}, 'Peter')
         with mock.patch.object(life_records, 'now', return_value='2026-11-19T10:00:00+08:00'):
@@ -119,12 +147,15 @@ class DailyLogTests(CalendarFixture):
             with self.subTest(actor=actor), tempfile.TemporaryDirectory() as folder:
                 records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'peter')
                 records.ensure_checks_started(first)
-                todo = records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
+                with mock.patch.object(life_records, 'now', return_value='2026-11-18T08:00:00+08:00'):
+                    todo = records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
                 stamp = first+'T23:50:00+08:00'
                 with mock.patch.object(life_records, 'now', return_value=stamp), \
                         mock.patch.object(LifeRecords, '_log_check', failure), self.assertRaises(OSError):
                     records.write({'id': todo['id'], 'state': 'completed'}, 'Peter' if actor == 'character' else 'Lan')
+                records = LifeRecords(records.store, 'peter')
                 self.assertEqual(records.daily_checks()['started'], first)
+                self.assertEqual(records.pending_daily(first), [])
                 with mock.patch.object(life_records, 'now', return_value=next_day+'T09:00:00+08:00'):
                     for title in ('写日记（睡前）', '写日记'):
                         records.write({'id': todo['id'], 'title': title}, 'Lan')
@@ -136,7 +167,8 @@ class DailyLogTests(CalendarFixture):
 
     def test_an_untick_whose_log_line_failed_is_corrected_on_its_own_day(self):
         self.records.ensure_checks_started('2026-11-18')
-        todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
+        with mock.patch.object(life_records, 'now', return_value='2026-11-18T08:00:00+08:00'):
+            todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
         with mock.patch.object(life_records, 'now', return_value='2026-11-18T21:00:00+08:00'):
             self.records.write({'id': todo['id'], 'state': 'completed'}, 'Lan')
         with mock.patch.object(life_records, 'now', return_value='2026-11-18T22:00:00+08:00'):

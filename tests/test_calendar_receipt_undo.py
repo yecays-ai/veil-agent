@@ -30,10 +30,22 @@ class CalendarReceiptUndoTests(unittest.TestCase):
         changed = self.records.write({'id': original['id'], 'title': 'Automatic'}, 'character')
         self.receipt(manual, changed, 'b' * 24)
         reopened = LifeRecords(Store(self.root), 'peter')
-        self.assertEqual(reopened.undo_auto('b' * 24), manual)
-        self.assertEqual(reopened.read(), [manual])
+        restored = reopened.undo_auto('b' * 24)
+        self.assertEqual(restored, {**manual, 'revision': changed['revision'] + 1})
+        self.assertEqual(reopened.read(), [restored])
+        with self.assertRaises(ValueError):
+            reopened.delete(manual['id'], expected_revision=manual['revision'])
         with self.assertRaises(ValueError):
             reopened.undo_auto('b' * 24)
+
+    def test_role_converting_note_to_event_gets_a_reversible_receipt(self):
+        notices = []
+        self.records.on_lan_record_changed = lambda *args: notices.append(args)
+        original = self.records.write(dict(kind='note', title='Visit'), 'character')
+        self.records.invoke(dict(action='update', id=original['id'], kind='event'))
+        before, after, undo = notices.pop()
+        self.assertEqual((before['kind'], after['kind']), ('note', 'event'))
+        self.assertEqual(self.records.undo_auto(undo)['kind'], 'note')
 
     def test_existing_creation_receipt_and_same_timestamp_edit(self):
         with patch('veil.life.life_records.now', return_value='2026-11-25T20:00:00+08:00'):

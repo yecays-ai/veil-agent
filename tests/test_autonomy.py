@@ -1535,7 +1535,7 @@ daily_budget_cny = "2"
         self.assertEqual([row['title'] for row in items], ['Own plan'])
 
         chat, controller = wake(
-            ('life_record', {'action': 'delete', 'id': items[0]['id']}),
+            ('life_record', {'action': 'delete', 'id': items[0]['id'], 'expected_revision': items[0]['revision']}),
             ('set_my_alarm', {'at': ''}),
             ('set_my_alarm', {'at': '', 'cancel': alarm_id}))
         self.assertIn('Cancelled 1', receipt())

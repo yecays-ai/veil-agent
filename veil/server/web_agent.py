@@ -288,8 +288,6 @@ class Hub:
             self.push('error', body, **({'request_id': rid} if rid else {}))
         elif not (body.startswith('接上了 ') and '输入 /cost 查花费' in body):
             extra = {k: v for k in ('life_id', 'calendar_undo_id') if isinstance(v := getattr(text, k, None), str)}
-            if getattr(text, 'calendar_can_remind', False) is True:
-                extra['calendar_can_remind'] = True
             self.push('notice', body, **extra)
 
     def output(self, text):

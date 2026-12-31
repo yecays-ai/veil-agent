@@ -159,8 +159,8 @@ class LifeRecordsTest(unittest.TestCase):
                     clue=records.claim_daily_hint()
                     self.assertEqual(bool(clue),hint)
                     if clue:
-                        self.assertIn('2026-11-23',clue)
-                        self.assertIn('Diary',clue)
+                        self.assertIn('2026-11-23',clue['text'])
+                        self.assertIn('Diary',clue['text'])
                     self.assertIsNone(records.claim_daily_hint())
                     event=records.claim_daily_reminder()
                     self.assertEqual(bool(event),remind)
@@ -215,7 +215,7 @@ class LifeRecordsTest(unittest.TestCase):
                 todo=records.write({'kind':'note','title':'Diary','repeat':'daily'},'Lan')
             with patch('veil.life.life_records.now',return_value='2026-11-20T23:51:00+08:00'):
                 hint=records.claim_daily_hint()
-            self.assertIn('2026-11-20',hint)
+            self.assertIn('2026-11-20',hint['text'])
             with patch('veil.life.life_records.now',return_value='2026-11-21T00:10:00+08:00'):
                 result=records.write({'id':todo['id'],'state':'completed'},'Peter')
             self.assertEqual(result['completion_day'],'2026-11-20')

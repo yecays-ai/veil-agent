@@ -800,6 +800,55 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('/api/life', {'find': 'nope'})[1]['found'], False)
         self.assertEqual(self.call('/api/life', {'find': hers['id'], 'id': 'x'})[0], 400)
 
+    def test_daily_dates_survive_restart_and_do_not_borrow_todays_tick(self):
+        day, tomorrow = '2026-07-31', '2026-08-01'
+        with patch('veil.life.life_records.now', return_value=day + 'T23:40:00+08:00') as clock:
+            self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+            records = self.hub.chat.life_records
+            for start in (day, '2026-08-07'):
+                self.assertEqual(self.call('/api/life', dict(kind='note', repeat='daily', title=start, date=start))[0], 200)
+            due = records.claim_daily_reminder()
+            self.assertEqual(len(due['ids']), 1)
+            clock.return_value = tomorrow + 'T00:10:00+08:00'
+            self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+            records = self.hub.chat.life_records
+            self.assertIsNone(records.claim_daily_reminder())
+            self.assertEqual(records.claim_daily_hint()['ids'], due['ids'])
+            row, future = self.call('/api/life')[1]['records']
+            self.assertIsNone(future['occurrence_day'])
+            self.assertEqual(row['occurrence_day'], tomorrow)
+            self.assertEqual(self.call('/api/life', dict(id=row['id'], expected_revision=row['revision'],
+                                                          occurrence_day=day, state='completed'))[0], 400)
+            def check(date):
+                note = json.loads(records.invoke(dict(action='list', kind='note'))[0])[0]
+                return records.invoke(dict(action='update', id=note['id'], expected_revision=note['revision'],
+                                           occurrence_day=date, state='completed'))
+            self.assertEqual(check(tomorrow)[1], '成功')
+            self.assertEqual(json.loads(check(day)[0])['today_state'], 'completed')
+            self.assertEqual(check(day)[1], '成功')
+            page = self.call('/api/life')[1]
+            self.assertEqual(page['records'][0]['state'], 'completed')
+            self.assertEqual(set(page['daily_checks']['days']), {day, tomorrow})
+            self.assertEqual(records.pending_daily(tomorrow), [])
+            clock.return_value = tomorrow + 'T06:00:00+08:00'
+            self.assertEqual(check(day)[1], '被拒绝')
+
+    def test_old_period_delete_and_old_weekly_check_cannot_overwrite_changes(self):
+        with patch('veil.life.life_records.now', return_value='2026-07-31T12:00:00+08:00'):
+            self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+            post = lambda **data: self.call('/api/life', data)
+            start = '2026-07-01'
+            post(period=dict(previous=None, start=start, end=None))
+            post(period=dict(previous=start, start=start, end='2026-07-06', expected_end=None))
+            self.assertEqual(post(period=dict(previous=start, expected_end=None, delete=True))[0], 400)
+            row = post(kind='note', title='Pack', repeat='weekly')[1]['record']
+            records = self.hub.chat.life_records
+            note, = json.loads(records.invoke(dict(action='list', kind='note'))[0])
+            self.assertEqual(records.invoke(dict(action='followup', id=note['id'], expected_revision=note['revision'],
+                                                 followup_status='cancelled'))[1], '成功')
+            self.assertEqual(post(id=row['id'], expected_revision=row['revision'], state='completed',
+                                  occurrence_day=row['date'])[0], 400)
+
     def test_weekly_carryover_http_and_role_followup_share_calendar(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat = chat

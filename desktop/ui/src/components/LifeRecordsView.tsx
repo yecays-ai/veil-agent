@@ -210,12 +210,12 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
   const chatDailyCounts = together?.activity || {};
   const periodContains = (key: string) => (data?.periods || []).some((p) => key >= p.start && key <= (p.end || todayKey));
   const hasEventOnDate = (day: string) =>
-    records.some((r) => r.kind !== "sticky" && matches(r) && (r.date === day || (r.kind === "note" && recurring(r) && due(r, day))));
+    records.some((r) => r.kind !== "sticky" && matches(r) && (r.date === day || (r.kind === "note" && recurring(r) && due(r, day, data?.daily_checks?.days[day]?.[r.id]))));
   const filteredNotes = records.filter((r) => r.kind === "sticky" && (matches(r) || (owner === "character" && !!r.replies?.length)));
   const filteredPlans = records.filter((r) => r.kind === "plan" && matches(r));
   const filteredDeadlines = records.filter((r) => r.kind === "deadline" && matches(r));
-  const todoDone = (row: Row) => isTodoDone(row, selected, todayKey, dayChecks[row.id]);
-  const todoToggleable = (row: Row) => !busy && todoCanToggle(row, selected, todayKey);
+  const todoDone = (row: Row) => isTodoDone(row, dayChecks[row.id]);
+  const todoToggleable = (row: Row) => !busy && todoCanToggle(row, selected);
 
   const calendar = {isMobile, owner, userName, peterName, todayKey, month, setMonth,
     selected, setSelected, openMood, moods: data?.moods || {}, chatDailyCounts, periodContains, hasEventOnDate,

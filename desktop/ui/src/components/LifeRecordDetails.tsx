@@ -4,7 +4,7 @@ import type { Row } from "./lifeRecordsModel";
 import type { LifeView } from "./LifeRecordsView";
 import { labels, recurring, dayDifference, editAllowed, stateLabels, input, followupLabel, todoDone, todoCanToggle, todoToggleBody } from "./lifeRecordsModel";
 
-export function LifeRecordDetails({row, ticket, selected, dayChecks, data, filter, peterName, busy, writer, openForm, action, todayKey}:
+export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peterName, busy, writer, openForm, action, todayKey}:
   LifeView["details"] & {row: Row; ticket?: boolean}) {
   const [detail, setDetail] = useState<{ id: string; updated_at?: string; progress?: Row["progress"] | null }>();
   const task = row.source === "long_task_update";
@@ -12,12 +12,12 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, filte
   const progress = archive?.progress ?? row.progress;
   const isRec = recurring(row);
   const check = dayChecks[row.id];
-  const done = todoDone(row, selected, todayKey, check);
-  const toggleable = todoCanToggle(row, selected, todayKey);
+  const done = todoDone(row, check);
+  const toggleable = todoCanToggle(row, selected);
   const followup = followupLabel(check);
   const weekly = row.repeat === "weekly";
   let selectedStatus = stateLabels[row.state] || row.state;
-  if (weekly) {
+  if (isRec) {
     if (selected > todayKey) selectedStatus = "还没到这一天";
     else if (done) selectedStatus = "已完成";
     else if (followup) selectedStatus = followup;
@@ -60,18 +60,10 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, filte
         </div>
       ))}
 
-      {isRec && selected !== todayKey && filter === "all" && !weekly ? (
-        <p className="mt-3 text-xs text-ink-muted">
-          {selected > todayKey
-            ? "还没到这一天"
-            : dayChecks[row.id]?.state === "completed"
-              ? `已完成 · ${dayChecks[row.id].at?.slice(11, 16) || ""}`
-              : dayChecks[row.id] || (data?.daily_checks?.started && selected >= data.daily_checks.started) ? "未完成" : "没有记录"}
-        </p>
-      ) : (
+      {
         row.kind !== "sticky" &&
         !row.archived && (!row.read_only || row.source === "long_task_update") &&
-        !(weekly ? done : row.state === "completed") && !["expired", "cancelled"].includes(row.state) &&
+        !done && !["expired", "cancelled"].includes(row.state) &&
         (!isRec || toggleable) &&
         (row.source === "long_task_update" ? (
           <div className="mt-3 flex items-start gap-4 text-xs">
@@ -100,10 +92,9 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, filte
           <button className={row.kind === "deadline" ? "mt-3 px-3 py-2 rounded-full text-xs font-medium cursor-pointer bg-accent-soft text-accent" : "mt-3 text-xs cursor-pointer"} disabled={busy} onClick={() => void action(todoToggleBody(row, selected, false))}>
             标记完成
           </button>
-        ))
-      )}
+        ))}
 
-      {weekly && selected < todayKey && done && (
+      {isRec && selected < todayKey && done && (
         <p className="mt-3 text-xs text-ink-muted">已完成 · {check?.at?.slice(11, 16) || ""}</p>
       )}
       {row.kind === "note" && done && toggleable && (

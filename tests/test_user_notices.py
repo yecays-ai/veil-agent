@@ -528,12 +528,14 @@ class UserNoticeTests(NoticeFixture):
             user_notices.daily_due(self.chat, due, Mock())
         self.model.assert_called_once()
         prompt = str(self.model.call_args.args[0])
-        self.assertIn('2026-12-01: Remaining task.', prompt)
+        self.assertIn('occurrence_day=2026-12-01', prompt)
+        self.assertIn(pending['id'], prompt)
+        self.assertNotIn(done['id'], prompt)
         with patch('veil.life.life_records.now', return_value='2026-12-02T00:05:00+08:00'):
             self.assertIsNone(records.claim_daily_reminder())
             hint = records.claim_daily_hint()
-            self.assertIn(pending['title'], hint)
-            self.assertNotIn(done['title'], hint)
+            self.assertIn(pending['title'], hint['text'])
+            self.assertNotIn(done['title'], hint['text'])
             self.assertIsNone(records.claim_daily_hint())
 
     def test_calendar_read_failure_is_distinct_from_an_interrupted_wake_receipt(self):
