@@ -105,6 +105,7 @@ def invoke(chat, name, args):
             if args.get('cancel') is True and len(args) == 1:
                 dropped = cancel(chat)
                 chat.turn.new_followups.clear()
+                chat.turn.renewed_followup_id = None
                 return f'Cancelled {dropped} pending reminders.', '成功', name
             if args:
                 return _schedule(chat, args)
@@ -154,7 +155,8 @@ def pending_context(chat, rows=None):
 def _changes(args, previous, current, max_hours):
     note = args.get('note', previous.get('note'))
     ref = args.get('ref', previous.get('ref', ''))
-    if (not isinstance(note, str) or not note.strip() or len(note) > 300 or not followup_context.valid_ref(ref)
+    if (not isinstance(note, str) or not note.strip() or ('note' in args and len(note.strip()) > 300)
+            or not followup_context.valid_ref(ref)
             or ('minutes' in args and 'at' in args) or ('max_minutes' in args and 'minutes' not in args)):
         raise ValueError('Check note, ref and scheduling arguments.')
     changes = {'note': note.strip(), 'ref': ref}
@@ -182,7 +184,8 @@ def _renewal_parent(turn, args):
         return None
     if 'id' in args:
         return due if args['id'] == due['id'] else None
-    if args.get('note') == due['note'] and args.get('ref', '') == due.get('ref', ''):
+    note = args.get('note')
+    if isinstance(note, str) and note.strip() == due['note'] and args.get('ref', '') == due.get('ref', ''):
         return due
 
 
@@ -195,7 +198,7 @@ def _schedule(chat, args):
     parent = _renewal_parent(turn, args)
     key = args.get('id')
     if parent:
-        key = next((k for k, origin in turn.new_followups.items() if origin == parent['id']), None)
+        key = turn.renewed_followup_id
     target = next((r for r in pending_rows if r.get('id') == key), None) if key else None
     if not target and 'id' in args and not parent:
         return 'No such pending follow-up.', '被拒绝', 'reply_later'
@@ -210,6 +213,8 @@ def _schedule(chat, args):
         target.update(state=state, finished_at=now())
         save(chat, saved)
         turn.new_followups.pop(key, None)
+        if key == turn.renewed_followup_id:
+            turn.renewed_followup_id = None
         return f'Follow-up {key}: {state}.', '成功', 'reply_later'
 
     cfg = chat.cfg.tools or {}
@@ -241,5 +246,7 @@ def _schedule(chat, args):
         'reply_route': turn.reply_route or [None], 'reply_origin': turn.reply_origin,
     })
     save(chat, saved)
-    turn.new_followups[key] = parent['id'] if parent else None
+    turn.new_followups[key] = None
+    if parent:
+        turn.renewed_followup_id = key
     return f"Saved {key} for {changes['due']}. Your turn continues.", '成功', 'reply_later'

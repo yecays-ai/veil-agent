@@ -45,6 +45,44 @@ class FollowupTests(ChatTestCase):
         self.assertEqual(state, '被拒绝')
         self.assertIn('at most 1', result)
 
+    def test_due_renewal_normalizes_note_and_survives_supplement(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        args = dict(minutes=1, note=' check game ')
+        self.assertIn('Saved', followups.invoke(chat, 'reply_later', args)[0])
+        with minutes_later(2):
+            chat.turn.followup = chat.claim_due_reply_later()
+        due = chat.turn.followup['id']
+        result = followups.invoke(chat, 'reply_later', args)[0]
+        self.assertIn('Saved', result)
+        successor, = followups.pending(chat)
+        self.assertEqual(successor['depth'], 2)
+        chat.turn.begin_supplement()
+        self.assertFalse(chat.turn.new_followups)
+        followups.invoke(chat, 'stay_silent', {})
+        self.assertEqual(chat.turn.resolve_outcome()[0], 'silent')
+        self.assertFalse(followups.pending(chat)[0]['deferred'])
+        chat.turn.begin_supplement()
+        self.assertIn('Updated ' + successor['id'], followups.invoke(chat, 'reply_later', dict(id=due, minutes=2))[0])
+        self.assertEqual(len(followups.pending(chat)), 1)
+        self.assertIn('cancelled_by_peter', followups.invoke(chat, 'reply_later', dict(id=due, cancel=True))[0])
+        self.assertFalse(followups.pending(chat))
+
+    def test_edited_long_source_note_can_be_rescheduled_without_replacing_note(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        ids = ['x' * 39 + str(i) for i in range(8)]
+        for mid in ids:
+            self.store.append(chat.path, dict(role='user', message_id=mid, content='original'))
+        chat.history_events = self.store.read(chat.path)
+        chat.turn.input_message_ids = tuple(ids)
+        followups.invoke(chat, 'reply_later', dict(minutes=3, note='original'))
+        row, = followups.pending(chat)
+        edit_message(chat, ids[0], 'revised')
+        changed, = followups.pending(chat)
+        self.assertGreater(len(changed['note']), 300)
+        self.assertIn('Updated', followups.invoke(chat, 'reply_later', dict(id=row['id'], minutes=4))[0])
+        self.assertEqual(followups.pending(chat)[0]['source_ids'], ids)
+        self.assertNotIn('Updated', followups.invoke(chat, 'reply_later', dict(id=row['id'], note='a' * 301))[0])
+
     def test_silence_selects_a_reminder_and_failed_save_does_not_end_the_turn(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
         chat.turn.input_message_ids = ('question',)

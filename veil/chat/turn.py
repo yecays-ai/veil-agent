@@ -28,7 +28,8 @@ class TurnState:
     persisted: bool = False
     delivery_rejected: bool = False
     ending: Literal["bubble", "silent"] | None = None
-    new_followups: dict[str, str | None] = field(default_factory=dict)  # Saved ID → due ID for renewals.
+    new_followups: dict[str, None] = field(default_factory=dict)  # Saved IDs in the current input.
+    renewed_followup_id: str | None = None  # The current due reminder's successor, across supplements.
     sent_before_input: int = 0
     sent_messages: list = field(default_factory=list)
     pending_bubbles: list = field(default_factory=list)

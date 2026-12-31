@@ -115,7 +115,7 @@ def request_reply(chat, queued, output):
         for row in reversed(followups.pending(chat)):
             # A local deferred reply stays local even if QQ was the last sender.
             if current and row['batch_id'] != current['batch_id']:
-                if request['reply_route'][0] != 'qq' or row['reply_route'][0]:
+                if request['reply_route'][0] != 'qq' or agent_types.external_chat_source(row['reply_route'][0]):
                     continue
             if not row['deferred']:
                 continue

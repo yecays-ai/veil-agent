@@ -95,6 +95,21 @@ class QQReplyRoutingTest(QQFixture):
         self.assertFalse(self.sent())
         self.assertTrue(any(e.get('text') == 'Local reply.' for e in self.hub.events))
 
+    def test_modern_local_deferred_route_never_falls_through_to_new_qq_source(self):
+        for source in ('desktop', 'phone'):
+            self.script = lambda *_: _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'circle back'}), ('wait', 'stay_silent', {}))
+            self.hub.submit('local question', 'local-' + source, source=source)
+            eventually(lambda: not self.hub.busy and self.chat.turn.ending == 'silent')
+            self.script = lambda *_: _tool_message(('silent', 'stay_silent', {}))
+            note = 'Unrelated QQ note after ' + source
+            self.endpoint.emit(1200, 150 if source == 'desktop' else 151, note)
+            eventually(lambda: any(u.get('source') == 'qq' and u.get('content') == note for u in self.store.read(self.chat.path)))
+            eventually(lambda: self.chat.turn.ending == 'silent' and not self.hub.busy)
+            self.script = lambda *_: SimpleNamespace(content='Local reply.', tool_calls=[])
+            request_reply(self.chat, {}, self.hub.output)
+            self.assertFalse(self.sent())
+            self.assertTrue(any(e.get('text') == 'Local reply.' for e in self.hub.events))
+
     def test_voice_refuses_before_synthesis_and_may_retry_with_text(self):
         self.chat.voice = Mock()
         self.chat.voice.synthesize.side_effect = AssertionError('voice on QQ must not synthesize')
