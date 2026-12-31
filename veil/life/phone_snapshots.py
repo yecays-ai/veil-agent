@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timedelta
 
 from veil.life import life_metrics as metrics
-from veil.life.phone_health import text_sleep
+from veil.life.phone_health import DATE, instant
 
 _WEATHER_SNAPSHOTS = ('位置天气', '位置与天气')
 _WEATHER_QUERIES = (*_WEATHER_SNAPSHOTS, '位置', '天气')
@@ -24,18 +24,10 @@ def recent(db, today):
             yield row['received'], '日记录', (metrics.NAMES[kind], row['day'])
 
 
-def _sleep_detail(row):
-    parts = ['已记录睡眠 ' + duration(row['seconds'])]
-    if 'awakenings' in row:
-        parts.append(f'夜间清醒 {row["awakenings"]} 次，共 {duration(row["night_awake"])}')
-    else:
-        parts.append('清醒次数未知')
-    if hr := row.get('sleep_hr'):
-        parts.append(f'睡眠心率 {hr["min"]:g}–{hr["max"]:g} 次/分')
-    return '；'.join(parts)
-
-
-def _snapshot_summary(topic, content, items):
+def _snapshot_text(topic, content, items, index):
+    info = next((body for kind, *_, body in items if kind == 'sleep'), {})
+    if not index:
+        return content + ''.join(f'；{instant(a):{DATE}}→{instant(b):{DATE}} {k}' for a, b, k in info.get('segments', ()))
     if topic in ('步数', '心率', '心率步数', *_WEATHER_SNAPSHOTS) and len(content) <= 120:
         return content
     if topic not in ('健康', '睡眠'):
@@ -45,11 +37,8 @@ def _snapshot_summary(topic, content, items):
         for part in content.split('；')
         if part.strip().startswith(('今日步数', '最近心率', '睡眠心率')) and len(part.strip()) <= 80
     ]
-    info = items[0][-1] if items and topic == '睡眠' else text_sleep(content)
-    if 'seconds' in info:
-        fields.insert(0, _sleep_detail(info))
-    elif 'incomplete' in info:
-        fields.insert(0, info['incomplete'])
+    if info:
+        fields.insert(0, _daily_detail(topic, info))
     return '；'.join(fields) or '已更新，详见单日'
 
 
@@ -57,7 +46,14 @@ def _daily_detail(name, row):
     if 'incomplete' in row:
         return row['incomplete']
     if 'seconds' in row:
-        return _sleep_detail(row)
+        parts = ['已记录睡眠 ' + duration(row['seconds'])]
+        if 'awakenings' in row:
+            parts.append(f'夜间清醒 {row["awakenings"]} 次，共 {duration(row["night_awake"])}')
+        else:
+            parts.append('清醒次数未知')
+        if hr := row.get('sleep_hr'):
+            parts.append(f'睡眠心率 {hr["min"]:g}–{hr["max"]:g} 次/分')
+        return '；'.join(parts)
     if 'min' in row:
         return f'心率 {row["min"]:g}–{row["max"]:g} 次/分'
     if 'latest' in row:
@@ -95,7 +91,7 @@ def history(db, settings, events, topic, day, today, offset, limit, *, mobile=Fa
                 continue
             if not content:
                 content = '；'.join(f'{d} {_daily_detail(metrics.NAMES[k], body)}' for k, d, *_, body in items)
-            detail = _snapshot_summary(label, content, items) if index else content
+            detail = _snapshot_text(label, content, items, index)
             target = lines if label == topic or topic in _WEATHER_SNAPSHOTS else alternatives
             target.append(f'{moment:%Y-%m-%d %H:%M:%S} 快照 {detail}')
     # Exact custom names like “天气” still take precedence over the combined snapshot.
@@ -115,9 +111,9 @@ def history(db, settings, events, topic, day, today, offset, limit, *, mobile=Fa
                 lines.append(_daily_detail(name, row) + ('' if row['complete'] else '（未结算）'))
             else:
                 lines.append(f'{name} 日记录 ' + json.dumps(row, ensure_ascii=False))
-    header = f'{topic} · 最近7个自然日，按日期展开详情（day=YYYY-MM-DD）' if index else f'{topic} · {day} 的上报记录'
-    if index and (custom or (not lines and topic not in metrics.TOPICS and topic not in _WEATHER_QUERIES)):
-        header = f'{topic} · 自定义记录仅含今天和昨天，快照最多7天（day=YYYY-MM-DD）'
+    header = f'{topic} · {day} 的上报记录'
+    if index:
+        header = f'{topic} · 自定义记录仅含今天和昨天，快照最多7天，按日期展开详情（day=YYYY-MM-DD）'
     if offset + limit < len(lines):
         header += f' · 下一页 offset={offset + limit}'
     if not lines and not offset and topic in _WEATHER_QUERIES:

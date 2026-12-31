@@ -201,8 +201,9 @@ def snapshot_measurements(content, at):
 
 def snapshot(label, content, at):
     """Remove raw pulse samples before handing a snapshot to either store."""
-    if label != '睡眠':
-        return label, list(snapshot_measurements(content, at)), content
+    items = [] if label == '睡眠' else list(snapshot_measurements(content, at))
+    if label not in ('睡眠', '健康'):
+        return label, items, content
     content, marker, raw = content.partition('睡眠心率样本')
     samples = []
     for item in filter(None, raw.strip(' ：:；').split('；')):
@@ -212,13 +213,16 @@ def snapshot(label, content, at):
         bpm = number(float(match[2]), ceiling=1000, allow_zero=False)
         samples.append((datetime.strptime(match[1], DATE).astimezone(), bpm))
     body = text_sleep(content, samples)
-    items = []
     if body.get('segments'):
+        # Keep only the resolved wake day's stages, never a second copy of the multi-night input.
+        content = SLEEP_LINE.sub('', content).strip('； ') or '睡眠分期'
         if any(instant(seg[1]).timestamp() > at + 60 for seg in body['segments']):
             raise ValueError('睡眠时间不能晚于采集时间')
         day = body.get('choices', [body])[-1]['end'][:10]
         observed = datetime.fromtimestamp(at).astimezone().isoformat()
         items.append(('sleep', day, TEXT_SOURCE, observed, 'choices' not in body, body))
+    elif '→' in content:
+        content = '；'.join(v for v in content.split('；') if '→' not in v) or body.get('incomplete', '未记录有效睡眠阶段')
     if marker:
         hr = body.get('sleep_hr')
         detail = f'{hr["min"]:g}–{hr["max"]:g} 次/分（{hr["count"]} 个睡着时样本）' if hr else '暂无可匹配的样本'

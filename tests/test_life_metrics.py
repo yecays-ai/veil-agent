@@ -48,6 +48,9 @@ class MetricsGatewayTests(unittest.TestCase):
             args.update(date_from=day, date_to=day)
         return self.admin('metrics_query', topic=topic, **args)
 
+    def confirm_first(self, row):
+        self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
+
     def agree(self, nights=1, goal_minutes=420, time='00:00'):
         self.admin('metrics_settings', enabled=['sleep'], care=True)
         self.admin('care', op='create', goal_minutes=goal_minutes, nights=nights, time=time)
@@ -238,7 +241,7 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(page['current']['valid'], 0)
         self.assertNotIn('due_items', self.rule())
         row = page['rows'][0]
-        self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
+        self.confirm_first(row)
         self.assertEqual(self.metrics('sleep')['current']['mean_seconds'], 1800)
 
     def test_late_fragment_cannot_replace_the_whole_night(self):
@@ -449,18 +452,16 @@ class MetricsGatewayTests(unittest.TestCase):
         ]
         samples = [dict(at=at(t), bpm=v) for t, v in [('01:01', 61), ('02:10', 123.4567), ('02:45', 79)]]
         self.report(metrics=[night(self.now, 0, value={'stages': stages, 'samples': samples, 'nap_seconds': 600})])
-        info = dict(topic='睡眠', date_from=day, date_to=day)
-        row = self.admin('metrics_query', **info)['rows'][0]
+        row = self.metrics('睡眠', day)['rows'][0]
         self.assertEqual((row['seconds'], row['awake'], row['sleep_hr']['max']), (6300, 900, 79))
         self.assertEqual(len(row['segments']), 5)
         self.admin('metrics_delete', metric='heart')
-        self.assertNotIn('sleep_hr', self.admin('metrics_query', **info)['rows'][0])
+        self.assertNotIn('sleep_hr', self.metrics('睡眠', day)['rows'][0])
         self.assertNotIn(b'123.4567', (self.root / life_metrics.DB_NAME).read_bytes())
         self.now += timedelta(days=8)
         maintain(self.root)
-        row = self.admin('metrics_query', **info)['rows'][0]
-        self.assertNotIn('segments', row)
-        self.assertIn('6300', query_history(self.root, dict(topic='睡眠', day=day))[0])
+        self.assertNotIn('segments', self.metrics('睡眠', day)['rows'][0])
+        self.assertIn('6300', self.history('睡眠', day))
 
     def test_old_shortcuts_do_not_store_samples_or_swallow_events(self):
         self.now -= timedelta(days=1)
@@ -475,7 +476,7 @@ class MetricsGatewayTests(unittest.TestCase):
         self.report(
             event=sleep + '  睡眠心率样本\n2026年11月30日 01:10|61\n2026年11月30日 02:05|123\n2026年11月30日 02:23|79'
         )
-        text = query_history(self.root, {'topic': '睡眠'})[0]
+        text = self.history('睡眠')
         self.assertIn('1 小时45 分', text)
         self.assertIn('61–79', text)
         with life_metrics.database(self.root) as db:
@@ -485,11 +486,13 @@ class MetricsGatewayTests(unittest.TestCase):
         self.report(event=sleep + '睡眠心率样本')
         self.assertIn('暂无可匹配的样本', self.history('睡眠'))
         self.assertNotIn('61–79', self.history('睡眠'))
-        self.assertIn('旧内容', query_history(self.root, {'topic': '睡眠', 'day': 'yesterday'})[0])
+        self.assertIn('旧内容', self.history('睡眠', 'yesterday'))
         self.report(400, event='快照 步数 100\n打开 地图\n记录 天气 晴')
         self.report(400, event='打开 地图\n快照 步数 100')
-        self.report(event='快照 睡眠\n2026年11月30日 01:00→2026年11月30日 02:00 In Bed')
-        self.assertNotIn('睡眠 0 秒', query_history(self.root, {'topic': '睡眠'})[0])
+        bed = '2026年11月30日 01:00→2026年11月30日 02:00 In Bed'
+        self.report(event=f'快照 睡眠\n{bed}\n快照 健康 今日步数：3141\n最近心率：75 次/分\n{bed}')
+        self.assertNotIn('睡眠 0 秒', self.history('睡眠'))
+        self.assertIn('今日步数：3141；最近心率：75', self.history('健康', 'today'))
         self.assertEqual(query_history(self.root, {'topic': '睡眠', 'day': '2026-02-31'})[1], '被拒绝')
 
     def test_usage_before_expiry_and_retained_daily_data(self):
@@ -742,13 +745,20 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertFalse(result['items'][0]['complete'])
         row = self.metrics('sleep')['rows'][0]
         self.assertEqual(len(row['choices']), 1)
-        self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
+        self.confirm_first(row)
         rows = self.metrics('sleep', date_from='2026-11-29', date_to='2026-11-30')['rows']
         self.assertEqual([row['seconds'] for row in rows], [24180, 28800])
         self.assertNotIn('choices', rows[0])
         visible = self.history('睡眠', 'today')
         self.assertNotIn('2026-11-29', visible)
         self.assertIn('24180', visible)
+        self.admin('metrics_delete', metric='sleep')
+        self.now += timedelta(days=1)
+        tomorrow = '2026年11月30日 23:26→2026年12月01日 07:09 Core'
+        self.report(event=f'快照 睡眠\n{today}\n{tomorrow}')
+        for detail in (self.history('睡眠', 'today'), self.admin('snapshot', topic='睡眠', day='today')['detail']):
+            self.assertNotIn('00:26', detail)
+            self.assertIn('23:26', detail)
 
     def test_shortcut_night_wake_counts_and_choice_for_disconnected_sleep(self):
         self.admin('metrics_settings', enabled=['sleep', 'heart', 'steps'], care=True)
@@ -769,7 +779,7 @@ class MetricsGatewayTests(unittest.TestCase):
         row = report['rows'][0]
         self.assertEqual(len(row['choices']), 2)
         self.admin('care', op='create', nights=1, goal_minutes=420, time='00:00')
-        self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
+        self.confirm_first(row)
         self.assertIn('due_items', self.rule())
         self.dismiss_current()
         self.now += timedelta(seconds=30)
@@ -867,7 +877,7 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(report['current']['valid'], 0)
         row = report['rows'][0]
         self.assertEqual([v['seconds'] for v in row['choices']], [25200, 3600])
-        self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
+        self.confirm_first(row)
         self.now += timedelta(minutes=5)
         self.report(event=main.replace('06:00', '07:00'))
         row = self.metrics('sleep')['rows'][0]
@@ -1008,7 +1018,7 @@ class MetricsGatewayTests(unittest.TestCase):
             return self.metrics('sleep')['rows'][0]
 
         row = send(main + '\n2026年11月30日 12:00→2026年11月30日 13:00 Deep')
-        self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
+        self.confirm_first(row)
         for _ in range(2):
             # A changed stage is a correction. A matching subset alone is already accounted for.
             row = send(main.replace('07:00', '06:00').replace('Core', 'Deep'))

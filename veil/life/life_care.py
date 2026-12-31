@@ -168,10 +168,10 @@ def evaluate(db, now, chat=None):
 
         def evidence(end):
             first = max(m.day_of(rule['since']), end - (nights - 1) * m.DAY)
-            return list(m.records(db, 'sleep', first, end, settings))
+            rows = list(m.records(db, 'sleep', first, end, settings))
+            return rows if m.streak(rows, end, settings) == nights else []
 
         original = evidence(anchor)
-        revised = m.streak(original, anchor, settings) < nights
         recovered = anchor < last and m.find_complete(
             db, 'sleep', anchor + m.DAY, last, settings, goal=rule['goal_minutes'] * 60
         )
@@ -180,16 +180,16 @@ def evaluate(db, now, chat=None):
         if anchor < last and not rule.get('short_due'):
             count = m.streak(m.records(db, 'sleep', anchor, last, settings), last, settings)
             separate = 0 < count <= (last - anchor).days
-        if 'episode' in rule and (revised or recovered or separate):
+        if 'episode' in rule and (not original or recovered or separate):
             rule.pop('episode')
             rule.pop('short_due', None)
             rule.pop('deferred', None)
-            if revised and 'short_sleep' in rule.get('last', {}).get('reasons', []):
+            if not original and 'short_sleep' in rule.get('last', {}).get('reasons', []):
                 rule['last'] = {**rule['last'], 'revised': True}
         if not rule.get('short_due'):
             if last != anchor:
                 original = evidence(last)
-            if m.streak(original, last, settings) >= nights:
+            if original:
                 if 'episode' not in rule:
                     opening = datetime.combine(today, datetime.strptime(rule['time'], '%H:%M').time(), now.tzinfo)
                     rule['short_due'] = max(opening, now).isoformat()
