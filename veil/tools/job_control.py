@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from veil.core.facts import stable_hash, text_page
 
 HOST_OUTPUT_PAGE_BYTES = 8192
+DIRECTORY_PAGE_SIZE = 24
 DIRECTORY_KEYS = {'action', 'offset', 'limit', 'version'}
 MAX_LABEL_CHARS = 60
 
@@ -34,7 +35,7 @@ def detail_page(args, key, raw, version, id_field, label, metadata=None):
 
 
 def directory_page(args, kind, ids, lookup, fields):
-    offset, limit = args.get('offset', 0), args.get('limit', 24)
+    offset, limit = args.get('offset', 0), args.get('limit', DIRECTORY_PAGE_SIZE)
     if type(offset) is not int or offset < 0 or type(limit) is not int or limit < 1:
         return 'Use a non-negative offset and a positive entry limit.', '被拒绝', kind
     version = stable_hash(ids)
@@ -44,7 +45,7 @@ def directory_page(args, kind, ids, lookup, fields):
     for index in range(offset, len(ids)):
         if not (row := lookup(ids[index])):
             continue
-        if len(rows) == min(limit, 24):
+        if len(rows) == min(limit, DIRECTORY_PAGE_SIZE):
             next_offset = index
             break
         rows.append({k: row[k] for k in fields if k in row})

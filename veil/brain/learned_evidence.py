@@ -304,7 +304,7 @@ class LearnedEvidence:
         if goals:
             from veil.autonomy.long_tasks import LongTaskStore
             from veil.system.ledger_recovery import Store
-            tasks = LongTaskStore(Store(self.root.parent), self.root.name)
+            tasks = LongTaskStore(Store(self.root.parent), self.root.name, upgrade=False)
             for key in goals:
                 task = tasks.find(key)
                 if not task or (completing and task['status'] != 'completed'):

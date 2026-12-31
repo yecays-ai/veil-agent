@@ -80,7 +80,7 @@ class ThoughtIndexTests(unittest.TestCase):
         for mid in links:
             self.index.invoke(dict(action='touch', thought_id=key, memory_id=mid))
         self.assertEqual(self.saved()[0]['memory_ids'], links)
-        self.assertIn('memory:mem-6', self.index.offer(set())[key])
+        self.assertNotIn(text, self.index.offer(set())[key])  # Source IDs and full text live in detail.
         page = json.loads(self.index.invoke(dict(action='detail', thought_id=key))[0])
         self.assertEqual((page['text'], page['memory_ids']), (text, links))
         self.assertEqual(self.index.invoke(dict(action='create', text=' '))[1], '被拒绝')
@@ -96,6 +96,11 @@ class ThoughtIndexTests(unittest.TestCase):
             raw, state, _ = self.index.invoke(args, sources=set())
             self.assertEqual(state, '成功', raw)
             return json.loads(raw)
+        offer = self.index.offer(set())
+        self.assertNotIn(text, str(offer))
+        self.assertNotIn('Secret Moon', str(offer))
+        self.assertIn('29 open ideas', offer['more'])
+        self.assertLess(len(json.dumps(offer, ensure_ascii=False).encode()), 8192)
         first = read(action='list', query='moon')
         second = read(action='list', offset=first['next_offset'], version=first['version'], query='moon')
         self.assertEqual(len(first['thoughts'] + second['thoughts']), 29)

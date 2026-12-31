@@ -195,6 +195,26 @@ class WakeControlTests(unittest.TestCase):
         self.assertEqual(self.controller._pending_alarms(), [])
         self.assertFalse(AutonomyController(self.chat, self.controller.hub).claim_due())
 
+    def test_restart_keeps_claimed_alarm_visible_without_replaying_it(self):
+        for in_flight in (False, True):
+            with self.subTest(in_flight=in_flight):
+                note = f'Synthetic alarm {in_flight}'
+                self.controller._save_alarms([self.past_alarm('test', 1, note)])
+                self.assertTrue(self.controller.claim_due())
+                if in_flight:
+                    self.controller.active_path.write_text(json.dumps({'started_at': datetime.now().astimezone().isoformat()}),
+                                                           encoding='utf-8')
+                restarted = AutonomyController(self.chat, self.controller.hub)
+                self.assertFalse(restarted.claim_due(allow_periodic=False))
+                self.chat.model.reset_mock()
+                restarted.run()
+                self.chat.model.assert_called_once()
+                request = str(self.chat.model.call_args.args[0])
+                self.assertIn(note, request)
+                self.assertIn('delivery unconfirmed' if in_flight else 'stopped before model dispatch', request)
+                self.assertNotIn('Scheduled wake note:', request)
+                self.assertFalse(restarted._missed_alarm_text())
+
     def test_due_alarm_burst_fits_and_no_unsent_notes_disappear(self):
         from veil.core.agent_types import TooLong
         alarms = [self.past_alarm(str(i), 1, f'{i}:' + '日' * 295) for i in range(45)]
@@ -235,7 +255,7 @@ class WakeControlTests(unittest.TestCase):
         self.controller._eligible_count = lambda day=None: self.controller.daily_max_runs
         self.assertFalse(self.controller.claim_due())
         text = self.controller._missed_alarm_text()
-        self.assertEqual(text.count('did not happen (daily wake limit reached)'), 2)
+        self.assertEqual(text.count('daily wake limit reached'), 2)
         self.assertIn('Tell Lan good morning.', text)
         self.assertEqual(self.controller._missed_alarm_text(), text)  # not told yet: request may still fail
         self.controller._mark_missed_reported()

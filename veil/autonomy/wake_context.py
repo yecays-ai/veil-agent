@@ -210,7 +210,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     earlier_text = _earlier_activities(rows_to_show[:-1], include_paths=threads_enabled)
     auto_day, auto_pending = controller.chat.budget.category_totals(controller.chat.cfg.id, stamp.isoformat())
     remaining = max(controller.daily_budget - auto_day - auto_pending, 0)
-    tasks = [task for task in controller.chat.long_tasks.read_all().values() if task['status'] != 'completed']
+    tasks = list(controller.chat.long_tasks.read_all().values())
     task_text = ''
     if len(tasks) == 1:
         task_text = '\nCurrent long-task state: ' + controller.chat.long_tasks.status_text(tasks[0]) + '\n'

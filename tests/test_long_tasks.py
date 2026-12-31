@@ -111,11 +111,12 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(state, '被拒绝', result)
         status, response = edit_desktop_record(chat, {'id': 'long-task:' + task_id, 'state': 'completed'})
         self.assertEqual(status, 200, response)
-        current = json.loads(self.tasks.invoke('quest_check', {})[0])
+        self.assertEqual(json.loads(self.tasks.invoke('quest_check', {'action': 'current'})[0])['tasks'], [])
+        current = self.tasks.history()[0]
         self.assertEqual(current['completion_evidence'], '用户手动标记完成。')
         update = dict(action='update', task_id=current['task_id'], status='active')
         self.assertEqual(self.tasks.invoke('quest_update', update)[1], '被拒绝')
-        self.assertEqual(json.loads(self.tasks.invoke('quest_check', {})[0]), current)
+        self.assertEqual(self.tasks.find(task_id), current)
 
     def test_stale_life_page_cannot_complete_a_task_paused_in_another_view(self):
         from veil.life.life_records import edit_desktop_record
@@ -210,6 +211,60 @@ class LongTaskTests(unittest.TestCase):
             text, state, _ = tasks.invoke('quest_check', {})
             self.assertEqual(state, '成功')
             self.assertEqual(json.loads(text)['title'], title)
+
+    def test_interleaved_goals_retry_only_their_own_archived_ordinal(self):
+        from veil.autonomy.long_tasks import MAX_PROGRESS_ITEMS
+
+        a, b = self.create(), self.create()
+        def add(key, number):
+            self.tasks.invoke('quest_update', dict(action='update', task_id=key, progress_update=f'{key}:{number}'))
+
+        for step in range(MAX_PROGRESS_ITEMS):
+            add(a, step)
+            add(b, step)
+        with patch('veil.autonomy.long_tasks.atomic_write_bytes', side_effect=OSError('snapshot unavailable')):
+            with self.assertRaises(UserError):
+                add(a, MAX_PROGRESS_ITEMS)
+        add(b, MAX_PROGRESS_ITEMS)
+        add(a, MAX_PROGRESS_ITEMS)
+        reopened = LongTaskStore(self.store, 'peter')
+        for key in (a, b):
+            self.assertEqual([row['text'] for row in reopened.desktop_detail(key)['progress']],
+                             [f'{key}:{step}' for step in range(MAX_PROGRESS_ITEMS + 1)])
+        archive = self.store.read('peter/long-task-progress-archive.jsonl')
+        self.assertCountEqual([(row['task_id'], row['number']) for row in archive], [(a, 1), (b, 1)])
+
+    def test_failed_completion_stays_out_of_history_and_retry_after_other_goal_is_idempotent(self):
+        a, b = self.create(), self.create()
+        def finish(key):
+            return self.tasks.invoke('quest_update', dict(action='update', task_id=key,
+                                     status='completed', progress_update='Saved final file.'))
+
+        with patch('veil.autonomy.long_tasks.atomic_write_bytes', side_effect=OSError('snapshot unavailable')):
+            with self.assertRaises(UserError):
+                finish(a)
+        self.assertEqual(self.tasks.find(a)['status'], 'active')
+        self.assertEqual(self.tasks.history(), [])
+        finish(b)
+        with patch('veil.autonomy.long_tasks.now', return_value='2031-01-02T11:00:00+08:00'):
+            finish(a)
+        self.assertEqual(self.tasks.read_all(), {})
+        self.assertCountEqual([r['task_id'] for r in self.store.read('peter/long-task-history.jsonl')], [a, b])
+        self.assertEqual(self.tasks.find(a)['completion_evidence'], 'Saved final file.')
+
+    def test_legacy_final_goal_moves_once_and_remains_readable_before_upgrade(self):
+        key = self.create()
+        legacy = dict(self.tasks.read(key), status='completed', completion_evidence='Saved final file.')
+        self.tasks.path.write_text(json.dumps(legacy), encoding='utf-8')
+        before = self.tasks.path.read_bytes()
+        self.assertEqual(LongTaskStore(self.store, 'peter', upgrade=False).find(key), legacy)
+        self.assertEqual(self.tasks.path.read_bytes(), before)
+        for _ in range(2):
+            reopened = LongTaskStore(self.store, 'peter')
+            self.assertEqual(reopened.read_all(), {})
+            self.assertEqual(json.loads(reopened.path.read_text(encoding='utf-8')), {'tasks': []})
+            self.assertEqual(reopened.find(key)['completion_evidence'], 'Saved final file.')
+        self.assertEqual(len(self.store.read('peter/long-task-history.jsonl')), 1)
 
     def test_full_progress_rolls_oldest_into_archive_instead_of_refusing(self):
         from veil.autonomy.long_tasks import MAX_PROGRESS_ITEMS
@@ -364,7 +419,7 @@ max_result_bytes = 4096
             (_text_message('Fictional task completed.'), 100, 10, 0),
         ])
         reply = resumed.send("Resume safely.", autonomy=True)
-        saved = resumed.long_tasks.read()
+        saved = resumed.long_tasks.find(task_id)
         self.assertEqual(reply, 'Fictional task completed.')
         self.assertEqual(saved['status'], 'completed')
         self.assertEqual([row['text'] for row in saved['progress']], progress)
@@ -373,15 +428,17 @@ max_result_bytes = 4096
         self.assertEqual([row for row in self.store.read('peter/tools.jsonl')
                           if row.get('tool') == 'scribble' and row.get('state') == '成功'], writes)
         reopened = LongTaskStore(self.store, 'peter')
-        self.assertEqual(reopened.read(), saved)
-        current = json.loads(reopened.invoke('quest_check', {})[0])
+        self.assertIsNone(reopened.read())
+        self.assertEqual(reopened.find(task_id), saved)
+        current = reopened.history()[0]
         self.assertEqual(current['completion_evidence'], evidence)
-        self.assertEqual(reopened.summary()['progress'], evidence)
+        self.assertEqual(reopened.summary(current)['progress'], evidence)
         update = dict(action='update', task_id=current['task_id'], status='active')
         self.assertEqual(reopened.invoke('quest_update', update)[1], '被拒绝')
         self.assertEqual(reopened.invoke('quest_update', {
             **completion, 'progress_update': 'Must not overwrite original evidence'})[1], '被拒绝')
-        self.assertEqual(reopened.read(), saved)
+        self.assertIsNone(reopened.read())
+        self.assertEqual(reopened.find(task_id), saved)
         self.assertEqual(reopened.invoke('quest_update', {
             'action': 'create', 'title': 'Next fictional task', 'goal': 'Not blocked by the completed one.'})[1], '成功')
         archive = LongTaskStore(self.store, 'peter')

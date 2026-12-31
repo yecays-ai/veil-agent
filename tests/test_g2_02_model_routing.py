@@ -2044,7 +2044,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'active'})
         resume_claimed(chat, chat.paused_tasks.claim_due_paused_task(chat), lambda *_: None)
         self.assertEqual(len(harness.calls), 3)
-        self.assertEqual(chat.long_tasks.read()['status'], 'completed')
+        self.assertIsNone(chat.long_tasks.read())
+        self.assertEqual(chat.long_tasks.find(goal['task_id'])['status'], 'completed')
         self.assertEqual(chat.paused_tasks.paused_task(task['id'])['status'], 'completed')
 
     def test_legacy_foreground_resume_is_not_claimed_or_dispatched(self):

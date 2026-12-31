@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from veil.core.agent_types import UserError
 from veil.core.facts import stable_hash
 from veil.paths import atomic_write_bytes
-from veil.tools.job_control import detail_page, directory_page
+from veil.tools.job_control import DIRECTORY_PAGE_SIZE, detail_page, directory_page
 
 CLOSED_FORGOTTEN_AFTER = timedelta(days=30)
 STATES = ('passing', 'kept', 'done', 'dropped')
@@ -26,6 +26,10 @@ THOUGHT_TOOL = {'type': 'function', 'function': {
         'version': {'type': 'string'},
         'memory_id': {'type': 'string', 'description': 'Source memory ID.'},
     }, 'required': ['action'], 'additionalProperties': False}}}
+
+
+def _preview(text):
+    return text[:160] + ('…' if len(text) > 160 else '')
 
 
 def _now():
@@ -97,7 +101,7 @@ class ThoughtIndex:
                     return 'No thoughts here.', '成功', 'thought list'
                 def preview(key):
                     item = matches[key]
-                    return {**item, 'text': item['text'][:160] + ('…' if len(item['text']) > 160 else '')}
+                    return {**item, 'text': _preview(item['text'])}
                 return directory_page(args, 'thoughts', list(matches), preview, ('id', 'state', 'last_touched', 'text'))
             if action == 'detail':
                 item = next((i for i in active if i['id'] == args.get('thought_id')), None)
@@ -157,8 +161,10 @@ class ThoughtIndex:
     def offer(self, sources):
         with self.lock:
             try:
-                return {item['id']: [item['last_touched'], item['state'], item['text'],
-                                     *('memory:' + mid for mid in item['memory_ids'] if isinstance(mid, str))]
-                        for item in self._read() if item['state'] in ('kept', 'passing') and self._visible(item, sources)}
+                active = [i for i in self._read() if i['state'] in ('kept', 'passing') and self._visible(i, sources)]
+                page = {i['id']: [i['last_touched'], i['state'], _preview(i['text'])] for i in active[-DIRECTORY_PAGE_SIZE:]}
+                if len(active) > len(page):
+                    page['more'] = f'{len(active)} open ideas; use thought(action=list) to browse or search.'
+                return page
             except (UserError, OSError):
                 return {}

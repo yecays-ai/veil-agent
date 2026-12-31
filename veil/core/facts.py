@@ -626,7 +626,7 @@ def long_task_rows(document):
     if 'tasks' not in document:
         return [document]
     rows = document['tasks']
-    if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError('Invalid long task collection')
     return rows
 

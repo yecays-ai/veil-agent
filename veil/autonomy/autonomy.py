@@ -36,7 +36,7 @@ from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed
 MAX_CONTEXT_BYTES = 32 * 1024
 MAX_ALARM_REASON_CHARS = 300
 ALARM_CONTEXT_BYTES = MAX_CONTEXT_BYTES // 8
-ALARM_STATES = {'pending', 'consumed', 'missed', 'cancelled'}
+ALARM_STATES = {'pending', 'claimed', 'consumed', 'missed', 'cancelled'}
 ALARM_HISTORY_LIMIT = 10
 RHYTHM_MODES = ('normal', 'silent', 'custom')
 MIN_NATURAL_GAP = 20
@@ -158,9 +158,13 @@ class AutonomyController:
         self.quiet_default = chat.cfg.autonomy.get('quiet_hours_enabled', self.quiet_hours is not None)
         self.started_at = datetime.fromisoformat(now())
         self.rows = chat.store.read(self.path)
+        claimed = {a['alarm_id'] for a in self._read_alarms() if a['state'] == 'claimed'}
+        if claimed:
+            # No active marker means the process never got to dispatch. Otherwise don't guess or replay.
+            reason = 'delivery unconfirmed after interruption' if self.active_path.exists() else 'wake stopped before model dispatch'
+            self._transition_alarms(claimed, 'missed', reason)
         self._recover_active()
         self._validate_rows()
-        self._read_alarms()
         self._read_rhythm()
         self.active, self.claimed_wake_reason, self.missed_shown = False, None, set()
         self.claimed_alarm_ids = set()
@@ -213,11 +217,11 @@ class AutonomyController:
             return [self._valid_alarm(a) for a in data['alarms']]
         return [self._valid_alarm(data)]
 
-    def _save_alarms(self, alarms, claimed=()):
+    def _save_alarms(self, alarms):
         keep, done = [], []
         for alarm in alarms:
             unreported = alarm['state'] == 'missed' and not alarm.get('missed_reported')
-            if alarm['state'] == 'pending' or unreported or alarm['alarm_id'] in claimed:
+            if alarm['state'] in ('pending', 'claimed') or unreported:
                 keep.append(alarm)
             else:
                 done.append(alarm)
@@ -238,7 +242,7 @@ class AutonomyController:
                     alarm['state'] = state
                     if reason:
                         alarm['missed_reason'] = reason
-            self._save_alarms(alarms, ids if state == 'consumed' else ())
+            self._save_alarms(alarms)
         except OSError as exc:
             raise UserError('Scheduled wake state could not be updated safely; no wake was started. Keep the data folder intact.') from exc
 
@@ -605,7 +609,7 @@ class AutonomyController:
                         break
                     ids.add(alarm['alarm_id'])
                     notes.append(alarm['reason'])
-                self._transition_alarms(ids, 'consumed')
+                self._transition_alarms(ids, 'claimed')
                 self.claimed_alarm_ids = ids
                 self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
             return True
@@ -673,7 +677,7 @@ class AutonomyController:
             if alarm['state'] != 'missed' or alarm.get('missed_reported'):
                 continue
             reason = alarm.get('missed_reason') or 'daily wake limit reached'
-            line = (f'The wake you scheduled for {alarm["at"]} did not happen ({reason}). '
+            line = (f'Scheduled wake report for {alarm["at"]}: {reason}. '
                     f'Your note was: {json.dumps(alarm["reason"], ensure_ascii=False)}\n')
             remaining -= len(line.encode())
             if remaining < 0:
@@ -766,11 +770,14 @@ class AutonomyController:
             finally:
                 delivery.close()
                 self.active = False
+            if ids:
+                if bg and bg.turn and bg.turn.actual_model:
+                    self._transition_alarms(ids, 'consumed')
+                else:
+                    self._transition_alarms(ids, 'missed', 'wake stopped before model dispatch')
             if not self.rows or self.rows[-1].get('started_at') != started_at:
                 self._append(record)
             self.active_path.unlink(missing_ok=True)
-            if ids and not (bg and bg.turn and bg.turn.actual_model):
-                self._transition_alarms(ids, 'missed', 'wake stopped before model dispatch')
 
     def _finish_wake(self, record, bg, answer, *, interrupted=False, budget_exhausted=False):
         started_at = record['started_at']

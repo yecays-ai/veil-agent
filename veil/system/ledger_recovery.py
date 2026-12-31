@@ -209,7 +209,7 @@ class Store:
             raise UserError(self._damaged_message(path)) from exc
 
     @synchronized
-    def read_tail(self, name, limit):
+    def read_tail(self, name, limit, *, where=None):
         """Read and parse only the last `limit` JSONL records from an append-only ledger."""
         if type(limit) is not int or limit <= 0:
             raise ValueError('positive record limit required')
@@ -221,7 +221,9 @@ class Store:
             with path.open('rb') as handle:
                 for line in reverse_lines(handle):
                     if line.strip():
-                        records.append(json.loads(line.decode('utf-8')))
+                        row = json.loads(line.decode('utf-8'))
+                        if where is None or where(row):
+                            records.append(row)
                     if len(records) == limit:
                         break
             records.reverse()

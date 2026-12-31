@@ -1554,7 +1554,7 @@ daily_budget_cny = "2"
         self.assertIs(self.hub.input_fn(), AUTONOMY_WAKE)
         self.assertEqual(self.controller.claimed_wake_reason, alarm['reason'])
         self.assertIn(alarm['reason'], self.controller._context(self.controller.claimed_wake_reason).text)
-        self.assertEqual(self.controller._read_alarms()[-1]['state'], 'consumed')
+        self.assertEqual(self.controller._read_alarms()[-1]['state'], 'claimed')
 
         restarted = AutonomyController(self.chat, self.hub)
         restarted.interval = timedelta(hours=3)
@@ -1563,7 +1563,7 @@ daily_budget_cny = "2"
 
         _, state, _ = restarted.set_my_alarm({'at': '', 'reason': '', 'cancel': 'all'})
         self.assertEqual(state, '成功')
-        self.assertEqual(restarted._read_alarms()[-1]['state'], 'consumed')
+        self.assertEqual(restarted._read_alarms()[-1]['state'], 'missed')
 
     def test_periodic_wake_remains_scheduled_before_a_later_alarm(self):
         self.activity.set(True)

@@ -42,12 +42,13 @@ TASK_UPDATE_TOOL = SimpleNamespace(name='quest_update', description=(
 class LongTaskStore:
     """Atomic JSON snapshot and per-tool crash checkpoints for one role."""
 
-    def __init__(self, store, character_id):
+    def __init__(self, store, character_id, *, upgrade=True):
         self.store = store
         self.character_id = character_id
         self.path = Path(store.root) / character_id / 'long-task.json'
         self.revision = 0
-        self.read_all()
+        with store.mutex:
+            self.read_all(upgrade=upgrade)
 
     def handles(self, name):
         return name in ('quest_check', 'quest_update')
@@ -56,10 +57,11 @@ class LongTaskStore:
         task = self.read(args.get('task_id'))
         return task.get('title', '长期任务') if task else '长期任务'
 
-    def read_all(self):
+    def read_all(self, *, upgrade=False):
         with self.store.mutex:
             try:
-                rows = long_task_rows(json.loads(self.path.read_text(encoding='utf-8')))
+                document = json.loads(self.path.read_text(encoding='utf-8'))
+                rows = long_task_rows(document)
             except FileNotFoundError:
                 return {}
             except (ValueError, UnicodeError) as exc:
@@ -75,6 +77,8 @@ class LongTaskStore:
             if row['status'] == 'paused' and 'pause_revision' not in row:
                 row['pause_revision'] = 0 if row.get('updated_by') == 'user' else None
             tasks[row['task_id']] = row
+        if upgrade and 'tasks' not in document:
+            self._save(rows[0], tasks)
         return tasks
 
     @staticmethod
@@ -114,7 +118,7 @@ class LongTaskStore:
                 return False
             key = bg.goal_id if bg else goal_id
             if key:
-                task = self.read(key)
+                task = self.find(key)
                 return not task or task.get('pause_revision') is not None or (
                     task['status'] == 'completed' and task.get('updated_by') == 'user')
             if not bg or bg.write_goal is None or bg.wake_source == 'garden':
@@ -128,22 +132,22 @@ class LongTaskStore:
     def _save(self, task, tasks):
         if not self._valid(task):
             raise UserError('Long-task state validation failed; the previous valid version was preserved.')
-        tasks.pop(task['task_id'], None)
-        tasks[task['task_id']] = task
-        current = [row for row in tasks.values() if row['status'] != 'completed']
-        # Keep the final result visible in the legacy single-task snapshot until a new goal starts.
-        if not current:
-            current.append(task)
-        for row in tasks.values():
-            if row['status'] != 'completed' or row in current:
-                continue
+        key = task['task_id']
+        previous_current = tasks.pop(key, None)
+        if task['status'] == 'completed':
             path = f'{self.character_id}/long-task-history.jsonl'
-            tail = self.store.read_tail(path, 1)
-            if tail:
-                tail[0].pop('time', None)
-            if tail != [row]:
-                self.store.append(path, row)
-        value = current[0] if len(current) == 1 else {'tasks': current}
+            prior = self.store.read_tail(path, 1, where=lambda row: row.get('task_id') == key)
+            previous = prior[0] if prior else {}
+            if previous and previous == {**task, 'updated_at': previous.get('updated_at'), 'time': previous.get('time')}:
+                task['updated_at'] = previous['updated_at']
+            else:
+                self.store.append(path, task)
+            if previous_current is None:  # Created already finished: no current snapshot changed.
+                self.revision += 1
+                return
+        else:
+            tasks[key] = task
+        value = {'tasks': list(tasks.values())}
         data = (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
         try:
             atomic_write_bytes(self.path, data, mode=None, sync_parent=False)
@@ -172,22 +176,16 @@ class LongTaskStore:
             return 'There is no active long-term task.'
         return json.dumps(self._summary(task, detail=detail), ensure_ascii=False, separators=(',', ':'))
 
-    def _archived_tasks(self):
-        return self._latest_tasks(self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl'))
-
     def invoke(self, name, args, *, jobs=None, owner=False, task_control=False, should_stop=None, wake_id=None, turn=None):
         if name == 'quest_check':
             if 'job_id' in args or args.get('action') == 'list':
                 return job_control(jobs, args, owner=owner, task_id=current_execution_task() if task_control else None, should_stop=should_stop)
             tasks, task_id = self.read_all(), current_execution_task()
             task = next(reversed(tasks.values()), None)
-            if args.get('action') == 'current' and args.keys() <= DIRECTORY_KEYS:
-                return directory_page(args, 'tasks', list(reversed(tasks)), tasks.get, ('task_id', 'title', 'status', 'updated_at'))
-            if args.get('action') == 'history' and args.keys() <= DIRECTORY_KEYS and (owner or wake_id):
-                archive = self._archived_tasks()
-                for key in tasks:
-                    archive.pop(key, None)
-                return directory_page(args, 'tasks', list(reversed(archive)), archive.get, ('task_id', 'title', 'status', 'updated_at'))
+            action = args.get('action')
+            if args.keys() <= DIRECTORY_KEYS and (action == 'current' or (action == 'history' and (owner or wake_id))):
+                rows = tasks if action == 'current' else {row['task_id']: row for row in self.history()}
+                return directory_page(args, 'tasks', list(reversed(rows)), rows.get, ('task_id', 'title', 'status', 'updated_at'))
             if args.get('action') == 'detail' and args.keys() <= DIRECTORY_KEYS | {'task_id'}:
                 if len(tasks) > 1 and 'task_id' not in args:
                     return 'Choose a task_id from current.', '被拒绝', name
@@ -196,7 +194,7 @@ class LongTaskStore:
                     return 'Use a valid task ID.', '被拒绝', name
                 task = tasks.get(key)
                 if not task and (owner or wake_id):
-                    task = self._archived_tasks().get(key)
+                    task = self.find(key)
                 if not self._valid(task):
                     return 'Task missing or incomplete. Choose an ID from current or history.', '被拒绝', name
                 return detail_page(args, key, self.status_text(task, detail=True), task['updated_at'],
@@ -236,7 +234,11 @@ class LongTaskStore:
                 return str(exc), '被拒绝', '长期任务'
 
     def find(self, task_id):
-        task = self.read(task_id) or self._archived_tasks().get(task_id)
+        task = self.read(task_id)
+        if not task:
+            rows = self.store.read_tail(f'{self.character_id}/long-task-history.jsonl', 1,
+                                        where=lambda row: row.get('task_id') == task_id)
+            task = rows[0] if rows else None
         return task if self._valid(task) else None
 
     def desktop_detail(self, task_id):
@@ -279,22 +281,19 @@ class LongTaskStore:
             raise ValueError('The task status is invalid. Choose active, paused, blocked, or completed.')
         if progress is not None and (not isinstance(progress, str) or not progress.strip() or len(progress) > 500):
             raise ValueError('Progress must include a concise, confirmed result and its evidence, within the 500-character limit.')
-        if status == 'completed' and not progress:
-            task['completion_evidence'] = '用户手动标记完成。'
+        if status == 'completed':
+            task['completion_evidence'] = progress.strip() if progress else '用户手动标记完成。'
         elif progress:
             items = task['progress']
-            if len(items) >= MAX_PROGRESS_ITEMS and status == 'completed':
-                task['completion_evidence'] = progress.strip()
-            else:
-                if len(items) >= MAX_PROGRESS_ITEMS:
-                    # The task file commits the count. A failed save can leave one uncommitted archive row.
-                    number = task['archived_steps'] = task.get('archived_steps', 0) + 1
-                    path = f'{self.character_id}/long-task-progress-archive.jsonl'
-                    rows = self.store.read_tail(path, 1)
-                    oldest = items.pop(0)
-                    if not rows or (rows[-1].get('task_id'), rows[-1].get('number')) != (task['task_id'], number):
-                        self.store.append(path, {'task_id': task['task_id'], 'title': task['title'], 'number': number, **oldest})
-                items.append({'time': now(), 'text': progress.strip()})
+            if len(items) == MAX_PROGRESS_ITEMS:
+                # The snapshot commits this ordinal; a prior interrupted save may already have appended it.
+                number = task['archived_steps'] = task.get('archived_steps', 0) + 1
+                path = f'{self.character_id}/long-task-progress-archive.jsonl'
+                rows = self.store.read_tail(path, 1, where=lambda row: row.get('task_id') == task['task_id'])
+                oldest = items.pop(0)
+                if not rows or rows[0].get('number') != number:
+                    self.store.append(path, {'task_id': task['task_id'], 'title': task['title'], 'number': number, **oldest})
+            items.append({'time': now(), 'text': progress.strip()})
         if status is not None:
             task['status'] = status
             if status != 'paused':
@@ -380,11 +379,12 @@ class LongTaskStore:
     def history(self, limit=None):
         """Keep the latest snapshot of each archived task, in archive order."""
         path = f'{self.character_id}/long-task-history.jsonl'
+        current = self.read_all()
         if limit is None:
-            return list(self._archived_tasks().values())
+            return [row for key, row in self._latest_tasks(self.store.read_incremental(path)).items() if key not in current]
         scan = limit
         while True:
-            rows = self.store.read_tail(path, scan)
+            rows = self.store.read_tail(path, scan, where=lambda row: row.get('task_id') not in current)
             snapshots = self._latest_tasks(rows)
             if len(snapshots) >= limit or len(rows) < scan:
                 return list(snapshots.values())[-limit:]

@@ -205,10 +205,10 @@ class PausedTasks:
             waiting = [item for item in self._records(state) if item['status'] == 'waiting' and item.get('autonomy')]
             if not waiting:
                 return None
-            goals = chat.long_tasks.read_all()
             task, changed = None, False
             for item in waiting:
-                status = self._goal_status(item, goals.get(item.get('task_id')))
+                goal = chat.long_tasks.find(item['task_id']) if item.get('task_id') else None
+                status = self._goal_status(item, goal)
                 if status in ('completed', 'replaced'):
                     item.update(status='cancelled', cancel_reason='goal_' + status, updated_at=now_dt.isoformat())
                     changed = True
@@ -272,7 +272,7 @@ class PausedTasks:
             return
 
         starting = chat.long_tasks.read_all()
-        starting_task = starting.get(task.get('task_id'))
+        starting_task = chat.long_tasks.find(key) if (key := task.get('task_id')) else None
         suspended = chat.long_tasks.pause_guard(chat, starting, task.get('task_id'))
 
         runner = runner or chat.autonomy_controller
