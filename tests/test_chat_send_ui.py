@@ -669,6 +669,30 @@ class ChatSendUITests(unittest.TestCase):
             phone.reload()
             expect(phone.get_by_text('New plan', exact=True).first).to_be_visible()
 
+    def test_open_calendar_refreshes_occurrence_after_midnight(self):
+        from datetime import datetime, timedelta
+        fixture, token, request = self.paired_chat()
+        current = datetime.now().astimezone()
+        tomorrow = current + timedelta(days=1)
+        with patch('veil.life.life_records.now', return_value=current.isoformat()) as clock:
+            fixture.hub.chat.life_records.write({'kind': 'note', 'repeat': 'daily', 'title': 'Midnight fixture'}, 'user')
+            with chat_browser(fixture, token) as (browser, port, expect):
+                desk = desktop_page(browser, request, '?view=life')
+                phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+                phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=life')
+                for page in (desk, phone):
+                    expect(page.get_by_role('button', name='标记完成', exact=True)).to_be_enabled()
+                clock.return_value = tomorrow.isoformat()
+                for page in (desk, phone):
+                    page.clock.set_system_time(tomorrow)
+                    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                    expect(page.get_by_role('button', name='标记完成', exact=True)).to_be_disabled()
+                    day = page.get_by_title(f'{tomorrow.month}月{tomorrow.day}日', exact=True)
+                    if not day.count() and page is phone:
+                        page.get_by_role('button', name='展开整月').click()
+                    day.click()
+                    expect(page.get_by_role('button', name='标记完成', exact=True)).to_be_enabled()
+
     def test_lost_create_receipts_keep_one_record_on_retry(self):
         fixture, token, request = self.paired_chat()
         with chat_browser(fixture, token) as (browser, port, expect):

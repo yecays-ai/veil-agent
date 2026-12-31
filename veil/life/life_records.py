@@ -15,12 +15,11 @@ from veil.paths import atomic_write_bytes
 LIFE_TOOL = SimpleNamespace(
     name='life_record',
     description=(
-        'List by kind/id, offset/limit. Events: date or date_from/date_to, time for reminders. '
-        'Deadlines never remind. Across turns pass revision as expected_revision. Delete only yours. '
-        'Repeats: state covers series, occurrence the due check. Daily: date starts series; check via '
-        'state + occurrence_day (today or yesterday before 06:00). Weekly followup: today/yesterday, '
-        'snooze with timezone. Sticky: reply by id/content, withdraw own by id/reply_id. '
-        'Empty mood clears. Period read-only, null end unknown.'
+        'List kind/id, offset/limit; events date/range, time to remind. Deadlines never remind. '
+        'Update/delete with expected_revision across turns; delete only yours. '
+        'Daily check (not series): state + occurrence_day (today or yesterday before 06:00). '
+        'Weekly followup: today/yesterday; snooze needs timezone. Sticky replies: id/content or id/reply_id. '
+        'Empty mood clears; period read-only.'
     ),
     inputSchema={
         'type': 'object',
@@ -51,19 +50,6 @@ LIFE_TOOL = SimpleNamespace(
         'required': ['action'],
     },
 )
-
-
-def _local_day(value):
-    text = str(value or '').strip()
-    if not text:
-        return ''
-    try:
-        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
-        if parsed.tzinfo is not None:
-            return parsed.astimezone().date().isoformat()
-    except ValueError:
-        pass
-    return text[:10]
 
 
 def weekly_due(start, day):
@@ -102,7 +88,7 @@ def check_on(row, day, checks):
         return entry
     # Before the check log existed only the last completion was known.
     stamp = row.get('completed_at') or row.get('last_completed_at')
-    if stamp and (row.get('last_completion_day') or _local_day(stamp)) == day:
+    if stamp and (row.get('last_completion_day') or str(stamp)[:10]) == day:
         return dict(state='completed', at=stamp, by=row.get('updated_by'))
     return {'state': 'unchecked'}
 
@@ -783,7 +769,7 @@ class LifeRecords:
             day = stamp[:10]
             entry = days.get(day, {}).get(key, {})
             if started and day >= started and _ok_date(day) and (entry.get('at') or '') <= stamp:
-                done = row.get('state') == 'completed' and _local_day(row.get('completed_at')) == day
+                done = row.get('state') == 'completed' and str(row.get('completed_at') or '')[:10] == day
                 state = 'completed' if done else 'unchecked'
                 if entry.get('state', 'unchecked') != state:
                     at = row['completed_at'] if done else stamp
@@ -958,7 +944,7 @@ class LifeRecords:
         today = current.date().isoformat()
         rows = [effective(row, today, checks) for row in saved
                 if row.get('kind') not in ('diary', 'sticky') and (not kind or row.get('kind') == kind)]
-        state = args.get('state', 'active' if kind == 'deadline' else None)
+        state = args.get('state', 'active' if kind == 'deadline' and 'id' not in args else None)
         if state is not None:
             rows = [r for r in rows if r.get('state') == state]
         if 'id' in args:

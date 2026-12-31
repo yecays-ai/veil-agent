@@ -78,6 +78,16 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
     lastEpoch.current = epoch;
   }, [revision, epoch]);
   useEffect(() => {
+    let day = today();
+    const checkDay = () => {
+      const next = today();
+      if (next !== day) { day = next; void reload(); }
+    };
+    const timer = window.setInterval(checkDay, 15000);
+    document.addEventListener("visibilitychange", checkDay);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", checkDay); };
+  }, []);
+  useEffect(() => {
     if (together && overlay?.kind !== "since") setSinceDraft(together.since);
   }, [together?.since, overlay?.kind]);
 

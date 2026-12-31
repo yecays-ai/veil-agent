@@ -24,6 +24,17 @@ class LifeRecordsTest(unittest.TestCase):
                 self.assertEqual(previous, records.checks_path.read_bytes())
                 self.assertEqual('completed', records.daily_checks()['days']['2026-12-22'][row['id']]['state'])
 
+    def test_completion_keeps_recorded_day_across_timezones_and_id_finds_finished_deadline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
+            with patch('veil.life.life_records.now', return_value='2027-01-01T00:05:00+14:00'):
+                row = records.write({'kind': 'note', 'title': 'New year', 'repeat': 'daily',
+                                     'state': 'completed'}, 'user')
+                self.assertEqual(records.daily_checks()['days']['2027-01-01'][row['id']]['state'], 'completed')
+                deadline = records.write({'kind': 'deadline', 'title': 'Finished', 'state': 'completed'}, 'user')
+                listed = json.loads(records.invoke({'action': 'list', 'kind': 'deadline', 'id': deadline['id']})[0])
+                self.assertEqual([r['id'] for r in listed], [deadline['id']])
+
     def test_notice_failure_is_reported_without_undoing_edit(self):
         with tempfile.TemporaryDirectory() as folder:
             store = SimpleNamespace(root=Path(folder), mutex=threading.RLock())
