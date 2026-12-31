@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
+from veil.chat.attachment_utils import decoded_image
 from veil.chat.attachment_utils import sniff_image as sniff
 from veil.core.url_requests import NoRedirect
 from veil.paths import atomic_write_bytes
@@ -273,16 +274,10 @@ class StickerLibrary:
         return next((p for p in data['packs'] if p.get('id') == ref or str(p.get('name', '')).casefold() == wanted), None)
 
     @staticmethod
-    def _archive(data, pack, stickers, *, erase=False):
+    def _archive(data, pack, stickers):
         history = data.setdefault('history', {})
         for s in stickers:
             history.setdefault(marker(pack['name'], s['name']), s['file'])
-        if erase:
-            # Reserve every previous name while allowing the owner to remove the bytes.
-            removed = {s['file'] for s in stickers}
-            for label, file in history.items():
-                if file in removed:
-                    history[label] = ''
 
     @staticmethod
     def _history_names(data, pack_name, *, current_file=None):
@@ -297,11 +292,29 @@ class StickerLibrary:
             return
         raise StickerError('You may only manage stickers you made, or packs you made containing only your stickers.')
 
-    def _cleanup_files(self, data, stickers):
-        keep = set(data.get('history', {}).values())
-        for s in stickers:
-            if isinstance(fn := s.get('file'), str) and fn not in keep and FILE_RE.fullmatch(fn):
-                (self.files / fn).unlink(missing_ok=True)
+    def _delete(self, data, pack, by, sticker=None):
+        self._check_owner(pack, by, sticker)
+        items = [sticker] if sticker else pack['stickers']
+        self._archive(data, pack, items)
+        if by is None:
+            # Keep the IDs and aliases durable until the owner has actually removed the files.
+            self._save(data)
+            for item in items:
+                name = item.get('file')
+                if isinstance(name, str) and FILE_RE.fullmatch(name):
+                    try:
+                        (self.files / name).unlink(missing_ok=True)
+                    except OSError as exc:
+                        raise StickerError('图片未全部删除，请关闭占用图片的程序后重试。') from exc
+            removed = {item['file'] for item in items}
+            for label, file in data['history'].items():
+                if file in removed:
+                    data['history'][label] = ''
+        if sticker:
+            pack['stickers'].remove(sticker)
+        else:
+            data['packs'].remove(pack)
+        self._save(data)
 
     def _unique_name(self, data, pack, name, *, current=None):
         taken = {s['name'].casefold() for s in pack['stickers'] if s is not current} | self._history_names(
@@ -370,11 +383,7 @@ class StickerLibrary:
                 if by is not None:
                     raise StickerError('That pack does not exist.')
                 return
-            self._check_owner(pack, by)
-            self._archive(data, pack, pack['stickers'], erase=by is None)
-            data['packs'].remove(pack)
-            self._save(data)
-            self._cleanup_files(data, pack['stickers'])
+            self._delete(data, pack, by)
 
     def add_bytes(self, pack_ref, name, raw, by='user', create_pack=False):
         suffix = sniff(raw) if isinstance(raw, bytes) else None
@@ -384,6 +393,11 @@ class StickerLibrary:
             raise StickerError('Only png, jpg, gif, webp or svg pictures can be saved.')
         if len(raw) > MAX_IMAGE_BYTES:
             raise StickerError('The picture is larger than 2 MB.')
+        if suffix != 'svg':
+            try:
+                decoded_image(raw)
+            except ValueError as exc:
+                raise StickerError(str(exc)) from exc
         if not (name := clean_name(name)):
             raise StickerError('Give the sticker a short name that says what it shows.')
         with self.lock:
@@ -461,11 +475,7 @@ class StickerLibrary:
                 if by is not None:
                     raise StickerError('That sticker does not exist.')
                 return
-            self._check_owner(pack, by, sticker)
-            self._archive(data, pack, [sticker], erase=by is None)
-            pack['stickers'].remove(sticker)
-            self._save(data)
-            self._cleanup_files(data, [sticker])
+            self._delete(data, pack, by, sticker)
 
     def find(self, pack_name, name, *, historical=False):
         with self.lock:
@@ -479,7 +489,7 @@ class StickerLibrary:
     def resolve_marker(self, text):
         return self.find(m[1], m[2]) if (m := MARKER_RE.match(text or '')) else None
 
-    def read_file(self, file_name):
+    def read_file(self, file_name, *, preview=False):
         if not isinstance(file_name, str) or not FILE_RE.fullmatch(file_name):
             return None
         path = self.files / file_name
@@ -490,10 +500,10 @@ class StickerLibrary:
             suffix = file_name.rsplit('.', 1)[1]
             if suffix == 'svg':
                 data = check_svg(data.decode('utf-8'))
-            elif sniff(data) != suffix:
+            elif sniff(data) != suffix or (not preview and decoded_image(data)[0] != MIME_BY_SUFFIX[suffix]):
                 return None
             return data, MIME_BY_SUFFIX[suffix]
-        except (OSError, UnicodeDecodeError, StickerError):
+        except (OSError, ValueError):
             return None
 
     def pack_summary(self):

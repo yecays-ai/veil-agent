@@ -103,7 +103,7 @@ function createVoiceWake({
       try {
         await fs.access(python);
       } catch {
-        dialog.showErrorBox('语音唤醒', '请先在 VEIL 根目录运行 .venv\\Scripts\\python.exe scripts\\setup_voice_wake.py');
+        dialog.showErrorBox('语音唤醒', '请在 VEIL 根目录用 Python 3.12 或更高版本安装，例如 py -3.12 scripts\\setup_voice_wake.py');
         return;
       }
       if (mode === 'listen') {

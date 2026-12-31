@@ -1610,6 +1610,33 @@ class ChatSendUITests(unittest.TestCase):
         with web._mock_transcription(return_value=BytesIO(b'{"text":"fixture transcript"}')):
             fixture.run_loop(scenario)
 
+    def test_long_recording_stops_with_a_local_send_or_save_choice(self):
+        fixture, token, _ = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            page = browser.new_page(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
+            page.add_init_script(SILENT_MIC)
+            page.add_init_script("""const now = performance.now.bind(performance);
+                window.elapsed = 0; performance.now = () => now() + window.elapsed;""")
+            uploads = []
+            page.on('request', lambda r: uploads.append(r) if r.url.endswith('/api/voice') else None)
+            open_phone_chat(page, port, token)
+            page.get_by_test_id('ar_mic').click()
+            expect(page.locator('.audio-recorder.recording')).to_be_visible()
+            page.evaluate('window.elapsed = 300000')
+            expect(page.get_by_text('录到 5:25', exact=False)).to_be_visible()
+            page.evaluate('window.elapsed = 328000')
+            expect(page.get_by_text('已停录', exact=True)).to_be_visible()
+            self.assertEqual(uploads, [])
+            with page.expect_download() as saved:
+                page.get_by_text('保存录音', exact=True).click()
+            self.assertGreater(saved.value.path().stat().st_size, 0)
+            page.route('**/api/voice', lambda route: route.fulfill(status=503, json={'error': 'offline'}))
+            page.get_by_text('发送语音', exact=True).click()
+            expect(page.get_by_text('语音上传失败，录音已保留。', exact=False)).to_be_visible()
+            self.assertEqual(len(uploads), 1)
+            page.get_by_text('取消', exact=True).click()
+            expect(page.get_by_test_id('ar_mic')).to_be_visible()
+
     def test_delete_while_encoding_voice_never_uploads(self):
         fixture, token, _ = self.paired_chat()
         with chat_browser(fixture, token) as (browser, port, expect):

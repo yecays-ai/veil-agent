@@ -403,7 +403,7 @@ class ChatRoutes:
     def _get_sticker_file(self, url, query):
         if denied := self._denial((query.get('t') or [''])[0]):
             return denied
-        read = self.hub.sticker_library.read_file(url.path.rsplit('/', 1)[-1]) if self.hub.sticker_library else None
+        read = self.hub.sticker_library.read_file(url.path.rsplit('/', 1)[-1], preview=True) if self.hub.sticker_library else None
         if not read:
             return http_response(404, {'error': 'not found'})
         data, mime = read

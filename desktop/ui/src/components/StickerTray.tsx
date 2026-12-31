@@ -84,7 +84,7 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
       }
     });
 
-  const notice = status || error;
+  const notice = error || status || (pendingDelete && "删除后，旧聊天中的图片也将不可用。");
   return (
     <div className="flex-1 flex flex-col min-h-0 gap-1.5">
       <div className="flex gap-1.5 items-center shrink-0">

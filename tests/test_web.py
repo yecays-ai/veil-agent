@@ -23,6 +23,7 @@ from unittest.mock import Mock, patch
 
 from tests.calendar_fixture import stored_records
 from tests.chat_fixture import (
+    TINY_GIF,
     _call,
     _text_message,
     _tool_message,
@@ -133,10 +134,10 @@ class WebTests(unittest.TestCase):
     def test_selected_sticker_requires_a_readable_current_file(self):
         from veil.chat.stickers import StickerLibrary
         library = self.hub.sticker_library = StickerLibrary(self.store.root / 'stickers')
-        sticker = library.add_bytes('birds', 'blue', b'GIF89a' + b'0' * 30, create_pack=True)
+        sticker = library.add_bytes('birds', 'blue', TINY_GIF, create_pack=True)
         self.hub.ready, self.hub.busy = True, False
         path = library.files / sticker['file']
-        for data in (b'', b'broken', None):
+        for data in (b'', b'broken', TINY_GIF[:6], None):
             if data is None:
                 path.unlink()
             else:
@@ -149,7 +150,7 @@ class WebTests(unittest.TestCase):
         from veil.chat.stickers import StickerLibrary
         library = self.hub.sticker_library = StickerLibrary(self.store.root / 'stickers')
         first, second, third = [library.add_pack(name) for name in ('one', 'two', 'three')]
-        sticker = library.add_bytes('three', 'one', b'GIF89a' + b'0' * 30)
+        sticker = library.add_bytes('three', 'one', TINY_GIF)
         status, response = self.call('/api/stickers', {
             'action': 'move_pack', 'id': third['id'], 'target_id': first['id']})
         self.assertEqual(status, 200)

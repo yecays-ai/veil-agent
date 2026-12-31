@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.calendar_fixture import stored_records
-from tests.chat_fixture import _text_message, _tool_message, write_character
+from tests.chat_fixture import TINY_PNG, _text_message, _tool_message, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.autonomy.autonomy import AutonomyController, activity_command
 from veil.chat import bubbles, message_actions
@@ -604,7 +604,7 @@ daily_budget_cny = "2"
         self.hub.chat = chat = Chat(cfg, self.store, self.budget, self.model, output=self.hub.output)
         self.hub.input_coordinator.set_composing(True)
         chat.sticker_library = StickerLibrary(self.root / 'stickers')
-        chat.sticker_library.add_bytes('dogs', 'hello', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        chat.sticker_library.add_bytes('dogs', 'hello', TINY_PNG, create_pack=True)
         chat.attachment_reader = Mock(side_effect=OSError('missing file'))
         chat.attachment_saver = self.hub.media.save_attachment
         args = {'sticker': 'dogs/hello', 'text': 'see attachment', 'file': 'missing.txt'}
@@ -2442,7 +2442,7 @@ daily_budget_cny = "2"
         chat = Chat(cfg, self.store, self.budget, model, tools=_directory())
         root = self.root / 'stickers'
         chat.sticker_library = StickerLibrary(root)
-        original = chat.sticker_library.add_bytes('own', 'draft', b'\x89PNG\r\n\x1a\n' + b'0' * 20,
+        original = chat.sticker_library.add_bytes('own', 'draft', TINY_PNG,
                                                    by=cfg.id, create_pack=True)
         controller = AutonomyController(chat, self.hub)
         controller.run()
@@ -2465,7 +2465,7 @@ daily_budget_cny = "2"
         self.hub.input_coordinator.set_composing(True)
         self.chat.output = self.hub.output
         self.chat.sticker_library = StickerLibrary(self.root / 'stickers')
-        self.chat.sticker_library.add_bytes('dogs', 'hello', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        self.chat.sticker_library.add_bytes('dogs', 'hello', TINY_PNG, create_pack=True)
         self.hub.media.root = self.root / 'media'
         self.hub.media.root.mkdir()
         file_bytes = b'synthetic notes'

@@ -2,21 +2,26 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
 import fnmatch
 import hashlib
-from io import BytesIO, TextIOWrapper
 import os
-from pathlib import Path
 import re
 import shutil
 import stat
+from datetime import datetime, timezone
+from io import BytesIO, TextIOWrapper
+from pathlib import Path
 from types import SimpleNamespace
 from zipfile import BadZipFile, ZipFile
 
-from veil.chat.attachment_utils import MAX_DOCUMENT_TEXT, extract_pdf
+from veil.chat.attachment_utils import MAX_DOCUMENT_TEXT, decoded_image, extract_pdf
 from veil.core.agent_types import TruncatedToolResult
-from veil.paths import atomic_write_bytes, check_unchanged, file_identity, is_reparse_or_link
+from veil.paths import (
+    atomic_write_bytes,
+    check_unchanged,
+    file_identity,
+    is_reparse_or_link,
+)
 from veil.tools.host_turn import current_subagent_id
 from veil.tools.tool_access import local_tool
 from veil.tools.tool_failures import ArgumentError
@@ -28,8 +33,6 @@ GIFT_SUFFIXES = {'.txt', '.md', '.html', '.htm', '.svg', '.csv', '.json', '.css'
                  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf'}
 _DOCUMENT_SUFFIXES = {'.docx', '.pdf'}
 MAX_DOCUMENT_BYTES = MAX_IMAGE_BYTES = 5 * 1024 * 1024
-MAX_IMAGE_PIXELS = 25_000_000
-_IMAGE_MIMES = {'JPEG': 'image/jpeg', 'PNG': 'image/png', 'WEBP': 'image/webp', 'GIF': 'image/gif'}
 BROWSE_OPERATIONS = {'list': 'case_the_lab', 'sizes': 'list_directory_with_sizes',
                      'tree': 'directory_tree', 'find': 'search_files', 'info': 'get_file_info', 'hash': 'file_hash', 'versions': 'file_versions'}
 WRITE_OPERATIONS = {'write': 'scribble', 'append': 'append_file', 'edit': 'edit_file',
@@ -386,25 +389,8 @@ def _read_single_image(target):
         raw = handle.read(MAX_IMAGE_BYTES + 1)
     if not raw or len(raw) > MAX_IMAGE_BYTES:
         raise ValueError(f'Image is empty or exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MB: {target}')
-    from PIL import Image, UnidentifiedImageError
-    try:
-        with Image.open(BytesIO(raw), formats=list(_IMAGE_MIMES)) as image:
-            fmt = (image.format or '').upper()
-            if fmt not in _IMAGE_MIMES:
-                raise ValueError('Only JPG, PNG, WebP, and GIF images are supported.')
-            w, h = image.size
-            if not w or not h:
-                raise ValueError('Image dimensions are invalid.')
-            frames = getattr(image, 'n_frames', 1) or 1
-            for frame in range(frames):
-                if (frame + 1) * w * h > MAX_IMAGE_PIXELS:
-                    raise ValueError('Image exceeds the safe decoded pixel limit.')
-                if frames > 1:
-                    image.seek(frame)
-                image.load()
-    except (Image.DecompressionBombError, UnidentifiedImageError, OSError) as exc:
-        raise ValueError(f'File is not a valid JPG, PNG, WebP, or GIF image: {target}') from exc
-    uri = f'data:{_IMAGE_MIMES[fmt]};base64,{base64.b64encode(raw).decode("ascii")}'
+    mime, w, h = decoded_image(raw)
+    uri = f'data:{mime};base64,{base64.b64encode(raw).decode("ascii")}'
     return HostImageResult(f'Image loaded: {target} ({w} x {h}, {len(raw)} bytes). Only report its contents after seeing the attached image.', uri)
 
 

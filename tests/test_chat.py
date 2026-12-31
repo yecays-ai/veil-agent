@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from tests.calendar_fixture import stored_records
 from tests.chat_fixture import (
+    TINY_PNG,
     _model_script,
     _text_message,
     _tool_message,
@@ -620,7 +621,7 @@ class ChatTests(unittest.TestCase):
         shown = []
         chat = Chat(cfg, self.store, self.budget, self.model, output=shown.append)
         chat.sticker_library = StickerLibrary(self.root / 'stickers')
-        chat.sticker_library.add_bytes('bird', 'round', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        chat.sticker_library.add_bytes('bird', 'round', TINY_PNG, create_pack=True)
         chat.attachment_reader = Mock(side_effect=FileNotFoundError('Fictional missing file'))
         chat.attachment_saver = Mock()
         updates = []
@@ -833,7 +834,7 @@ class ChatTests(unittest.TestCase):
     def test_send_message_can_send_a_sticker_as_its_text_marker(self):
         from veil.chat.stickers import StickerLibrary
         library = StickerLibrary(self.root / 'stickers')
-        library.add_bytes('丑猫', '打人', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        library.add_bytes('丑猫', '打人', TINY_PNG, create_pack=True)
         self.assertNotIn('sticker', send_message_schema()['function']['parameters']['properties'])
         self.assertIn('sticker', send_message_schema(stickers=True)['function']['parameters']['properties'])
         outputs = []

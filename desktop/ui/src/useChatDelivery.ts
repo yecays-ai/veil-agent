@@ -65,10 +65,14 @@ export const encodeFile = (file: Blob) =>
     reader.readAsDataURL(file);
   });
 
+const maxVoiceBytes = 10 * 1024 * 1024;
+
 async function voiceWav(blob: Blob) {
   try {
     const rate = 16000;
     const decoded = await new OfflineAudioContext(1, 1, rate).decodeAudioData(await blob.arrayBuffer());
+    // A backgrounded tab can miss the stop timer. Keep the compressed original intact.
+    if (44 + decoded.length * 2 > maxVoiceBytes) return blob;
     const channels = Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i));
     const frames = decoded.length, header = new DataView(new ArrayBuffer(44));
     for (const [offset, text] of [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]] as const)
@@ -320,13 +324,19 @@ export function useChatDelivery({
 
   async function sendVoice(file: Blob, duration: number) {
     const selected = currentQuote.current;
-    if (lock.current || !beginSend(selected)) return;
+    if (lock.current || !beginSend(selected)) return file;
     syncComposing(true);
     const temporary = crypto.randomUUID();
     preview(temporary, "[voice message]", file, { kind: "voice", duration });
     let requestId: string = temporary;
     try {
       const recording = await voiceWav(file);
+      if (!localUrls.current.has(temporary)) return;
+      if (recording.size > maxVoiceBytes) {
+        removeOptimistic(temporary);
+        setError("录音超过 10 MB，请保存到本机。");
+        return file;
+      }
       const data = await encodeFile(recording);
       if (!localUrls.current.has(temporary)) return;
       const res = await api<{ media: ChatMedia }>("/api/voice", {
@@ -348,7 +358,13 @@ export function useChatDelivery({
       releaseQuote(selected);
       await deliver({ text: "[voice message]", request_id: requestId, media: { id: res.media.id }, reply_to: selected?.id });
     } catch (e) {
-      const uncertain = requestId !== temporary && deliveryUncertain(e) &&
+      if (requestId === temporary) {
+        if (!localUrls.current.has(temporary)) return;
+        removeOptimistic(temporary);
+        setError("语音上传失败，录音已保留。");
+        return file;
+      }
+      const uncertain = deliveryUncertain(e) &&
         (e as { data?: { error?: string } })?.data?.error !== "media_storage";
       if (uncertain) {
         setMessages((old) => old.map((m) => m.id === requestId && m.pending && m.media

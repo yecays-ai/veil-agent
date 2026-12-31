@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.chat_fixture import TINY_GIF as GIF
+from tests.chat_fixture import TINY_PNG as PNG
 from veil.chat import stickers
 from veil.chat.stickers import (
     StickerError,
@@ -12,8 +14,6 @@ from veil.chat.stickers import (
     run_tool,
 )
 
-PNG = b'\x89PNG\r\n\x1a\n' + b'0' * 30
-GIF = b'GIF89a' + b'0' * 30
 SVG = '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="red"/></svg>'
 
 
@@ -54,6 +54,38 @@ class StickerTests(unittest.TestCase):
         self.assertIsNone(self.library.read_file(sticker['file']))
         self.library.delete_pack(pack['id'])
         self.assertEqual(self.library.snapshot(), {'packs': []})
+
+    def test_failed_owner_delete_keeps_the_id_for_retry_after_restart(self):
+        pack = self.library.add_pack('p')
+        for whole in (False, True):
+            item = self.library.add_bytes('p', 'cat', PNG)
+            self.library.rename_sticker(item['id'], 'dog')
+            method, key = ('delete_pack', pack['id']) if whole else ('delete_sticker', item['id'])
+            with patch.object(self.library, '_save', side_effect=OSError), self.assertRaises(OSError):
+                getattr(self.library, method)(key)
+            unlink = Path.unlink
+
+            def busy(path, **kwargs):
+                if path.name == item['file']:
+                    raise PermissionError
+                unlink(path, **kwargs)
+
+            with patch.object(Path, 'unlink', busy), self.assertRaises(StickerError):
+                getattr(self.library, method)(key)
+            self.library = StickerLibrary(self.library.root)
+            self.assertEqual(self.library.snapshot()['packs'][0]['stickers'][0]['id'], item['id'])
+            self.assertIsNotNone(self.library.read_file(item['file']))
+            getattr(self.library, method)(key)
+            getattr(self.library, method)(key)
+            self.assertIsNone(self.library.read_file(item['file']))
+
+    def test_corrupt_picture_rejected_on_import_and_after_disk_damage(self):
+        with self.assertRaises(StickerError):
+            self.library.add_bytes('cats', 'cat', PNG[:8], create_pack=True)
+        item = self.library.add_bytes('cats', 'cat', PNG, create_pack=True)
+        (self.library.files / item['file']).write_bytes(PNG[:8])
+        self.assertIsNone(self.library.read_file(item['file']))
+        self.assertEqual(run_tool(self.library, {'pack': 'cats', 'look': 'cat'})[1], '出错')
 
     def test_links_download_in_bulk_and_report_failures(self):
         self.library.add_pack('狗')
