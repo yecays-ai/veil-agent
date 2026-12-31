@@ -14,7 +14,6 @@ from veil import prompts
 from veil.paths import is_reparse_or_link, path_key
 from veil.tools.tool_access import local_tool
 
-
 MAX_PAGE_BYTES = 5 * 1024 * 1024
 MAX_RESOURCE_REQUESTS = 128
 MAX_TOTAL_RESOURCE_BYTES = 20 * 1024 * 1024
@@ -301,11 +300,11 @@ class LabPreview:
         self._used = 0
         self.tools = [local_tool(
             'test_drive',
-            'Preview a workspace HTML page: screenshot, JavaScript errors and missing '
+            description='Preview a workspace HTML page: screenshot, JavaScript errors and missing '
             'resources. Isolated from network, files outside the page assets and '
             'profile; no popups/downloads. Limits: 5 MB/file, 128 requests/20 MB per '
             'preview, two per turn or wake.',
-            {'path': {'type': 'string', 'description': 'Workspace-relative HTML path.'}},
+            properties={'path': {'type': 'string', 'description': 'Workspace-relative HTML path.'}},
             required=['path'],
         )]
 
