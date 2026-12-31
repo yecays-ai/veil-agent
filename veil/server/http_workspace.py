@@ -6,6 +6,7 @@ from veil.core.agent_types import UserError, format_cny, identity_text
 from veil.core.config_registry import config_overview
 from veil.core.model_settings import SettingsConflict, SettingsError
 from veil.life import bookkeeping, life_desktop, wallet
+from veil.life.calendar_db import LegacyCalendarError
 from veil.prompts import instructions
 from veil.server import settings_notices
 from veil.server.http_transport import http_response
@@ -195,6 +196,8 @@ class WorkspaceRoutes:
             chat = self.hub.chat
             revision = chat.life_records.revision + chat.long_tasks.revision
             return http_response(200, {**life_desktop.desktop_records(chat, *window), 'life_revision': revision})
+        except LegacyCalendarError as exc:
+            return http_response(500, {'error': str(exc)})
         except (OSError, ValueError, UnicodeError, UserError):
             return http_response(500, {'error': '生活记录无法安全读取。'})
 

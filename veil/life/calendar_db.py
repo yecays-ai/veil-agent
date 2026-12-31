@@ -114,11 +114,15 @@ LEGACY_FILES = (
 )
 
 
+class LegacyCalendarError(ValueError):
+    """Safe to display without exposing a role path or record content."""
+
+
 def _calendar_exists(path):
     if path.exists() and path.stat().st_size:
         return True
     if any((path.parent / name).exists() for name in LEGACY_FILES):
-        raise ValueError('Legacy calendar found. Migrate an isolated copy with 865e063b to SQLite v5 first.')
+        raise LegacyCalendarError('检测到旧日历，原件已保留。请先用 865e063b 在隔离副本上转换为 SQLite v5。')
     return False
 
 
