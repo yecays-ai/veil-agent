@@ -55,10 +55,10 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
                 parse_quiet_hours(bad)
 
     def test_wake_context_and_chat_ledger_show_todays_count(self):
-        self.assertIn('Autonomous wakes today: 0 of 3 used', self.controller._context())
+        self.assertIn('Autonomous wakes today: 0 of 3 used', self.controller._context().text)
         self.add_row(datetime.now().astimezone().isoformat())
         self.assertIn('Autonomous wakes today: 1 of 3 used; the count resets at local midnight.',
-                      self.controller._context())
+                      self.controller._context().text)
         self.chat.send('hi')
         sent = self.model.call_args.args[0]
         self.assertEqual(sent[-2]['role'], 'system')
@@ -91,12 +91,12 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
             self.assertFalse(self.controller.claim_due())
         alarm = self.controller._read_alarms()[-1]
         self.assertEqual((alarm['state'], alarm['missed_reason']), ('missed', 'night quiet hours'))
-        context = self.controller._context()
-        self.assertIn('did not happen (night quiet hours)', context)
+        context = self.controller._context().text
+        self.assertIn('night quiet hours', context)
         self.assertIn('send piece 4', context)
-        self.assertIn('did not happen', self.controller._context())  # until a wake request succeeds
+        self.assertIn('send piece 4', self.controller._context().text)  # until a wake request succeeds
         self.controller._mark_missed_reported()
-        self.assertNotIn('did not happen', self.controller._context())
+        self.assertNotIn('send piece 4', self.controller._context().text)
 
     def test_set_next_wake_refuses_quiet_hours_and_reports_remaining_wakes(self):
         tomorrow = datetime.now().astimezone() + timedelta(days=1)

@@ -103,7 +103,7 @@ def _mcp_tool_fact_metadata(args, payload, state):
 
 
 def tool_activity_facts(canonical_name, args, result, state, *, private=False):
-    if canonical_name == 'quest_check' and isinstance(args, dict) and args.get('action') == 'detail' and args.get('wake') is True:
+    if canonical_name == 'my_log' and isinstance(args, dict) and args.get('view') == 'current':
         return state, {'wake_query': True}
     if private:
         return state, {}

@@ -473,10 +473,15 @@ class TurnContext:
         return estimate_request_tokens([*self.head, *self.runtime_required, self.user] if required else self.payload(),
                                        self.tool_schema, self.calibration, image_tokens=self.image_tokens)
 
+    @property
+    def can_browse_thoughts(self):
+        return any(s['function']['name'] == 'thought' for s in self.tool_schema or ())
+
     def _fit_private_context(self, messages, over_limit):
         heart = self.heart_message
         if heart in messages and '"ideas":' in heart['content'] and over_limit():
-            payload = {'ideas': 'Use thought(action=list) for private ideas.'}
+            payload = {'ideas': ('Use thought(action=list) for private ideas.' if self.can_browse_thoughts
+                                 else 'Private ideas omitted for this request’s context limit.')}
             if self.heart_time:
                 payload.update(time=self.heart_time, text=self.turn.projected_heart)
             heart['content'] = PRIVATE_HEART_PREFIX + ' ' + json.dumps(payload, ensure_ascii=False)
@@ -725,7 +730,7 @@ class TurnContext:
         message['content'] = render(low - 1)
         return '已截断'
 
-    def append_tool_result(self, call_id, execution, name, next_offered, *, private_browser=False):
+    def append_tool_result(self, call_id, execution, name, next_offered, *, private_browser=False, args=None):
         from veil.windows.windows_observer import observation_image_message
         if execution.state == '成功' and getattr(execution.result, 'capture_payload', None):
             execution = replace(execution, result=register_tool_captures(self.turn.captures, execution.result))
@@ -733,6 +738,8 @@ class TurnContext:
         msg = {'role': 'tool', 'tool_call_id': call_id, 'content': content}
         self.messages.append(msg)
         hint = retained_output_hint(execution.result) if name in ('shell', 'quest_check') and isinstance(execution.result, str) else ''
+        if name == 'my_log' and execution.state == '成功' and args and args.get('view') == 'current':
+            hint = f"Reread my_log(view=current, offset={args.get('offset', 0)}) with a smaller limit."
         if hint or getattr(content, 'recall_page', None) or getattr(content, 'file_page', None):
             self.retained_tool_results[id(msg)] = (hint, content)
         image = observation_image_message(execution.result, identity_names(self.cfg))
@@ -793,7 +800,7 @@ def _private_context(chat, request):
     replies = message_actions.private_note_replies(chat)
     note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('session_start')) if turn.heart_enabled else None
     turn.thought_sources = message_actions.private_note_sources(chat, replies)
-    ideas = chat.thoughts.offer(turn.thought_sources)
+    ideas = chat.thoughts.offer(turn.thought_sources, can_browse=request.can_browse_thoughts)
     if note or ideas:
         payload = dict(note or {})
         if note:
@@ -807,8 +814,8 @@ def _private_context(chat, request):
 
 
 def _runtime_facts(chat, request, stamp, system_event, events):
+    from veil.autonomy.wake_record import wake_quota_fact
     from veil.life.wallet import context_line
-    from veil.tools.pending_approvals import wake_quota_fact
 
     cfg = request.cfg
     stable, changing = self_facts(cfg, chat.budget, request.memory, request.tool_schema)
@@ -827,7 +834,7 @@ def _runtime_facts(chat, request, stamp, system_event, events):
         tasks, life = chat.long_tasks, chat.life_records
         try:
             rows = life.read()
-            blocks.append(state_brief(tasks.read(), tasks.history(MAX_FINISHED), rows, stamp[:10],
+            blocks.append(state_brief(list(tasks.read_all().values()), tasks.history(MAX_FINISHED), rows, stamp[:10],
                                       moods=life.moods(), reference=stamp, cfg=cfg, checks=life.daily_checks(rows)))
         except (OSError, ValueError, UserError, KeyError, TypeError):
             pass

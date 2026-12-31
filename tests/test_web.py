@@ -157,7 +157,7 @@ class WebTests(unittest.TestCase):
         self._attach_chat(chat)
 
         self.model.return_value = (_text_message('Hi.'), 100, 20, 0, 'stop')
-        for limit, decorated in ((5750, False), (32000, True)):
+        for limit, decorated in ((6150, False), (32000, True)):
             with self.subTest(limit=limit):
                 cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': limit}}})
                 self.assertEqual(chat.send('Hi'), 'Hi.')

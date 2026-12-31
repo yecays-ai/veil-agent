@@ -143,6 +143,10 @@ def call_effect(name, arguments):
         return True
     if name == 'quest_check':
         return action == 'stop'
+    if name == 'quest_update' and action == 'focus':
+        return False
+    if name == 'thought' and action == 'detail':
+        return False
     if name == 'swap_brain':
         return action != 'inspect'
     if name == 'memory_checkup':
@@ -348,13 +352,14 @@ def action_replay_guard(store, character, *, autonomy, task_id, prior_request_id
         actions = list(_side_effects(current))
         active_requests = {row.get('request_id') for row, _ in actions}
         previous, payload = previous_action(name, arguments)
+        goal_id = task_id() if callable(task_id) else task_id
         prior_actions = autonomous_action_receipts(store, character)
         for row, uncertain in reversed([*prior_actions, *actions]):
             if recorded_tool_name(row) not in (name, previous):
                 continue
             same_args = _same_action(row, **hashes) or (payload is not arguments and _same_action(row, stable_hash(payload)))
             same_target = target_hash and row.get('target_hash') == target_hash
-            in_task = task_id and row.get('task_id') == task_id
+            in_task = goal_id and row.get('task_id') == goal_id
             in_request = row.get('request_id') in active_requests
             # Confirmed notification polling is safe in a fresh wake.
             from_interruption = (not prior_request_id and interrupted and row.get('autonomy_run_id') == interrupted
@@ -362,7 +367,7 @@ def action_replay_guard(store, character, *, autonomy, task_id, prior_request_id
             recently_verified = (row.get('verified_by') in ('user', 'readback')
                                  and timeline_time(row.get('time')) > previous_finished)
             if uncertain:
-                blocked = (in_request or in_task or not row.get('task_id')) and (same_args or same_target)
+                blocked = same_args or (same_target and (in_request or in_task or not goal_id or not row.get('task_id')))
             elif overwrite and (in_request or changed):
                 continue
             else:

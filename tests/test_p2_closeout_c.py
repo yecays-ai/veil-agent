@@ -95,4 +95,4 @@ class VoiceAndWakeTests(unittest.TestCase):
             self.assertIs(hub.input_fn(), AUTONOMY_WAKE)
         self.assertFalse(hub.is_user_composing())
         self.assertEqual(controller.claimed_wake_reason, 'Test reminder.')
-        self.assertEqual(controller._read_alarms()[-1]['state'], 'consumed')
+        self.assertEqual(controller._read_alarms()[-1]['state'], 'claimed')

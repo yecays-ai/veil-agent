@@ -8,7 +8,6 @@ from veil.core.budget import ActivityState
 from veil.core.facts import decode_tool_arguments
 from veil.core.model_routing import MODEL_ROUTING_TOOL
 from veil.interaction import MESSAGE_INTERACT_TOOL
-from veil.tools import pending_approvals as approval_requests
 from veil.tools.subagents import subagent_schema
 
 
@@ -44,11 +43,9 @@ CHECKUP = _fn('memory_checkup', description=(
 CAPABILITY_HISTORY = _fn('patch_notes', description='Dated ability changes. Read-only; grants nothing.')
 AUTONOMY_HISTORY = _fn('my_log', description=_ACTIVITY_DESCRIPTION,
     props={'view': _p('string', enum=['recent', 'directory', 'detail', 'today_stats']), **_ACTIVITY_READ})
-AUTONOMY_HISTORY_WITH_STATUS = _fn('my_log', description=_ACTIVITY_DESCRIPTION + ' Also wakes_today for wake quota.',
-    props={'view': _p('string', enum=['recent', 'directory', 'detail', 'wakes_today', 'today_stats']), **_ACTIVITY_READ})
 AUTONOMY_SET_NEXT_WAKE = _fn(
     'set_my_alarm',
-    description='One-time local alarm, 15 minutes to 7 days ahead. Survives restarts and silent rhythm. Respects night quiet hours and daily wake quota.',
+    description='One-time future local alarm. Too soon returns the earliest allowed time. Survives restarts and silent rhythm. Respects night quiet hours and daily wake quota.',
     props={'at': _p('string', description='Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.', maxLength=64),
            'reason': _p('string', description='Note to your future self.', maxLength=300),
            'cancel': _p('string', description='Only with an empty at: the alarm id to cancel, or "all".', maxLength=32)}, req=('at', 'reason'))
@@ -61,19 +58,12 @@ REQUEST_APPROVAL = _fn(
            'summary': _p('string', maxLength=200),
            'reason': _p('string', maxLength=200),
            'activity': _p('string', description='Budget defaults to autonomy.', enum=['autonomy', 'glance', 'chat'])}, req=('kind', 'summary', 'reason'))
-APPROVAL_EXTRA_WAKE = _fn(
-    'beg_lan',
-    description='Ask {user_name} for one more wake today if there’s something you want to come back to. This only sends a request; it does not change today’s budget or bypass quiet hours.',
-    props={
-        **{k: REQUEST_APPROVAL['function']['parameters']['properties'][k] for k in ('summary', 'reason')},
-        'kind': _p('string', enum=['extra_wake']),
-    }, req=('kind', 'summary', 'reason'))
 AUTONOMY_SET_WAKE_RHYTHM = _fn(
     'adjust_my_clock',
     description='Temporarily change natural wakes. Silent keeps alarms. Custom uses interval_minutes. Normal resets now. A new choice replaces the last.',
-    props={'mode': _p('string', enum=['normal', 'quieter', 'silent', 'custom']),
-           'minutes': _p('integer', description='How long the choice lasts (not needed for normal).', minimum=15, maximum=4320),
-           'interval_minutes': _p('integer', description='Only for custom: average minutes between natural wakes.', minimum=30, maximum=360),
+    props={'mode': _p('string', enum=['normal', 'silent', 'custom']),
+           'minutes': _p('integer', description='How long the choice lasts (not needed for normal).', minimum=1),
+           'interval_minutes': _p('integer', description='Only for custom: average minutes between natural wakes.', minimum=1),
            'reason': _p('string', description='One short sentence on why, for your future self.', maxLength=300)}, req=('mode',))
 SEND_MESSAGE = _fn('bubble_up', props={'text': _p('string'), 'done': _p('boolean', description='True ends the turn.')}, req=())
 STAY_SILENT = _fn('stay_silent')
@@ -185,6 +175,7 @@ def _available_schemas(chat, configurable):
     tools_on = tcfg.get('enabled', True)
     host_on = tools_on and tcfg.get('host_execution') is True
     autonomous = not configurable and chat.turn.autonomy
+    glance = not configurable and chat.bg and chat.bg.is_glance
     access = (dict(jobs=chat.user_notices, owner=True, task_control=True) if configurable
               else task_access(chat, chat.turn.autonomy))
     schemas = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=host_on and access['task_control'])
@@ -214,13 +205,20 @@ def _available_schemas(chat, configurable):
             schemas.append(stickers.tool_schema(chat.sticker_library))
     has_any = bool(schemas)
     if has_any:
-        schemas.extend([CAPABILITY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS if chat.autonomy_controller else AUTONOMY_HISTORY, CHAT_SEARCH])
+        history = deepcopy(AUTONOMY_HISTORY)
+        fn = history['function']
+        views = fn['parameters']['properties']['view']['enum']
+        if chat.autonomy_controller:
+            views.extend(['wakes_today', 'alarms'])
+            fn['description'] += ' Wakes_today gives quota, alarms lists pending alarms.'
+        if autonomous and chat.bg and chat.bg.run_id:
+            views.append('current')
+            fn['description'] += ' Current reads this wake’s receipts.'
+        schemas.extend([CAPABILITY_HISTORY, history, CHAT_SEARCH])
     if chat.autonomy_controller is not None:
         schemas.extend([AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM])
-    if not autonomous and chat.tool_mode and tools_on and (configurable or chat.tool_groups):
+    if chat.turn_tool_mode and tools_on:
         schemas.append(REQUEST_APPROVAL)
-    elif autonomous and approval_requests.last_wake_slot(chat):
-        schemas.append(APPROVAL_EXTRA_WAKE)
     if has_any:
         if chat.profile:
             schemas.extend([PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL])
@@ -245,7 +243,7 @@ def _available_schemas(chat, configurable):
                         schema['function']['parameters']['properties']['care_ref'] = _p(
                             'string', description='Only for the due sleep reminder shown in this wake.')
     schemas.extend(connection_schemas(chat, configurable and host_on, start=not configurable))
-    if not chat.tool_mode or (not configurable and chat.bg and chat.bg.is_glance):
+    if not chat.turn_tool_mode or glance:
         return schemas
     if tools_on and access['owner'] and not autonomous and getattr(chat.user_notices, 'subagents', None) is not None:
         schemas.append(subagent_schema())
@@ -308,7 +306,10 @@ def expand_capability(chat, arguments):
 
 
 def current_request_tool_schemas(chat):
-    return tool_schemas(chat) if chat.tool_mode and (chat.cfg.tools or {}).get('max_steps', 1) != 1 else []
+    # A one-step foreground response has no follow-up for a tool receipt.
+    if not chat.turn_tool_mode or (not chat.turn.autonomy and (chat.cfg.tools or {}).get('max_steps', 1) == 1):
+        return []
+    return tool_schemas(chat)
 
 
 def current_capability_snapshot(chat, schemas):
@@ -362,12 +363,12 @@ def _tool_step_limits(chat, autonomy):
         owner = ActivityState(chat.store.root / chat.cfg.id / 'resident-state.json')
         owner.bind(chat)
     bg = chat.bg
-    is_glance = bool(bg and bg.is_glance)
-    if autonomy and not is_glance:
+    if bg and bg.is_glance:
+        bg.run_budget = None
+        return bg.glance_steps, bg.glance_steps + 1
+    if autonomy:
         if bg and (not bg.run_id or bg.run_budget is None):
             bg.run_budget = owner.wake_budget(chat.cfg, chat.budget)['next_run_budget_cny']
         steps = owner.autonomy_settings(chat.cfg).get('max_tool_steps', steps)
-    elif bg:
-        bg.run_budget = None
     steps = steps or float('inf')
-    return (min(steps, bg.glance_steps) if is_glance else steps), (steps + 1 if autonomy else steps)
+    return steps, (steps + 1 if autonomy else steps)

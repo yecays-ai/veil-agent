@@ -18,14 +18,14 @@
 
 设计参考：[Operit ToolPkg 格式](https://github.com/AAswordman/Operit/blob/main/docs/TOOLPKG_FORMAT_GUIDE.md) 和 [开发指南](https://github.com/AAswordman/Operit/blob/main/docs/SCRIPT_DEV_GUIDE.md) 的清单、版本和开发参考组织方式；VEIL 保持原有 MCP 运行时与角色权限，不引入其宿主 hook 或市场机制。
 
-## Garden 游戏轮次唤醒（可选）
+## Garden 通知唤醒（可选）
 
 [官方 Garden Wake Bridge](https://github.com/WenXiaoWendy/galatea-garden-wake-bridge/blob/main/README.md) v0.2.1 负责单条 SSE 连接。VEIL 不启动桥进程，不定时查询游戏、不自动重连，也不代替角色下棋。
 
 1. 在目标角色 `character.toml` 已有 `[autonomy]` 段中设置 `garden_wake_enabled = true`，按正常流程重启该角色。默认关闭；当前角色还须开启自主活动与 Garden MCP。
 2. 由用户独立配置官方 Bridge 的机器 token。其 command injector 选择 VEIL 的 Python 解释器，参数依次为本仓库 [garden_wake_inject.py](garden_wake_inject.py) 的绝对路径、`--endpoint`、当前 VEIL 数据目录内 `web_service.json` 的绝对路径、`--role`、准确的角色 ID（非显示名）。按官方说明手动 check/run；不要设自动重启。
-3. 每次仅接收 v1 `game_turn_required`。适配器检查当前服务角色和认证，VEIL 领取后清除当前提示，运行中最多合并一个新的后继提示并走原自主活动；不向聊天伪造用户消息、不采用事件中的自由文本。收到的信号不是游戏成功回执，角色醒来后可以用现有 Garden MCP 查询实时状态，自行决定是否处理。
+3. 在花园的机器通知设置里选择帖子、游戏行动、Chat。官方桥按已开启的类别推送，VEIL 只接收 v1 的 `forum_notification_available`、`game_turn_required`、`chat_notification_available`。同一批各类提示合并到一次唤醒，运行中再到的提示留给下一次。自然活动和花园提示同时到期时，按上一轮活动类别轮流领取，不丢弃另一类待办。角色看到来源和类别，可以自己通过现有 Garden MCP 查询实时状态。外部正文不会冒充用户消息，也不会授予工具权限。关闭某类通知不影响主动访问。
 
-待唤醒信号只保存在当前运行实例中，不建立持久化收件箱；停机不补发。#782 游戏轮次不计普通自主次数，复用原有共享日费用预算，不单独限制整局时长。安静期、模型额度和单轮停止仍有效；普通自主上限设置为 0 时也不唤醒游戏。安静期、模型路线不可用等限制适用于入队及领取，实际模型请求仍受共享预算约束。停止自主活动会清除未执行提示。其他原因不支持。角色切换后旧配置不能唤醒新角色，需重新确认 Bridge 目标。不要将端点文件、Garden token 或请求内容提交仓库。
+未领取的信号仅在内存中合并，停机不补发。三类通知均不占普通自主次数，即使当天普通次数已用完也可接收。仍共用日费用预算，受角色开关、自主活动总开关、安静期、模型路线、单轮停止和 MCP 权限约束。停止自主活动会清除未领取提示。切换角色后须重新确认桥的目标。不要提交端点文件、凭据或请求内容。
 
 UNO 已有多轮本机真机唤醒及 `submit_action` 成功的使用证据。Garden 自身的写入/交互限额独立于 VEIL；如用户选择其官方宽松模式，可按官方方式继续使用，VEIL 不自动修改配额、不替用户更改外部配置。整局终局未独立验证。

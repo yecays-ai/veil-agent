@@ -13,7 +13,7 @@ from tests.chat_fixture import _call, _text_message, tool_response, write_charac
 from veil.chat import bubbles
 from veil.autonomy.autonomy import AutonomyController
 from veil.autonomy.glance import GlanceController
-from veil.autonomy.long_tasks import PausedTasks
+from veil.autonomy.wake_recovery import PausedTasks
 from veil.chat import delivery as chat_delivery
 from veil.chat.turn import TurnState
 from veil.chat.request_context import TurnContext
@@ -135,8 +135,8 @@ class TestItemABackgroundCallbackIsolation(unittest.TestCase):
         paused_outputs = []
         PausedTasks._resume_wake(
             chat, {'autonomy_run_id': now(), 'autonomy_base_budget': '1'},
-            'resume wake', {'persist_user': False, 'extra_context': ''},
-            paused_outputs.append, ctrl,
+            {'persist_user': False, 'extra_context': ''},
+            paused_outputs.append, ctrl, lambda: False,
         )
         self.assertTrue(observed_identities)
         self.assertTrue(all(out_ok and app_ok for out_ok, app_ok in observed_identities))

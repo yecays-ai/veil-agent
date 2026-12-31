@@ -406,6 +406,10 @@ class MCPServices:
         return bool(worker and any(t.name == tool and getattr(getattr(t, 'annotations', None), 'readOnlyHint', None) is True
                                    for t in worker.tools))
 
+    def available_for_chat(self, service_id):
+        with self.lock:
+            return self._service_available(self._service(service_id), host_task=False)
+
     def permission_for(self, name, *, host_task=True):
         sid, tool = split_tool_name(name)
         with self.lock:

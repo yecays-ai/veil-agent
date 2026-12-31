@@ -213,7 +213,9 @@ class GlanceController:
             img = getattr(observed, 'image_data_uri', None)
             captured = isinstance(img, str) and img.startswith('data:image/')
             row['visual_status'] = 'not_sent' if captured else ('not_applicable' if (metadata or {}).get('application') == 'desktop' else 'unavailable')
-            context = '\n'.join((identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg), str(observed), prompts.text('autonomy.glance.note')))
+            context = '\n'.join((f'Glance tool limit: {self.max_steps}.',
+                                 identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg),
+                                 str(observed), prompts.text('autonomy.glance.note')))
             send_kwargs = {'autonomy': True, 'extra_context': context, **({'transient_images': [img]} if captured else {})}
             if self.should_yield():
                 row.update(result='被打断', result_reason='观察结束后已离开或停止，未发送模型请求。')
@@ -227,6 +229,9 @@ class GlanceController:
             gturn = bg.turn if bg is not None else None
             if captured:
                 row['visual_status'] = 'rejected_by_model' if (gturn and gturn.transient_image_rejected) else 'seen'
+            if bg.stopped or (gturn and gturn.autonomy_interrupted):
+                row.update(result='被打断', result_reason='观察期间收到停止或中断请求。')
+                return
             decision = answer.strip()[:1000] or '这次安静离开。'
             row.update(decision=decision, note=decision, result_reason=decision, result='完成')
         except BudgetExceeded as exc:
