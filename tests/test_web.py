@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.calendar_fixture import stored_records
 from tests.chat_fixture import (
     _call,
     _text_message,
@@ -797,8 +798,78 @@ class WebTests(unittest.TestCase):
         self.assertIn('09:30 体检 →', notices[0]['text'])
         status, body = self.call('/api/life', {'find': hers['id']})
         self.assertEqual((status, body['found'], body['record']['time']), (200, True, '10:00'))
+        self.assertEqual(body['record']['history'][0]['time'], '09:30')
+        summary, = self.call('/api/life')[1]['records']
+        self.assertNotIn('history', summary)
+        self.assertEqual(summary['history_count'], 1)
         self.assertEqual(self.call('/api/life', {'find': 'nope'})[1]['found'], False)
         self.assertEqual(self.call('/api/life', {'find': hers['id'], 'id': 'x'})[0], 400)
+
+    def test_calendar_check_window_keeps_selected_day_and_adjacent_cells(self):
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        records = self.hub.chat.life_records
+        with patch('veil.life.life_records.now', return_value='2026-02-20T10:00:00+08:00'):
+            row = records.write(dict(title='Walk', kind='note', repeat='daily'), 'user')
+        for day in ('2026-02-20', '2026-03-11', '2026-06-30', '2026-07-22'):
+            with patch('veil.life.life_records.now', return_value=day + 'T10:00:00+08:00'):
+                records.write(dict(id=row['id'], state='completed', occurrence_day=day), 'user')
+        with patch('veil.life.life_records.now', return_value='2026-12-31T10:00:00+08:00'):
+            page = self.call('/api/life?month=2026-07&selected=2026-02-20')[1]
+            self.assertEqual(set(page['daily_checks']['days']), {'2026-02-20', '2026-06-30', '2026-07-22'})
+            self.assertEqual(set(self.call('/api/life?month=2026-03')[1]['daily_checks']['days']), {'2026-03-11'})
+
+    def test_daily_dates_survive_restart_and_do_not_borrow_todays_tick(self):
+        day, tomorrow = '2026-07-31', '2026-08-01'
+        with patch('veil.life.life_records.now', return_value=day + 'T23:40:00+08:00') as clock:
+            self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+            records = self.hub.chat.life_records
+            for start in (day, '2026-08-07'):
+                self.assertEqual(self.call('/api/life', dict(kind='note', repeat='daily', title=start, date=start))[0], 200)
+            due = records.claim_daily_reminder()
+            self.assertEqual(len(due['ids']), 1)
+            clock.return_value = tomorrow + 'T00:10:00+08:00'
+            self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+            records = self.hub.chat.life_records
+            self.assertIsNone(records.claim_daily_reminder())
+            self.assertEqual(records.claim_daily_hint()['ids'], due['ids'])
+            row, future = self.call('/api/life')[1]['records']
+            self.assertIsNone(future['occurrence_day'])
+            self.assertEqual(row['occurrence_day'], tomorrow)
+            for item in (row, future):
+                found = self.call('/api/life', {'find': item['id']})[1]['record']
+                self.assertEqual(found.pop('history'), [])
+                self.assertEqual(found, item)
+            self.assertEqual(self.call('/api/life', dict(id=row['id'], expected_revision=row['revision'],
+                                                          occurrence_day=day, state='completed'))[0], 400)
+            def check(date):
+                note = json.loads(records.invoke(dict(action='list', kind='note'))[0])[0]
+                return records.invoke(dict(action='update', id=note['id'], expected_revision=note['revision'],
+                                           occurrence_day=date, state='completed'))
+            self.assertEqual(check(tomorrow)[1], '成功')
+            self.assertEqual(json.loads(check(day)[0])['today_state'], 'completed')
+            self.assertEqual(check(day)[1], '成功')
+            page = self.call('/api/life')[1]
+            self.assertEqual(page['records'][0]['state'], 'completed')
+            self.assertEqual(set(page['daily_checks']['days']), {day, tomorrow})
+            self.assertEqual(records.pending_daily(tomorrow), [])
+            clock.return_value = tomorrow + 'T06:00:00+08:00'
+            self.assertEqual(check(day)[1], '被拒绝')
+
+    def test_old_period_delete_and_old_weekly_check_cannot_overwrite_changes(self):
+        with patch('veil.life.life_records.now', return_value='2026-07-31T12:00:00+08:00'):
+            self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+            post = lambda **data: self.call('/api/life', data)
+            start = '2026-07-01'
+            post(period=dict(previous=None, start=start, end=None))
+            post(period=dict(previous=start, start=start, end='2026-07-06', expected_end=None))
+            self.assertEqual(post(period=dict(previous=start, expected_end=None, delete=True))[0], 400)
+            row = post(kind='note', title='Pack', repeat='weekly')[1]['record']
+            records = self.hub.chat.life_records
+            note, = json.loads(records.invoke(dict(action='list', kind='note'))[0])
+            self.assertEqual(records.invoke(dict(action='followup', id=note['id'], expected_revision=note['revision'],
+                                                 followup_status='cancelled'))[1], '成功')
+            self.assertEqual(post(id=row['id'], expected_revision=row['revision'], state='completed',
+                                  occurrence_day=row['date'])[0], 400)
 
     def test_weekly_carryover_http_and_role_followup_share_calendar(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
@@ -817,7 +888,7 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.call('/api/life', {**args, 'state': 'active'})[0], 400)
             args['expected_revision'] = payload['records'][0]['revision']
             self.assertEqual(self.call('/api/life', {**args, 'state': 'active'})[0], 200)
-            self.assertEqual(chat.life_records.invoke({'action': 'followup', 'id': key, 'date': '2026-12-25', 'followup_status': 'completed'})[1], '成功')
+            self.assertEqual(chat.life_records.invoke({'action': 'followup', 'id': key, 'occurrence_day': '2026-12-25', 'followup_status': 'completed'})[1], '成功')
             payload = self.call('/api/life')[1]
             self.assertEqual(payload['daily_checks']['days']['2026-12-25'][key]['state'], 'completed')
             notices = [e for e in self.hub.events if e.get('kind') == 'notice' and e.get('life_id') == key]
@@ -931,10 +1002,12 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('/api/life')[1]['records'][0]['replies'], sticky['replies'])
 
         reply_id = sticky['replies'][0]['id']
-        archived = {'content': 'Old reply without an ID.', 'at': '2025-12-31T12:00:00+00:00'}
-        rows = chat.life_records.read()
+        archived = {'id': 'legacy-0', 'content': 'Old reply with a migrated ID.', 'at': '2025-12-31T12:00:00+00:00'}
+        rows = stored_records(chat.life_records)
         rows[0]['replies'].insert(0, archived)
-        chat.life_records._save(rows)
+        from veil.life.calendar_db import save_record
+        with chat.life_records.transaction() as db:
+            save_record(db, rows[0])
 
         def withdraw(messages, **kwargs):
             responses = [str(m.get('content', '')) for m in messages if m.get('role') == 'tool']
@@ -956,9 +1029,9 @@ class WebTests(unittest.TestCase):
         chat.send('Withdraw only the newer reply.')
         visible, = self.call('/api/life')[1]['records']
         self.assertEqual(visible['content'], 'A message on the fridge')
-        self.assertEqual(visible['replies'], [{**archived, 'id': 'legacy-0'}])
+        self.assertEqual(visible['replies'], [archived])
         self.assertGreater(visible['revision'], sticky['revision'])
-        kept = chat.life_records.read()[0]['replies']
+        kept = stored_records(chat.life_records)[0]['replies']
         self.assertEqual(kept[1]['content'], 'I found your note.')
         self.assertTrue(kept[1]['removed_at'])
         # The old reply is addressable too, while the parent remains owner-controlled.
@@ -3060,13 +3133,18 @@ class WebTests(unittest.TestCase):
         path = chat.life_records.path
         intact = path.read_bytes()
         path.write_text('{', encoding='utf-8')
-        action = self.hub.input_fn()
+        with patch.object(self.hub.input_coordinator, 'take',
+                          side_effect=[None, AssertionError('calendar poll did not return an action')]):
+            action = self.hub.input_fn()
         self.assertEqual(action.action, 'scheduled_notice')
         self.hub.output(action.payload)
         self.assertIn('日历提醒读取失败', self.hub.events[-1]['text'])
+        self.assertEqual(path.read_bytes(), b'{')
         path.write_bytes(intact)
         self.hub.next_calendar_poll = 0
-        action = self.hub.input_fn()
+        with patch.object(self.hub.input_coordinator, 'take',
+                          side_effect=[None, AssertionError('calendar poll did not return an action')]):
+            action = self.hub.input_fn()
         self.assertEqual(action.action, 'calendar_reminder_due')
         self.assertEqual(action.payload['id'], event['id'])
 

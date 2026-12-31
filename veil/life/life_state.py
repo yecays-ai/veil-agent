@@ -9,12 +9,11 @@ from veil.core.agent_types import (
     is_shared_chat_message,
     semantic_role,
 )
-from veil.life.life_records import current_weekly_check, effective, weekly_occurrence
+from veil.life.life_records import EVENT_DAYS, occurrence
 
 TIME_SEPARATOR_MINUTES = 15
 MAX_OPEN_TODOS = 3
 MAX_EVENTS = 6
-EVENT_DAYS = 3
 MAX_PLANS = 4
 MAX_FINISHED = 3
 
@@ -165,25 +164,6 @@ def _is_recent_day(stamp_text, day_str, reference=None):
     return 0 <= (ref_day - local.date()).days <= 1
 
 
-def _weekly_open(rows, today, checks, reference):
-    days = (checks or {}).get('days', {})
-    for row in rows:
-        if row.get('kind') != 'note' or row.get('repeat') != 'weekly' or row.get('state') != 'active':
-            continue
-        day = weekly_occurrence(row.get('date'), today)
-        if not day:
-            continue
-        entry = current_weekly_check(days.get(day, {}).get(row.get('id'), {}),
-                                     _time(reference) or datetime.now().astimezone())
-        if entry.get('state') == 'completed' or entry.get('followup') == 'cancelled':
-            continue
-        if not entry and (row.get('last_completion_day') == day or
-                          _is_same_local_day(row.get('last_completed_at'), day, reference)):
-            continue
-        yield {**row, 'date': day, '_carryover': day != today, '_followup': entry.get('followup'),
-               '_snoozed_until': entry.get('snoozed_until')}
-
-
 def _task_lines(task, history, rows):
     active, held, finished = [], [], []
 
@@ -269,16 +249,9 @@ def _todo_text(row, today):
     return _short(row['title']) + tag
 
 
-def _checked_today(rows, today, checks, reference):
-    yesterday = (checks or {}).get('days', {}).get(_plus_days(today, -1), {})
-    completed = [(r.get('completed_at'), r['title']) for r in rows
-                 if r['kind'] == 'note' and r.get('state') == 'completed' and r.get('updated_by') == 'user']
-    for row in rows:
-        if row['kind'] != 'note' or row.get('repeat') != 'weekly':
-            continue
-        entry = yesterday.get(row.get('id'), {})
-        if entry.get('state') == 'completed' and semantic_role(entry.get('by')) == 'user':
-            completed.append((entry.get('at'), row['title']))
+def _checked_today(rows, today, reference):
+    completed = [(row.get('completed_at'), row['title']) for row in rows
+                 if row['kind'] == 'note' and row.get('state') == 'completed' and row.get('updated_by') == 'user']
     completed = [(at, title) for at, title in completed if _is_same_local_day(at, today, reference)]
     completed.sort(key=lambda pair: str(pair[0] or ''), reverse=True)
     for at, title in completed[:MAX_FINISHED]:
@@ -289,8 +262,21 @@ def _checked_today(rows, today, checks, reference):
 def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, cfg=None, checks=None,
                 *, recall_clues=None):
     reference = _today_reference(today, reference)
-    rows = [effective(identity_fields(r), today) for r in life_rows
-            if isinstance(r, dict) and isinstance(r.get('title'), str) and r.get('kind') in ('event', 'note', 'plan')]
+    rows = []
+    at = _time(reference) or datetime.now().astimezone()
+    for raw in life_rows:
+        if not isinstance(raw, dict) or not isinstance(raw.get('title'), str) or raw.get('kind') not in ('event', 'note', 'plan'):
+            continue
+        row = identity_fields(raw)
+        if row.get('repeat') in ('daily', 'weekly'):
+            entry = occurrence(row, today, checks, at)
+            if not entry or entry.get('followup') == 'cancelled':
+                continue
+            row = {**row, 'date': entry['day'], '_carryover': entry['day'] != today,
+                   '_followup': entry.get('followup'), '_snoozed_until': entry.get('snoozed_until'),
+                   'state': 'completed' if entry['state'] == 'completed' else 'active',
+                   'completed_at': entry.get('at'), 'updated_by': semantic_role(entry.get('by'))}
+        rows.append(row)
     lines, finished = _task_lines(task, task_history, rows)
     lines.extend(_calendar_lines(rows, today, reference, cfg, recall_clues))
 
@@ -300,8 +286,7 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
         day = str(row.get('date') or '')
         return (0 if day == today else 1 if day and day < today else 3, day)
 
-    todos = [r for r in rows if r['kind'] == 'note' and r.get('state') == 'active' and r.get('repeat') != 'weekly']
-    todos.extend(_weekly_open(rows, today, checks, reference))
+    todos = [r for r in rows if r['kind'] == 'note' and r.get('state') == 'active']
     if todos:
         todos.sort(key=todo_order)
         if recall_clues is not None:
@@ -317,7 +302,7 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
         lines.append(f'open to-dos ({len(todos)}): {titles}{extra}')
     if finished:
         lines.append(f"done recently ({len(finished)}): " + '; '.join(finished))
-    checked = list(_checked_today(rows, today, checks, reference))
+    checked = list(_checked_today(rows, today, reference))
     if checked:
         lines.append(identity_text('checked today by {user_name}: ', cfg) + '; '.join(checked))
 

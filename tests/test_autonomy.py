@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.calendar_fixture import stored_records
 from tests.chat_fixture import _text_message, _tool_message, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.autonomy.autonomy import AutonomyController, activity_command
@@ -807,12 +808,14 @@ daily_budget_cny = "2"
             *({'role': 'assistant', 'content': f'checking vpn status {i}'} for i in range(3)),
         ]
         life = self.chat.life_records
-        with (patch.object(life, 'read', return_value=life_rows) as read,
+        for row in life_rows:
+            life.write({k: v for k, v in row.items() if k != 'id'}, 'user')
+        with (patch.object(life, 'context_rows', wraps=life.context_rows) as read,
               patch.object(life, 'daily_checks', wraps=life.daily_checks) as checks,
               patch.object(self.chat.long_tasks, 'read_all', wraps=self.chat.long_tasks.read_all) as tasks):
             text, q = self.controller._context('9:00 PM bedtime check')
-        read.assert_called_once_with()
-        checks.assert_called_once_with(life_rows)
+        read.assert_called_once_with('2026-12-26', '2026-12-29')
+        checks.assert_called_once_with(since='2026-12-25', through='2026-12-26')
         tasks.assert_called_once_with()
         self.assertIn('快递发货', text)
         self.assertIn('Last user message: 我昨晚胃有点不舒服还没吃饭', q)
@@ -823,10 +826,9 @@ daily_budget_cny = "2"
         self.controller.rows = [{'started_at': '2026-12-26T09:00:00+08:00',
                                  'finished_at': '2026-12-26T09:01:00+08:00', 'result': '已结束',
                                  'current_focus': 'Fold paper cranes', 'next_step': 'Paint them blue'}]
-        life_rows.extend({'id': f'event-{i}', 'kind': 'event', 'title': f'Appointment {i} ' + 'x' * 65,
-                          'date': '2026-12-26', 'state': 'active'} for i in range(15))
-        with patch.object(life, 'read', return_value=life_rows):
-            _, q = self.controller._context('9:00 PM bedtime check')
+        for i in range(15):
+            life.write(dict(kind='event', title=f'Appointment {i} ' + 'x' * 65, date='2026-12-26'), 'user')
+        _, q = self.controller._context('9:00 PM bedtime check')
         for clue in ('Last user message:', 'checking vpn status 2', 'Fold paper cranes', 'Paint them blue',
                      'Due life items:', 'Appointment 0'):
             self.assertIn(clue, q)
@@ -838,13 +840,13 @@ daily_budget_cny = "2"
         life = self.chat.life_records
         life.write(dict(kind='note', title='Pack', date='2026-12-25', repeat='weekly'), 'user')
         life.write(dict(kind='note', title='Ship', date='2026-12-26', repeat='weekly'), 'user')
-        read = life.read
+        read = life.context_rows
 
-        def cross_midnight():
+        def cross_midnight(*args):
             clock.now.return_value = datetime(2026, 12, 26, 0, 0, 1).astimezone()
-            return read()
+            return read(*args)
 
-        with patch.object(life, 'read', side_effect=cross_midnight):
+        with patch.object(life, 'context_rows', side_effect=cross_midnight):
             text, query = self.controller._context()
         self.assertIn('Pack [today]', text)
         self.assertIn('Pack (today)', query)
@@ -1535,12 +1537,12 @@ daily_budget_cny = "2"
         self.assertEqual([row['title'] for row in items], ['Own plan'])
 
         chat, controller = wake(
-            ('life_record', {'action': 'delete', 'id': items[0]['id']}),
+            ('life_record', {'action': 'delete', 'id': items[0]['id'], 'expected_revision': items[0]['revision']}),
             ('set_my_alarm', {'at': ''}),
             ('set_my_alarm', {'at': '', 'cancel': alarm_id}))
         self.assertIn('Cancelled 1', receipt())
         self.assertFalse(controller._pending_alarms())
-        self.assertEqual([r['title'] for r in chat.life_records.read()], ['User note'])
+        self.assertEqual([r['title'] for r in stored_records(chat.life_records)], ['User note'])
         from veil.tools.tool_facts import side_effect_receipts
         receipts = list(side_effect_receipts(r for r in self.store.read('peter/tools.jsonl') if r.get('autonomy_run_id')))
         self.assertEqual([row['tool'] for row, _ in receipts],
@@ -1548,21 +1550,21 @@ daily_budget_cny = "2"
         self.assertTrue(all(not unknown for _, unknown in receipts))
 
         from veil.life.life_records import LifeRecords
-        save = LifeRecords._save_document
+        save = LifeRecords.write
 
-        def commit_then_fail(records, document):
-            save(records, document)
+        def commit_then_fail(records, *args, **kwargs):
+            save(records, *args, **kwargs)
             raise OSError('Isolated lost return after commit.')
 
         create = {'action': 'create', 'kind': 'plan', 'title': 'One plan, even after a lost return'}
-        with patch.object(LifeRecords, '_save_document', commit_then_fail):
+        with patch.object(LifeRecords, 'write', commit_then_fail):
             wake(('life_record', create))
         receipts = list(side_effect_receipts(r for r in self.store.read('peter/tools.jsonl') if r.get('autonomy_run_id')))
         self.assertTrue(receipts[-1][1])
         self.assertEqual(receipts[-1][0]['state'], '结果未确认')
         chat, _ = wake(('life_record', create), ('life_record', {'action': 'list', 'kind': 'plan'}))
         self.assertEqual([row['title'] for row in json.loads(receipt())], [create['title']])
-        self.assertEqual(len([row for row in chat.life_records.read() if row['title'] == create['title']]), 1)
+        self.assertEqual(len([row for row in stored_records(chat.life_records) if row['title'] == create['title']]), 1)
 
 
     def test_next_wake_rejects_too_soon_without_rewriting_and_allows_long_range(self):
@@ -2185,7 +2187,7 @@ daily_budget_cny = "2"
         self._thought_during_edit(paused=True)
 
     def _thought_during_edit(self, *, paused):
-        from veil.life.life_records import desktop_records, edit_desktop_record
+        from veil.life.life_desktop import desktop_records, edit_desktop_record
 
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
         self.chat = Chat(cfg, self.store, self.budget, self.model)
@@ -2225,7 +2227,7 @@ daily_budget_cny = "2"
         self.assertEqual([row['state'] for row in runner.rows[-1]['tools']], ['被拒绝', '成功'])
 
     def test_pausing_a_during_an_explicit_update_of_b_keeps_b_running(self):
-        from veil.life.life_records import desktop_records, edit_desktop_record
+        from veil.life.life_desktop import desktop_records, edit_desktop_record
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
         chat = Chat(cfg, self.store, self.budget, self.model)
         runner = AutonomyController(chat, self.hub)
@@ -2255,7 +2257,7 @@ daily_budget_cny = "2"
         self.assertEqual(receipt['task_id'], records['Second']['task_id'])
 
     def test_user_pause_during_model_request_stops_the_returned_tool_call(self):
-        from veil.life.life_records import desktop_records, edit_desktop_record
+        from veil.life.life_desktop import desktop_records, edit_desktop_record
         from veil.tools.tools_agent import FilesystemTools
 
         create = {'action': 'create', 'title': 'Finish the fixture', 'goal': 'Write HTML'}

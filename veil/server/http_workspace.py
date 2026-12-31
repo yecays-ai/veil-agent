@@ -5,7 +5,7 @@ from decimal import Decimal
 from veil.core.agent_types import UserError, format_cny, identity_text
 from veil.core.config_registry import config_overview
 from veil.core.model_settings import SettingsConflict, SettingsError
-from veil.life import bookkeeping, life_records, wallet
+from veil.life import bookkeeping, life_desktop, wallet
 from veil.prompts import instructions
 from veil.server import settings_notices
 from veil.server.http_transport import http_response
@@ -184,13 +184,17 @@ class WorkspaceRoutes:
         except (UserError, ValueError, KeyError, TypeError) as exc:
             return http_response(400, {'error': str(exc)})
 
-    def _get_life(self, _query):
+    def _get_life(self, query):
+        try:
+            window = life_desktop.calendar_window(query)
+        except ValueError:
+            return http_response(400, {'error': 'invalid calendar window'})
         if self.hub.chat is None:
             return http_response(503, {'error': '服务尚未就绪，请稍后重试。'})
         try:
             chat = self.hub.chat
             revision = chat.life_records.revision + chat.long_tasks.revision
-            return http_response(200, {**life_records.desktop_records(chat), 'life_revision': revision})
+            return http_response(200, {**life_desktop.desktop_records(chat, *window), 'life_revision': revision})
         except (OSError, ValueError, UnicodeError, UserError):
             return http_response(500, {'error': '生活记录无法安全读取。'})
 
@@ -198,7 +202,7 @@ class WorkspaceRoutes:
         try:
             if self.hub.chat is None:
                 return http_response(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
-            status, result = life_records.edit_desktop_record(self.hub.chat, body)
+            status, result = life_desktop.edit_desktop_record(self.hub.chat, body)
             if status == 200 and 'undo_auto' in body:
                 self.hub.push('life_updated', '', undone=body['undo_auto'])
             return http_response(status, result)

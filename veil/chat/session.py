@@ -77,6 +77,7 @@ def _handle_command(chat, text, cmd_out, message_id, activity, autonomy):
 
 
 def _run_text_input(chat, raw_text, text, media, message_id, output, drop):
+    hint = None
     done, user_events = False, getattr(raw_text, 'user_events', None)
     def complete(ok):
         nonlocal done
@@ -89,9 +90,15 @@ def _run_text_input(chat, raw_text, text, media, message_id, output, drop):
         try:
             if user_events and chat.user_stop.is_set():
                 raise RequestNotSent('本轮已停止，消息已保留。')
+            try:
+                hint = chat.life_records.claim_daily_hint()
+            except (OSError, ValueError, TypeError):
+                from veil.tools.user_notices import calendar_read_error
+                if notice := calendar_read_error(chat):
+                    output(notice)
             ctxs = (
                 pending_deletion_context(chat), chat_cadence.pending_reply_later_context(chat),
-                chat.life_records.claim_daily_hint(),
+                hint and hint['text'],
             )
             chat.send(text, extra_context='\n\n'.join(filter(None, ctxs)), media=media,
                       message_id=message_id, user_events=user_events, on_input_committed=complete)
@@ -106,6 +113,11 @@ def _run_text_input(chat, raw_text, text, media, message_id, output, drop):
         finally:
             complete(chat.turn.persisted)
     except (TooLong, RequestFailed, EmptyReplyError, BudgetExceeded, RequestNotSent) as exc:
+        if hint and not chat.user_stop.is_set() and not chat.turn.delivered:
+            try:
+                chat.life_records.finish_daily_reminder(hint['day'], failed=True, hint=True)
+            except OSError:
+                output(ChatOutput('每日待办提示未能恢复。', is_error=True))
         if isinstance(exc, (EmptyReplyError, BudgetExceeded)):
             chat.history, chat.rounds = chat.recent()
         output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=message_id, is_error=True))

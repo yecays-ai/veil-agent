@@ -147,7 +147,7 @@ export function LifeDailySheet({
                       <span className="text-[13px] leading-snug">{sch.title}</span>
                     </div>
                     <div className="text-[11px] mt-0.5 text-ink-faint">
-                      {writer(sch.created_by || sch.owner)}{sch.auto_recorded ? " · 聊天约定" : ""}
+                      {writer(sch.created_by || sch.owner)}
                     </div>
                   </button>
                   {removeButton(sch, "日程")}

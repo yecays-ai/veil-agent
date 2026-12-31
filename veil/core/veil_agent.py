@@ -1,5 +1,6 @@
 """Assemble a chat session and route its turns."""
 import json
+import logging
 import threading
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -124,8 +125,8 @@ class Chat:
         self.life_records.on_lan_record_changed = self._notify_lan_record_changed
         try:
             self.life_records.ensure_checks_started()
-        except OSError:
-            pass
+        except (OSError, ValueError) as exc:
+            logging.warning('Calendar startup failed (%s). Original data retained.', type(exc).__name__)
         self.thoughts, self.autonomy_controller = ThoughtIndex(store, cfg.id), None
         # The configured tool loop also houses private life tools when host tools are off.
         self.task_tools_enabled = bool(cfg.tools)
@@ -196,22 +197,35 @@ class Chat:
         self.history, self.rounds = self.recent()
         self.opening_pending, self.opening_refresh_needed, self.last_self, self.trim_noted = True, True, None, False
 
-    def _notify_lan_record_changed(self, before, after):
+    def _notify_lan_record_changed(self, before, after, undo_id=None):
         label = lambda r: ' '.join(p for p in (str(r.get('date') or '')[5:].replace('-', '/'), r.get('time') or '', str(r.get('title') or '')) if p)
-        old, new = label(before), label(after)
-        same_daily = (
-            after.get('repeat') == 'daily' and before.get('state') != after.get('state')
-            and all(before.get(k) == after.get(k) for k in ('title', 'content', 'date', 'time', 'kind', 'repeat'))
-        )
-        if same_daily:
-            return
-        kind = {'event': '日程', 'note': '待办'}.get(after.get('kind'), '记录')
-        change = (new + ('（标成已完成）' if after.get('state') == 'completed' else '（改回未完成）') if before.get('state') != after.get('state') and old == new else
-                  old + ' → ' + new if old != new else
-                  new + ('（改成每天重复）' if after.get('repeat') == 'daily' else '（改成不重复）' if before.get('repeat') == 'daily' else f'（改成{kind}）')
-                  if before.get('repeat') != after.get('repeat') or before.get('kind') != after.get('kind') else new + '（改了内容）')
         sink = (self.bg.on_message if self.turn.autonomy and self.bg else None) or self.output
-        sink(LifeNotice(identity_text(f'{{character_name}} 改了你的{kind}：{change}', self.cfg), after.get('id')))
+        if not before:
+            text = identity_text('{character_name} 记下了日程：', self.cfg) + label(after)
+            sink(LifeNotice(text, after['id'], undo_id))
+            return
+        old, new = label(before), label(after)
+        changes = []
+        if before.get('state') != after.get('state'):
+            changes.append({'completed': '标成已完成', 'paused': '已搁置', 'cancelled': '已取消',
+                            'active': '改回未完成' if before.get('state') == 'completed' else '已恢复'}[after['state']])
+        if before.get('repeat') != after.get('repeat'):
+            changes.append({'daily': '改成每天重复', 'weekly': '改成每周重复', 'none': '改成不重复'}[after['repeat']])
+        if (before.get('remind'), before.get('remind_before')) != (after.get('remind'), after.get('remind_before')):
+            minutes = after.get('remind_before')
+            changes.append('关闭提醒' if not after.get('remind') else f'提前 {minutes} 分钟提醒' if minutes else '准时提醒')
+        if before.get('content') != after.get('content'):
+            changes.append('改了内容')
+        kind = {'event': '日程', 'note': '待办', 'plan': '计划', 'deadline': '截止日'}.get(after.get('kind'), '记录')
+        if before.get('kind') != after.get('kind'):
+            changes.append('改成' + kind)
+        if (old == new and after.get('repeat') == 'daily' and len(changes) == 1
+                and {before.get('state'), after.get('state')} == {'active', 'completed'}):
+            return
+        change = (new if old == new else old + ' → ' + new) + (f"（{'，'.join(changes)}）" if changes else '')
+        whose = '你的' if before.get('created_by') == 'user' else ''
+        text = identity_text('{character_name} 改了', self.cfg) + f'{whose}{kind}：{change}'
+        sink(LifeNotice(text, after['id'], undo_id))
 
     def reload_persona(self):
         if not (path := getattr(self.cfg, 'persona_path', None)):
@@ -485,13 +499,14 @@ class Chat:
               regeneration_parent_message_id=None, replaced_replies=(), force_reply=False, reply_later_batch=None, user_events=None,
               memory_query=None, transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              reply_route=None, reply_origin=None, retry_batch=None, reply_current=None):
+              reply_route=None, reply_origin=None, retry_batch=None, reply_current=None, calendar_ref=None):
         self._begin_send(
             autonomy, force_reply, reply_later_batch, user_events,
             regeneration_parent_message_id, replaced_replies, reaction_notice=reaction_notice,
         )
         self.turn.reply_origin = reply_origin or retry_of_request_id
         self.turn.reply_current = reply_current
+        self.turn.calendar_ref = calendar_ref
         if retry_batch:
             if retry_batch['state'] != 'replied':
                 self.turn.processing_batch = retry_batch['batch_id']

@@ -4,20 +4,31 @@ import type { Row } from "./lifeRecordsModel";
 import type { LifeView } from "./LifeRecordsView";
 import { labels, recurring, dayDifference, editAllowed, stateLabels, input, followupLabel, todoDone, todoCanToggle, todoToggleBody } from "./lifeRecordsModel";
 
-export function LifeRecordDetails({row, ticket, selected, dayChecks, data, filter, peterName, busy, writer, openForm, action, todayKey}:
+export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peterName, busy, writer, openForm, action, todayKey}:
   LifeView["details"] & {row: Row; ticket?: boolean}) {
-  const [detail, setDetail] = useState<{ id: string; updated_at?: string; progress?: Row["progress"] | null }>();
+  const [detail, setDetail] = useState<{ row: Row; result?: Row | null }>();
   const task = row.source === "long_task_update";
-  const archive = task && detail?.id === row.id && detail.updated_at === row.updated_at ? detail : undefined;
-  const progress = archive?.progress ?? row.progress;
+  const current = (saved: Row) => saved.id === row.id && saved.revision === row.revision && saved.updated_at === row.updated_at;
+  const archive = detail && current(detail.row) ? detail : undefined;
+  const progress = archive?.result?.progress ?? row.progress;
+  const history = archive?.result?.history ?? row.history;
+  const historyCount = row.history_count ?? history?.length;
+  const loadArchive = async (event: React.SyntheticEvent<HTMLDetailsElement>) => {
+    if (!event.currentTarget.open || (archive && archive.result !== null) || (!task && history)) return;
+    const request = { row };
+    setDetail(request);
+    const result = await api<{ record: Row | null }>("/api/life", { find: row.id })
+      .then(data => data.record).catch(() => null);
+    setDetail(active => active === request ? { row, result: result && current(result) ? result : null } : active);
+  };
   const isRec = recurring(row);
   const check = dayChecks[row.id];
-  const done = todoDone(row, selected, todayKey, check);
-  const toggleable = todoCanToggle(row, selected, todayKey);
+  const done = todoDone(row, check);
+  const toggleable = todoCanToggle(row, selected);
   const followup = followupLabel(check);
   const weekly = row.repeat === "weekly";
   let selectedStatus = stateLabels[row.state] || row.state;
-  if (weekly) {
+  if (isRec) {
     if (selected > todayKey) selectedStatus = "还没到这一天";
     else if (done) selectedStatus = "已完成";
     else if (followup) selectedStatus = followup;
@@ -28,7 +39,6 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, filte
   }
   const diff = !ticket && row.kind === "deadline" && row.state === "active" ? dayDifference(row.date, todayKey) : null;
   const metaNotes = [
-    row.auto_recorded ? "自动记录" : "",
     row.remind ? (row.remind_before ? `提前 ${row.remind_before} 分钟提醒` : "准时提醒") : "",
     row.reminder_missed ? `错过提醒：${row.reminder_missed}` : "",
     row.mood,
@@ -53,25 +63,17 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, filte
       {!!metaNotes.length && <p className="mt-2 text-xs text-ink-muted">{metaNotes.join(" · ")}</p>}
       {row.content && <p className="mt-1 text-sm whitespace-pre-wrap text-ink-secondary">{row.content}</p>}
 
-      {row.replies?.map((reply, i) => (
-        <div key={reply.id || i} className="mt-3 pt-2 border-t border-hairline">
+      {row.replies?.map(reply => (
+        <div key={reply.id} className="mt-3 pt-2 border-t border-hairline">
           <span className="text-xs text-ink-muted">{peterName} · {reply.at?.slice(0, 16).replace("T", " ")}</span>
           <p className="text-sm whitespace-pre-wrap mt-1">{reply.content}</p>
         </div>
       ))}
 
-      {isRec && selected !== todayKey && filter === "all" && !weekly ? (
-        <p className="mt-3 text-xs text-ink-muted">
-          {selected > todayKey
-            ? "还没到这一天"
-            : dayChecks[row.id]?.state === "completed"
-              ? `已完成 · ${dayChecks[row.id].at?.slice(11, 16) || ""}`
-              : dayChecks[row.id] || (data?.daily_checks?.started && selected >= data.daily_checks.started) ? "未完成" : "没有记录"}
-        </p>
-      ) : (
+      {
         row.kind !== "sticky" &&
         !row.archived && (!row.read_only || row.source === "long_task_update") &&
-        !(weekly ? done : row.state === "completed") && !["expired", "cancelled"].includes(row.state) &&
+        !done && !["expired", "cancelled"].includes(row.state) &&
         (!isRec || toggleable) &&
         (row.source === "long_task_update" ? (
           <div className="mt-3 flex items-start gap-4 text-xs">
@@ -100,10 +102,9 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, filte
           <button className={row.kind === "deadline" ? "mt-3 px-3 py-2 rounded-full text-xs font-medium cursor-pointer bg-accent-soft text-accent" : "mt-3 text-xs cursor-pointer"} disabled={busy} onClick={() => void action(todoToggleBody(row, selected, false))}>
             标记完成
           </button>
-        ))
-      )}
+        ))}
 
-      {weekly && selected < todayKey && done && (
+      {isRec && selected < todayKey && done && (
         <p className="mt-3 text-xs text-ink-muted">已完成 · {check?.at?.slice(11, 16) || ""}</p>
       )}
       {row.kind === "note" && done && toggleable && (
@@ -117,10 +118,11 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, filte
         </button>
       )}
 
-      {!!row.history?.length && (
-        <details className="mt-3 text-xs">
-          <summary>修改历史（{row.history.length}）</summary>
-          {[...row.history].reverse().map((h, i) => (
+      {!!historyCount && (
+        <details key={row.revision} className="mt-3 text-xs" onToggle={loadArchive}>
+          <summary>修改历史（{historyCount}）</summary>
+          {!history && <p>{archive?.result === null ? "历史未能读取，重新展开可重试。" : "正在读取…"}</p>}
+          {[...(history ?? [])].reverse().map((h, i) => (
             <p className="mt-2 whitespace-pre-wrap" key={i}>
               {[h.at?.slice(0, 16).replace("T", " "), writer(h.by), h.title, h.date, h.time, stateLabels[h.state], h.content].filter(Boolean).join(" · ")}
             </p>
@@ -129,17 +131,9 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, filte
       )}
 
       {!!progress?.length && (
-        <details className="mt-3 text-xs" onToggle={async e => {
-          if (!task || !e.currentTarget.open || (archive && archive.progress !== null)) return;
-          const request = { id: row.id, updated_at: row.updated_at };
-          setDetail(request);
-          const record = await api<{ record: Row | null }>("/api/life", { find: row.id })
-            .then(data => data.record).catch(() => null);
-          const steps = record?.id === row.id && record.updated_at === row.updated_at ? record.progress : null;
-          setDetail(current => current === request ? { ...request, progress: steps ?? null } : current);
-        }}>
-          <summary>计划进展（{task && !archive?.progress ? "最近 " : ""}{progress.length}）</summary>
-          {archive?.progress === null && <p>更早进展未能读取，重新展开可重试。</p>}
+        <details className="mt-3 text-xs" onToggle={task ? loadArchive : undefined}>
+          <summary>计划进展（{task && !archive?.result?.progress ? "最近 " : ""}{progress.length}）</summary>
+          {archive?.result === null && <p>更早进展未能读取，重新展开可重试。</p>}
           {progress.map((v, i) => <p key={i} className="mt-2 whitespace-pre-wrap">{v.time?.slice(0, 16).replace("T", " ")} {v.text}</p>)}
         </details>
       )}

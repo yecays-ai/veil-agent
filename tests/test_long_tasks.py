@@ -79,7 +79,7 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(reopened.invoke('quest_update', dict(change, status='active'))[1], '被拒绝')
 
     def test_rejected_status_does_not_commit_a_partial_desktop_edit(self):
-        from veil.life.life_records import edit_desktop_record
+        from veil.life.life_desktop import edit_desktop_record
         task = self.create()
         chat = SimpleNamespace(long_tasks=self.tasks)
         before = self.tasks.path.read_bytes()
@@ -88,7 +88,7 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(self.tasks.path.read_bytes(), before)
 
     def test_life_edits_keep_new_progress_but_reject_a_stale_title(self):
-        from veil.life.life_records import edit_desktop_record
+        from veil.life.life_desktop import edit_desktop_record
         task_id = self.create()
         chat = SimpleNamespace(long_tasks=self.tasks)
         stale = {'id': 'long-task:' + task_id, 'title': 'Original', 'content': 'Edit', 'expected_revision': 0}
@@ -103,7 +103,7 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(chat.long_tasks.read()['title'], 'New plan')
 
     def test_lan_can_complete_from_life_page_without_typing_evidence(self):
-        from veil.life.life_records import edit_desktop_record
+        from veil.life.life_desktop import edit_desktop_record
         task_id = self.create()
         chat = SimpleNamespace(long_tasks=self.tasks)
         result, state, _ = self.tasks.invoke('quest_update', {
@@ -119,7 +119,7 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(self.tasks.find(task_id), current)
 
     def test_stale_life_page_cannot_complete_a_task_paused_in_another_view(self):
-        from veil.life.life_records import edit_desktop_record
+        from veil.life.life_desktop import edit_desktop_record
         task_id = self.create()
         chat = SimpleNamespace(long_tasks=self.tasks)
         view = {'id': 'long-task:' + task_id, 'expected_revision': 0}
@@ -150,11 +150,8 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(saved['next_step'], 'Write part two.')
         self.assertEqual(self.tasks.read(second)['status'], 'paused')
         self.assertEqual(self.tasks.read(second)['progress'], [])
-        from veil.life.life_records import (
-            LifeRecords,
-            desktop_records,
-            edit_desktop_record,
-        )
+        from veil.life.life_desktop import desktop_records, edit_desktop_record
+        from veil.life.life_records import LifeRecords
         chat = SimpleNamespace(long_tasks=self.tasks, life_records=LifeRecords(self.store, 'peter'))
         visible = {row['title']: row for row in desktop_records(chat)['records'] if row.get('source') == 'long_task_update'}
         self.assertEqual(set(visible), {'Replacement', 'Three-part study'})
@@ -289,7 +286,7 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(first['text'] + second['text'], page['text'][:240])
         self.assertEqual(self.tasks.invoke('quest_check', dict(shorter, limit=0))[1], '被拒绝')
         all_steps = json.loads(page['text'])['progress']
-        from veil.life.life_records import edit_desktop_record
+        from veil.life.life_desktop import edit_desktop_record
         _, detail = edit_desktop_record(SimpleNamespace(long_tasks=self.tasks), {'find': 'long-task:' + task_id})
         self.assertEqual(detail['record']['progress'], all_steps)
         self.assertEqual([r['text'] for r in all_steps], [f'Step {i} done.' for i in range(MAX_PROGRESS_ITEMS + 2)])
@@ -448,7 +445,8 @@ max_result_bytes = 4096
         self.assertEqual(archive.invoke('quest_check', args, task_control=True)[1], '被拒绝')
         page = json.loads(archive.invoke('quest_check', args, owner=True)[0])
         self.assertEqual(json.loads(page['text'])['completion_evidence'], evidence)
-        from veil.life.life_records import LifeRecords, desktop_records
+        from veil.life.life_desktop import desktop_records
+        from veil.life.life_records import LifeRecords
         life = desktop_records(SimpleNamespace(long_tasks=archive, life_records=LifeRecords(self.store, 'peter')))
         old = next(row for row in life['records'] if row['id'] == 'long-task:' + ref['task_id'])
         self.assertEqual(old['progress'][-1]['text'], evidence)

@@ -1,5 +1,6 @@
 """Single-delivery notices for settings and background work."""
 import json
+import logging
 import threading
 import uuid
 from contextlib import nullcontext
@@ -93,6 +94,8 @@ class UserNotices:
                 return None
             entry = {'role': 'system', 'origin': 'system_notice', 'message_id': item_id,
                      'time': now.isoformat(), 'content': normalized}
+            if isinstance(text, LifeNotice):
+                entry['life_id'] = text.life_id
             data['items'].append({
                 'id': item_id, 'at': now.isoformat(), 'kind': str(kind or 'timeline'),
                 'text': normalized, 'state': 'delivered', 'wake_attempted': True,
@@ -370,9 +373,9 @@ def deliver(chat, payload, output):
 
 
 def daily_due(chat, due, output):
-    # Completing a task during this wake is expected. Only refresh the list before sending it to the model.
+    records, day = chat.life_records, due['day']
     try:
-        pending = [r['title'] for r in chat.life_records.pending_daily(due['day'], due['ids'])]
+        pending = records.pending_daily(day, due['ids'])
     except (OSError, ValueError, TypeError):
         if notice := calendar_read_error(chat):
             output(notice)
@@ -381,30 +384,25 @@ def daily_due(chat, due, output):
         return
     try:
         reply = chat.send('The calendar daily to-do reminder became due.', persist_user=False,
-                          extra_context=(f"The unfinished daily to-dos belong to {due['day']}: "
-                                         + '; '.join(pending) + '. '
-                                         + f"Diary for that day is diary/{due['day']}.md. "
-                                         + 'Complete these for that date, even after midnight. '
+                          reply_current=lambda: records.daily_reply_current(day, pending),
+                          extra_context=(records.daily_context(day, pending) + f'Diary: diary/{day}.md. '
                                          + identity_text('You may decide whether to send {user_name} a message.', chat.cfg)))
     except (TooLong, RequestFailed, UserError) as exc:
-        reply = None
-        failure = exc
+        reply, failure = None, exc
     else:
         failure = None
-    if reply_cadence.interrupted_wake(
-        chat, reply, output,
-        f"系统通知：每日待办唤醒被用户打断（{due['day']}），未发出回复。",
-        f"interrupted:daily:{due['day']}",
-    ):
-        return
-    if failure:
-        try:
-            chat.life_records.fail_daily_reminder(due['day'])
-        except (OSError, UserError) as exc:
-            output(str(exc))
-        output(str(failure))
-    elif reply:
-        delivery.emit_reply_bubbles(chat, output)
+    stopped = reply_cadence.interrupted_wake(
+        chat, reply, output, f"系统通知：每日待办唤醒被用户打断（{day}），未发出回复。", f"interrupted:daily:{day}",
+    )
+    try:
+        records.finish_daily_reminder(day, failed=bool(failure and not stopped and not chat.turn.delivered))
+    except (OSError, UserError) as exc:
+        output(str(exc))
+    if not stopped:
+        if failure:
+            output(str(failure))
+        elif reply:
+            delivery.emit_reply_bubbles(chat, output)
 
 
 def calendar_read_error(chat):
@@ -442,8 +440,43 @@ def calendar_due(chat, due, output):
     due = _current_calendar_reminder(chat, due, output)
     if due is None:
         return
+    ref = f"{due['id']}:{due['schedule_revision']}"
+    try:
+        # Either delivery can be durable before SQLite marks the reminder processed.
+        delivered = None
+        if due.get('retry'):
+            delivered = next((row['notice_kind'] for row in chat.user_notices.with_history([])
+                              if row['message_id'] in (f'calendar:{ref}', f'interrupted:calendar:{ref}')), None)
+            if not delivered and chat.store.read_tail(
+                    chat.path, 1, where=lambda r: r.get('role') == 'assistant'
+                    and r.get('calendar_ref') == ref and not r.get('delivery_rejected')):
+                delivered = 'assistant'
+        if delivered:
+            due['outcome'] = 'missed' if delivered == 'calendar_missed' else 'due'
+        else:
+            due = _deliver_calendar_reminder(chat, due, output, ref)
+        if due:
+            chat.life_records.complete_due_reminder(due)
+    except (OSError, UserError):
+        if notice := calendar_read_error(chat):
+            output(notice)
+
+
+def _deliver_calendar_reminder(chat, due, output, ref):
+    def notify(text):
+        notice = LifeNotice(text, due['id'])
+        try:
+            if not chat.user_notices.record_timeline(notice, kind='calendar_' + due['outcome'], event_id=f'calendar:{ref}'):
+                return
+        except (OSError, UserError):
+            logging.warning('Calendar notice history unavailable. Delivering directly.')
+        output(notice)
+
     if due['outcome'] == 'missed':
-        output(LifeNotice(f"错过的提醒：{due['time']} {due['title']}", due['id']))
+        notify(f"错过的提醒：{due['time']} {due['title']}")
+    elif due.get('retry'):
+        # A claimed wake may already have incurred a charge. Recover only the notice.
+        notify(f"⏰ {due['time']} {due['title']}（日历提醒）")
     else:
         def still_current():
             current = chat.life_records.current_due_reminder(due)
@@ -452,7 +485,7 @@ def calendar_due(chat, due, output):
         try:
             reply = chat.send(f"A calendar reminder became due: {due['title']}, {due['date']} {due['time']}.",
                               persist_user=False, force_reply=True,
-                              reply_current=still_current,
+                              reply_current=still_current, calendar_ref=ref,
                               extra_context=(f"Written by {due['created_by']}; remind {due['remind_before']} minutes "
                                              f"before; late by {due['late_minutes']} minutes."))
         except (TooLong, RequestFailed, UserError):
@@ -461,15 +494,19 @@ def calendar_due(chat, due, output):
         if due is None:
             return
         label = f"{due['time']} {due['title']}"
-        event_id = f"interrupted:calendar:{due['id']}:{due['schedule_revision']}"
-        if not reply_cadence.interrupted_wake(
-            chat, reply, output, f'系统通知：定时/待办唤醒被用户打断（{label}），未发出回复。', event_id
-        ):
-            if str(reply or '').strip():
-                delivery.emit_reply_bubbles(chat, output)
-            else:
-                output(LifeNotice('⏰ ' + label + '（日历提醒）', due['id']))
-    chat.life_records.complete_due_reminder(due)
+        event_id = f'interrupted:calendar:{ref}'
+        if str(reply or '').strip():
+            delivery.emit_reply_bubbles(chat, output)
+        else:
+            try:
+                if reply_cadence.interrupted_wake(
+                    chat, reply, output, f'系统通知：定时/待办唤醒被用户打断（{label}），未发出回复。', event_id
+                ):
+                    return due
+            except (OSError, UserError):
+                logging.warning('Interrupted calendar wake could not be recorded.')
+            notify('⏰ ' + label + '（日历提醒）')
+    return due
 
 
 def claim_due_scheduled_work(chat):

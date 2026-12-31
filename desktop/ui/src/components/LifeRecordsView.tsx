@@ -60,11 +60,14 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
   const [loadError, setLoadError] = useState("");
   const [mobileTab, setMobileTab] = useState<"sheet" | "board" | "notes">("sheet");
 
+  const monthKey = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}`;
+  const scope = `month=${monthKey}` + (selected.startsWith(monthKey) ? "" : `&selected=${selected}`);
+  const view = useRef({ epoch, scope });
   const reloadVersion = useRef(0);
   async function reload() {
     const version = ++reloadVersion.current;
     try {
-      const incoming = await api<Life>("/api/life");
+      const incoming = await api<Life>(`/api/life?${view.current.scope}`);
       if (version !== reloadVersion.current) return;
       setData(incoming);
       setLoadError("");
@@ -72,11 +75,21 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
       if (version === reloadVersion.current) setLoadError(errorMessage(e));
     }
   }
-  const lastEpoch = useRef(epoch);
   useEffect(() => {
-    if (!data || lastEpoch.current !== epoch || data.life_revision !== revision) void reload();
-    lastEpoch.current = epoch;
-  }, [revision, epoch]);
+    const switched = view.current.epoch !== epoch || view.current.scope !== scope;
+    view.current = { epoch, scope };
+    if (switched || !data || data.life_revision !== revision) void reload();
+  }, [revision, epoch, scope]);
+  useEffect(() => {
+    let day = today();
+    const checkDay = () => {
+      const next = today();
+      if (next !== day) { day = next; void reload(); }
+    };
+    const timer = window.setInterval(checkDay, 15000);
+    document.addEventListener("visibilitychange", checkDay);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", checkDay); };
+  }, []);
   useEffect(() => {
     if (together && overlay?.kind !== "since") setSinceDraft(together.since);
   }, [together?.since, overlay?.kind]);
@@ -210,12 +223,12 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
   const chatDailyCounts = together?.activity || {};
   const periodContains = (key: string) => (data?.periods || []).some((p) => key >= p.start && key <= (p.end || todayKey));
   const hasEventOnDate = (day: string) =>
-    records.some((r) => r.kind !== "sticky" && matches(r) && (r.date === day || (r.kind === "note" && recurring(r) && due(r, day))));
+    records.some((r) => r.kind !== "sticky" && matches(r) && (r.date === day || (r.kind === "note" && recurring(r) && due(r, day, data?.daily_checks?.days[day]?.[r.id]))));
   const filteredNotes = records.filter((r) => r.kind === "sticky" && (matches(r) || (owner === "character" && !!r.replies?.length)));
   const filteredPlans = records.filter((r) => r.kind === "plan" && matches(r));
   const filteredDeadlines = records.filter((r) => r.kind === "deadline" && matches(r));
-  const todoDone = (row: Row) => isTodoDone(row, selected, todayKey, dayChecks[row.id]);
-  const todoToggleable = (row: Row) => !busy && todoCanToggle(row, selected, todayKey);
+  const todoDone = (row: Row) => isTodoDone(row, dayChecks[row.id]);
+  const todoToggleable = (row: Row) => !busy && todoCanToggle(row, selected);
 
   const calendar = {isMobile, owner, userName, peterName, todayKey, month, setMonth,
     selected, setSelected, openMood, moods: data?.moods || {}, chatDailyCounts, periodContains, hasEventOnDate,
@@ -331,8 +344,8 @@ function useNotesBoard({
               </div>
               <p className="text-[13.5px] leading-relaxed">{note.content}</p>
             </div>
-            {note.replies?.map((reply, i) => (
-              <div key={reply.id || i} className="mt-2.5 pt-2 text-[12px] leading-relaxed" style={{ borderTop: "1px dashed var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}>
+            {note.replies?.map(reply => (
+              <div key={reply.id} className="mt-2.5 pt-2 text-[12px] leading-relaxed" style={{ borderTop: "1px dashed var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}>
                 <span className="font-mono-num text-[10.5px] block mb-0.5 opacity-70">{peterName} · {reply.at?.slice(11, 16)}</span>
                 {reply.content}
               </div>
