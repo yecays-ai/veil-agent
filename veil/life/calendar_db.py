@@ -122,12 +122,26 @@ def _calendar_exists(path):
     return False
 
 
+def _has_schema(db, existing):
+    version = db.execute('PRAGMA user_version').fetchone()[0]
+    if version == SCHEMA_VERSION:
+        return True
+    if version:
+        raise ValueError('Unsupported calendar database version')
+    if existing:
+        # Some SQLite builds accept a truncated file as an empty database.
+        raise OSError('Unrecognized calendar database; original retained')
+    return False
+
+
 def check_calendar_restore(path):
-    if not _calendar_exists(path):
+    if not _calendar_exists(path) and not path.exists():
         return
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-        if db.execute('PRAGMA user_version').fetchone()[0] != SCHEMA_VERSION:
-            raise ValueError('Unsupported calendar database version')
+        _has_schema(db, existing=True)
+        if db.execute('PRAGMA quick_check').fetchone() != ('ok',):
+            raise ValueError('Calendar database integrity check failed')
+        db.execute('SELECT body FROM records LIMIT 0')
 
 
 class CalendarDB:
@@ -149,15 +163,8 @@ class CalendarDB:
                 with closing(sqlite3.connect(self.path)) as db, db:
                     db.execute('PRAGMA foreign_keys=ON')
                     db.create_function('effective_state', 3, effective_state, deterministic=True)
-                    ready = read and db.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION
-                    db.execute('BEGIN' if ready else 'BEGIN IMMEDIATE')
-                    version = db.execute('PRAGMA user_version').fetchone()[0]
-                    if version not in (0, SCHEMA_VERSION):
-                        raise ValueError('Unsupported calendar database version')
-                    if not version:
-                        # Some SQLite builds accept a truncated file as an empty database.
-                        if existing:
-                            raise OSError('Unrecognized calendar database; original retained')
+                    db.execute('BEGIN' if read and existing else 'BEGIN IMMEDIATE')
+                    if not _has_schema(db, existing):
                         create_schema(db)
                         db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
                     self._active = db

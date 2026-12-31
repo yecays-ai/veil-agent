@@ -64,20 +64,25 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         import sqlite3
         from contextlib import closing
 
+        def empty_database(version):
+            path = self.base / f"trial-{version}.db"
+            with closing(sqlite3.connect(path)) as db:
+                db.execute(f"PRAGMA user_version={version}")
+            return path.read_bytes()
+
         self._write_files(self.target, {"data/fixture/chat.jsonl": b"keep"})
         role = self.source / "data/second"
-        self._write_files(role, {"life-records.json": b'{"records":[]}'})
-        with closing(sqlite3.connect(self.base / "trial.db")) as db:
-            db.execute("PRAGMA user_version=4")
-        for content in (None, b"", b"not a database", (self.base / "trial.db").read_bytes()):
-            with self.subTest(length=None if content is None else len(content)):
-                if content is not None:
-                    (role / "calendar.sqlite3").write_bytes(content)
+        role.mkdir()
+        for case, content in enumerate((None, b"", b"not a database", empty_database(4), empty_database(5))):
+            with self.subTest(case=case):
+                path = role / "life-records.json" if content is None else role / "calendar.sqlite3"
+                path.write_bytes(b'{"records":[]}' if content is None else content)
                 backup = self._create()
                 with self.assertRaisesRegex(backup_restore.BackupError, "calendar"):
                     backup_restore.restore_backup(backup, self.target, desktop_dir=None, replace=True, confirm=self.fail)
                 backup_restore.verify_backup(backup)
                 self.assertEqual((self.target / "data/fixture/chat.jsonl").read_bytes(), b"keep")
+                path.unlink()
 
     def test_cold_roundtrip_keeps_local_state_and_qq_receipts_not_runtime_files(self):
         from veil.life.life_records import LifeRecords

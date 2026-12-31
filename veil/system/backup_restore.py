@@ -678,7 +678,7 @@ def _check_database_restore(stage):
     for role in (stage / "data").glob("*/"):
         try:
             check_calendar_restore(role / "calendar.sqlite3")
-        except (ValueError, sqlite3.Error) as exc:
+        except (OSError, ValueError, sqlite3.Error) as exc:
             raise BackupError(f"{role.name}/calendar.sqlite3: {exc}") from exc
 
     for path in (stage / "data").glob("*/brain.db"):

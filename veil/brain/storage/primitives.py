@@ -272,7 +272,7 @@ CREATE TABLE memories(
     is_deleted INTEGER NOT NULL DEFAULT 0,
     erasure_mode TEXT, deleted_at TEXT, pinned INTEGER, protected INTEGER, anchor INTEGER,
     dont_surface INTEGER, digested INTEGER, resolved INTEGER, first_of_kind INTEGER,
-    extra_json TEXT NOT NULL DEFAULT '{}');
+    extra_json TEXT NOT NULL DEFAULT '{}', vector_state TEXT NOT NULL DEFAULT 'ready');
 CREATE TABLE versions(
     seq INTEGER PRIMARY KEY, memory_id TEXT NOT NULL, time TEXT, operation_reason TEXT,
     why_remembered TEXT, fields_json TEXT, old_content TEXT, old_sha256 TEXT, source_index INTEGER);

@@ -117,14 +117,14 @@ def initialize(path):
     conn = sqlite3.connect(str(path), timeout=30)
     try:
         conn.executescript(SCHEMA)
-        brain_writer.ensure_schema(conn)
+        for ddl in brain_writer.TABLE_DDLS:
+            conn.execute(ddl)
         conn.execute("INSERT INTO meta(key,value) VALUES('schema_version', ?)", (str(brain_events.SCHEMA_VERSION),))
         from veil.brain.storage.brain_migrate import MIGRATIONS
         conn.executemany("INSERT INTO meta(key,value) VALUES(?,'1')", ((key,) for key in MIGRATIONS))
         check = conn.execute('PRAGMA quick_check').fetchone()
         if not check or check[0] != 'ok':
             raise BrainDatabaseProblem('新建 brain.db 后完整性检查失败；请从备份恢复。')
-        conn.commit()
         brain_writer.refresh_digest(conn)
     except Exception:
         conn.rollback()
