@@ -757,7 +757,9 @@ class WebTests(unittest.TestCase):
 
     def test_slow_archive_does_not_replace_newer_revision(self):
         from concurrent.futures import ThreadPoolExecutor
+
         from veil.server.chat_timeline import archive_search
+
         chat = self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         self.store.append(chat.path, dict(role='user', message_id='first', content='one'))
         entered, release = threading.Event(), threading.Event()
