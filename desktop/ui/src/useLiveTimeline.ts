@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { fetchStickerCatalog } from "./stickerCatalog";
 import type { Relationship, ChatMessage } from "./types/veil";
 import type { Together } from "./components/lifeRecordsModel";
 import type { LiveContext } from "./components/ContextOverview";
@@ -31,6 +32,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
   const cursor = useRef(0),
     started = useRef(0), petAction = useRef(0);
   useEffect(() => {
+    let stickerVersion: string | undefined;
     let lifeVersion: number | undefined, ledgerVersion: number | undefined;
     let togetherDirty = true, today = new Date().toDateString(),
       nextWallet = 0;
@@ -109,6 +111,14 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           if (!data.event_gap) return;
         }
         started.current = data.started_at;
+        if (chatScope && data.sticker_revision && data.sticker_revision !== stickerVersion && (full || stickerVersion)) {
+          stickerVersion = data.sticker_revision;
+          void fetchStickerCatalog().catch((error) => {
+            if (stopped || stickerVersion !== data.sticker_revision) return;
+            stickerVersion = undefined; // Retry on the next full poll.
+            signals.current.error?.(error);
+          });
+        }
         if (data.life_revision !== lifeVersion) {
           lifeVersion = data.life_revision;
           setLifeRevision((v) => v + 1);

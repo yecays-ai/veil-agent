@@ -69,7 +69,7 @@ class MessageMedia:
             url = read(path, mime, stat.st_size, mtime)
         except OSError as exc:
             raise UserError('图片文件无法读取，已停止；请保留 data 文件夹。') from exc
-        return [{'type': 'text', 'text': 'What do you see in this photo?' if text == '[图片]' else text},
+        return [{'type': 'text', 'text': text},
                 {'type': 'image_url', 'image_url': {'url': url}, **({'historical': True} if historical else {})}]
 
     def _voice(self, text, media, historical, voice_info):
@@ -123,7 +123,7 @@ def degrade_oldest_media(history, cfg):
                 lines.append(placeholder)
             elif part.get('type') == 'text':
                 text = str(part.get('text') or '').strip()
-                if text and text != 'What do you see in this photo?':
+                if text:
                     lines.append(text)
         msg['content'] = '\n'.join(lines) or placeholder
         return True

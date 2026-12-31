@@ -137,7 +137,7 @@ export function installMobileTransport(): MobileTransport | null {
     mediaUrl: (name) => fileUrl("media", name, /^[A-Za-z0-9_.-]{1,180}$/),
     stickerUrl: (name) => fileUrl("sticker", name, /^[0-9a-f]{32}\.(png|jpg|gif|webp|svg)$/),
     openAttachment: async (id, filename) => {
-      if (!/^[0-9a-f]{32}$/.test(id) || filename !== id + ".html") throw Error("无效的网页附件");
+      if (!/^[0-9a-f]{32}$/.test(id) || ![id + ".html", id + ".htm"].includes(filename)) throw Error("无效的网页附件");
       const panel = document.createElement("dialog");
       panel.setAttribute("aria-label", "网页附件预览");
       panel.className = "veil-attachment-dialog";
@@ -149,7 +149,7 @@ export function installMobileTransport(): MobileTransport | null {
       frame.title = "网页附件";
       frame.sandbox.add("allow-scripts");
       frame.referrerPolicy = "no-referrer";
-      frame.src = await fileUrl("mobile-preview", filename, /^[0-9a-f]{32}\.html$/);
+      frame.src = await fileUrl("mobile-preview", filename, /^[0-9a-f]{32}\.html?$/);
       panel.append(close, frame);
       panel.addEventListener("close", () => panel.remove(), { once: true });
       document.body.append(panel);

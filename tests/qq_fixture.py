@@ -1,7 +1,6 @@
 """An isolated OneBot HTTP/WS process, real Hub/chat storage and an offline model."""
 
 import asyncio
-import base64
 import json
 import queue
 import tempfile
@@ -13,16 +12,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from aiohttp import web
-from tests.chat_fixture import write_chat_character
+
+from tests.chat_fixture import TINY_PNG, write_chat_character
 from tests.file_tool_fixture import file_tool_options
 from veil.core.budget import ActivityState
 from veil.core.veil_agent import Budget, Chat, Store
 from veil.server.web_agent import Hub, serve_chat
 
-
-PNG = base64.b64decode(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg=='
-)
+PNG = TINY_PNG
 
 
 def eventually(fn, seconds=8):
@@ -175,7 +172,9 @@ class QQFixture(unittest.TestCase):
         role = self.store.root / 'test'
         role.mkdir(exist_ok=True)
         if self.use_brain:
-            from veil.brain.storage.brain_authority import prepare_brain_database as prepare
+            from veil.brain.storage.brain_authority import (
+                prepare_brain_database as prepare,
+            )
 
             prepare(self.store, cfg.id)
         self.endpoint = QQEndpoint()

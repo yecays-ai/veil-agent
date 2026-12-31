@@ -105,7 +105,10 @@ class ChatRoutes:
         reply_to = body.get('reply_to')
         if reply_to is not None and not chat_timeline._valid_id(reply_to):
             return http_response(400, {'error': 'reply_to'})
-        result, message = self.hub.submit(text, request_id, media_id, source=source, after_media=after_media, reply_to=reply_to)
+        result, message = self.hub.submit(text, request_id, media_id, source=source, after_media=after_media, reply_to=reply_to,
+                                          sticker_id=body.get('sticker_id'))
+        if result == 'sticker':
+            return http_response(409, {'error': 'sticker', 'message': '表情图片已失效，请重新选择。'})
         if result == 'request_id':
             return http_response(400, {'error': result})
         if result == 'blocked':
@@ -121,6 +124,9 @@ class ChatRoutes:
                 self.hub.push('error', chat_timeline.MEDIA_WARNING)
         if result == 'quote':
             return http_response(409, {'error': 'quote', 'message': '引用已失效，请取消引用后重试。'})
+        if result == 'media_missing':
+            return http_response(400, {'error': 'invalid media', 'code': 'media_missing',
+                                       'message': '附件暂存已失效，请重新发送。'})
         if result in ('media', 'media_command'):
             return http_response(400, {'error': 'invalid media' if result == 'media' else 'media cannot be sent with a command'})
         storage = result in ('storage', 'media_storage')
@@ -378,8 +384,6 @@ class ChatRoutes:
         if not voice:
             return http_response(201, {'ok': True, 'media': media})
         if body.get('send_first') is True:
-            self.hub.media.start_voice_transcription(self.hub.config_root, media['id'], self.hub.voice_transcribed)
-            media = self.hub.media.info(media['id'])
             return http_response(202, {'ok': True, 'media': media})
         else:
             transcript, error = self.hub.retry_voice_transcription(media['id'])
@@ -399,7 +403,7 @@ class ChatRoutes:
     def _get_sticker_file(self, url, query):
         if denied := self._denial((query.get('t') or [''])[0]):
             return denied
-        read = self.hub.sticker_library.read_file(url.path.rsplit('/', 1)[-1]) if self.hub.sticker_library else None
+        read = self.hub.sticker_library.read_file(url.path.rsplit('/', 1)[-1], preview=True) if self.hub.sticker_library else None
         if not read:
             return http_response(404, {'error': 'not found'})
         data, mime = read

@@ -46,6 +46,17 @@ function useVoiceMessage({delivery, onTrayOpenChange, disabled}: ChatComposerPro
   const [voiceError, setVoiceError] = useState("");
   const voiceIntent = useRef<"start" | "send" | null>(null);
   const voiceDuration = useRef(0);
+  const [held, setHeld] = useState<Blob>();
+  async function send(blob: Blob) {
+    setVoiceSending(true);
+    try {
+      const retry = await delivery.sendVoice(blob, Math.max(1, voiceDuration.current));
+      setHeld(retry);
+      onTrayOpenChange(false);
+    } finally {
+      setVoiceSending(false);
+    }
+  }
   const controls = useAudioRecorder((e) => {
     voiceIntent.current = null;
     setVoiceSending(false);
@@ -54,18 +65,37 @@ function useVoiceMessage({delivery, onTrayOpenChange, disabled}: ChatComposerPro
   }, async (blob) => {
     const intent = voiceIntent.current;
     voiceIntent.current = null;
-    if (intent !== "send") {
-      if (intent) onTrayOpenChange(false);
-      return;
-    }
-    try {
-      await delivery.sendVoice(blob, Math.max(1, voiceDuration.current));
-    } finally {
-      setVoiceSending(false);
+    if (intent === "send") await send(blob);
+    else if (intent === "start") {
+      setHeld(blob);
       onTrayOpenChange(false);
     }
   });
-  const voiceActive = controls.isRecording || voiceSending;
+  const { isRecording, recordingTime, stopRecording } = controls;
+  // 325 seconds of 16 kHz mono PCM fit under the 10 MiB upload limit.
+  useEffect(() => {
+    if (!isRecording || recordingTime < 325) return;
+    voiceDuration.current = recordingTime;
+    stopRecording();
+  }, [isRecording, recordingTime, stopRecording]);
+  const voiceActive = isRecording || voiceSending || !!held;
+  if (held) {
+    const voiceRecorder = (
+      <div className="flex items-center gap-3 text-sm" role="status">
+        <span>已停录</span>
+        <button type="button" disabled={voiceSending || disabled} onClick={() => void send(held)}>发送语音</button>
+        <button type="button" onClick={() => {
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(held);
+          link.download = "voice." + (held.type.split(/[\/;]/)[1] || "webm");
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        }}>保存录音</button>
+        <button type="button" disabled={voiceSending} onClick={() => setHeld(undefined)}>取消</button>
+      </div>
+    );
+    return {voiceRecorder, voiceActive, voiceError, setVoiceError};
+  }
   const voiceRecorder = (
     <div
       className={`veil-voice-recorder ${voiceActive ? "flex-1 min-w-0" : "shrink-0"}`}
@@ -97,7 +127,8 @@ function useVoiceMessage({delivery, onTrayOpenChange, disabled}: ChatComposerPro
       {voiceSending && !controls.isRecording && <span className="text-sm" role="status">正在发送语音…</span>}
     </div>
   );
-  return {voiceRecorder, voiceActive, voiceError, setVoiceError};
+  const warning = isRecording && recordingTime >= 300 ? "录到 5:25 将自动停录，确认后才发送。" : voiceError;
+  return {voiceRecorder, voiceActive, voiceError: warning, setVoiceError};
 }
 
 function useFileDraft({draft, delivery}: ChatComposerProps, setTrayTab: (tab: TrayTab) => void) {
@@ -110,19 +141,19 @@ function useFileDraft({draft, delivery}: ChatComposerProps, setTrayTab: (tab: Tr
     choosingFiles.current = true;
     setPreparingFiles(true);
     setFileError("");
-    let err = "";
+    const errors: string[] = [];
     try {
       const room = Math.max(0, 6 - files.length), ready: File[] = [];
-      if (selected.length > room) err = "一次最多 6 个文件";
+      if (selected.length > room) errors.push("一次最多 6 个文件");
       for (const file of selected.slice(0, room)) {
         try {
           ready.push(await prepareChatFile(file));
         } catch (e) {
-          err = errorMessage(e);
+          errors.push(file.name + " · " + errorMessage(e));
         }
       }
       setFiles((old) => [...old, ...ready]);
-      if (err) setFileError(err);
+      if (errors.length) setFileError(errors.join(" / "));
       if (ready.length) setTrayTab("main");
     } finally {
       choosingFiles.current = false;
@@ -352,6 +383,9 @@ export function ChatComposer(props: ChatComposerProps) {
         <div role="alert" className={compactMobile ? "text-xs" : "px-4 text-xs"} style={{ color: "var(--veil-danger)" }}>
           {voiceError} <button onClick={() => setVoiceError("")}>×</button>
         </div>
+      )}
+      {files.some((file) => "convertedFrom" in file) && (
+        <div role="status" className="px-3 text-xs">大图将压缩为 JPEG 发送，动画变为静态，透明区域转为白色。</div>
       )}
       {files.length > 0 && (
         <div className="flex gap-2 overflow-x-auto px-3 py-2">

@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from tests.calendar_fixture import stored_records
 from tests.chat_fixture import (
+    TINY_PNG,
     _model_script,
     _text_message,
     _tool_message,
@@ -228,7 +229,7 @@ class ChatTests(unittest.TestCase):
 
         content = '[悄悄话]' + json.dumps({'secret': 'private note', 'hint': 'paper'})
         for mid, media in (
-            ('voice-letter', {'kind': 'voice', 'mime': 'audio/wav', 'id': 'voice', 'transcript': 'hello'}),
+            ('voice-letter', {'kind': 'voice', 'mime': 'audio/wav', 'id': 'b' * 32, 'transcript': 'hello'}),
             ('photo-letter', {'kind': 'image', 'mime': 'image/png', 'id': 'photo'}),
         ):
             self.store.append(self.chat.path, dict(role='user', message_id=mid, content=content, media=media))
@@ -620,7 +621,7 @@ class ChatTests(unittest.TestCase):
         shown = []
         chat = Chat(cfg, self.store, self.budget, self.model, output=shown.append)
         chat.sticker_library = StickerLibrary(self.root / 'stickers')
-        chat.sticker_library.add_bytes('bird', 'round', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        chat.sticker_library.add_bytes('bird', 'round', TINY_PNG, create_pack=True)
         chat.attachment_reader = Mock(side_effect=FileNotFoundError('Fictional missing file'))
         chat.attachment_saver = Mock()
         updates = []
@@ -631,7 +632,7 @@ class ChatTests(unittest.TestCase):
             ({'sticker': 'bird/round'}, marker('bird', 'round'), 1),
             ({'gift': {'content': 'Blank card'}, 'text': 'Card caption.'}, 'Card caption.', 2),
             ({'gift': {'content': 'Card only'}}, None, 1),
-            ({'sticker': 'bird/round', 'text': 'Missing file.', 'file': 'lab/missing.md'}, marker('bird', 'round'), 1),
+            ({'sticker': 'bird/round', 'text': 'Missing file.', 'file': 'lab/missing.md'}, 'The attachment could not be included.', 1),
         )):
             note = f'Fictional private wish number {i}.'
             call = _tool_message((f'call-{i}', 'bubble_up', {**args, 'done': True}))
@@ -643,8 +644,9 @@ class ChatTests(unittest.TestCase):
             updates.clear()
             before = len(self.store.read(chat.path))
             chat.send(f'Prompt {i}.')
+            chat_delivery.emit_reply_bubbles(chat, shown.append)
             rows = [row for row in self.store.read(chat.path)[before:] if row['role'] == 'assistant'
-                    and row['content'] not in ('', followup)]
+                    and row['content']]
             self.assertEqual(len(rows), count, (args, [row['content'] for row in rows]))
             owner = rows[-1]
             if expected is None:
@@ -832,7 +834,7 @@ class ChatTests(unittest.TestCase):
     def test_send_message_can_send_a_sticker_as_its_text_marker(self):
         from veil.chat.stickers import StickerLibrary
         library = StickerLibrary(self.root / 'stickers')
-        library.add_bytes('丑猫', '打人', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        library.add_bytes('丑猫', '打人', TINY_PNG, create_pack=True)
         self.assertNotIn('sticker', send_message_schema()['function']['parameters']['properties'])
         self.assertIn('sticker', send_message_schema(stickers=True)['function']['parameters']['properties'])
         outputs = []
@@ -860,7 +862,13 @@ class ChatTests(unittest.TestCase):
         before = len(rows)
         bad, state, _ = bubbles.send_message(chat, json.dumps({'sticker': '丑猫/打人', 'text': 'x', 'done': 'yes'}), 'request-bad')
         self.assertEqual(state, '被拒绝')
-        self.assertEqual(len(self.store.read('test/chat.jsonl')), before)  # nothing half-sent
+        chat.attachment_reader = Mock(side_effect=ValueError('missing'))
+        chat.attachment_saver = Mock()
+        mixed = {'sticker': '丑猫/打人', 'text': 'story', 'file': 'lab/gone.txt'}
+        rejected, state, _ = bubbles.send_message(chat, mixed, 'missing-file')
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('nothing was sent', rejected)
+        self.assertEqual(len(self.store.read('test/chat.jsonl')), before)
 
     def test_windows_action_receives_only_the_chat_owner_fact_through_the_tool_directory(self):
         from contextlib import ExitStack
