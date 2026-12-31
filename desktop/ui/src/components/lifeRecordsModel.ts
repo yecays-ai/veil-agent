@@ -6,7 +6,7 @@ export type Kind = "event" | "note" | "plan" | "deadline" | "sticky";
 export type OwnerFilter = "all" | "user" | "character";
 export type Row = {
   id: string;
-  revision?: number;
+  revision: number;
   kind: Kind;
   title: string;
   content: string;
@@ -14,20 +14,22 @@ export type Row = {
   time?: string;
   state: string;
   repeat?: string;
+  occurrence_day?: string | null;
+  interval_days?: number;
   created_by?: string;
   owner?: string;
   read_only?: boolean;
   archived?: boolean;
   remind?: boolean;
   remind_before?: number;
-  replies?: { id?: string; at: string; content: string }[];
+  replies?: { id: string; at: string; content: string }[];
   source?: string;
   created_at?: string;
   updated_at?: string;
   completed_at?: string;
   mood?: string;
-  auto_recorded?: boolean;
   reminder_missed?: string;
+  history_count?: number;
   history?: { at: string; by: string; title: string; content?: string; date?: string; time?: string; state: string }[];
   progress?: { time: string; text: string }[];
 };
@@ -42,7 +44,7 @@ export type RecordDraft = {
   remind: boolean;
   before: number;
 };
-export type PeriodDraft = { previous: string | null; start: string; end: string };
+export type PeriodDraft = { previous: string | null; expected_end?: string | null; start: string; end: string };
 export type DayCheck = { state: string; at?: string; by?: string; followup?: string; snoozed_until?: string };
 export type Life = {
   life_revision?: number;
@@ -84,28 +86,26 @@ export const surface = { background: "var(--veil-surface-strong)", border: "1px 
 export const lifeCard = { backgroundColor: "var(--veil-surface)", border: "1px solid var(--veil-hairline)" };
 
 export const recurring = (row: Row) => row.repeat === "daily" || row.repeat === "weekly";
-export const due = (row: Row, day: string) =>
-  row.date <= day && (row.repeat === "daily" || (row.repeat === "weekly" && dayDifference(day, row.date) % 7 === 0));
-export function todoDone(row: Row, selected: string, current: string, check?: DayCheck) {
-  if (recurring(row) && selected !== current) return check?.state === "completed";
-  if (row.repeat === "weekly" && check) return check.state === "completed";
-  return row.state === "completed";
+export const due = (row: Row, day: string, check?: unknown) =>
+  !!row.interval_days && row.date <= day && dayDifference(day, row.date) % row.interval_days === 0 &&
+  (!row.created_at || day >= row.created_at.slice(0, 10) || !!check || row.occurrence_day === day || row.date === day);
+
+export function todoDone(row: Row, check?: DayCheck) {
+  return (recurring(row) ? check?.state : row.state) === "completed";
 }
 
-export function todoCanToggle(row: Row, selected: string, current: string) {
+export function todoCanToggle(row: Row, selected: string) {
   return !row.read_only && !["expired", "cancelled"].includes(row.state) &&
-    !(row.repeat === "weekly" && row.state === "paused") &&
-    (!recurring(row) || due(row, selected) &&
-      (selected === current || row.repeat === "weekly" && dayDifference(current, selected) === 1));
+    (!recurring(row) || selected === row.occurrence_day);
 }
 
 export function recordTarget(row: Row) {
-  return { id: row.id, expected_revision: row.revision ?? 0 };
+  return { id: row.id, expected_revision: row.revision };
 }
 
 export function todoToggleBody(row: Row, selected: string, done: boolean) {
   return { ...recordTarget(row), state: done ? "active" : "completed",
-    ...(row.repeat === "weekly" ? { occurrence_day: selected } : {}) };
+    ...(recurring(row) ? { occurrence_day: selected } : {}) };
 }
 
 export function followupLabel(check?: DayCheck, now = Date.now()) {
@@ -131,7 +131,7 @@ export function selectLifeRows(
   selected: string,
   current: string,
   filter: Kind | "all" | "completed",
-  dayChecks: Record<string, unknown> = {},
+  dayChecks: Record<string, DayCheck> = {},
 ) {
   const byDate = (r: Row) =>
     r.date === selected ||
@@ -140,10 +140,10 @@ export function selectLifeRows(
     (r.kind === "deadline" && r.state === "active") ||
     (r.kind === "note" &&
       (recurring(r)
-        ? due(r, selected) && (!(r.created_at && selected < r.created_at.slice(0, 10)) || !!dayChecks[r.id])
+        ? due(r, selected, dayChecks[r.id])
         : (selected >= current && r.date < selected && r.state !== "completed") ||
           (selected === current && r.completed_at?.slice(0, 10) === selected)));
-  return records.filter((r) => (filter === "all" ? byDate(r) : filter === "completed" ? r.state === "completed" && r.kind !== "sticky" : r.kind === filter));
+  return records.filter((r) => (filter === "all" ? byDate(r) : filter === "completed" ? todoDone(r, dayChecks[r.id]) && r.kind !== "sticky" : r.kind === filter));
 }
 
 export function getNextMilestone(daysTogether: number | null) {

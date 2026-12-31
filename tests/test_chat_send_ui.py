@@ -615,6 +615,25 @@ class ChatSendUITests(unittest.TestCase):
             self.assertTrue(any(row["title"] == title and row["state"] == "completed"
                                 for row in request("/api/life")["data"]["records"]))
 
+    def test_desktop_daily_and_phone_widget_share_one_check(self):
+        fixture, token, request = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            desk = desktop_page(browser, request, '?view=life')
+            phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            phone.add_init_script("""localStorage.setItem('veil.phone.desktop.layout.v2', JSON.stringify({
+                theme:'mist', preset:'minimal', pageCount:2, icons:[], folders:{}, dock:[],
+                widgets:[{id:'daily',kind:'todo',size:'2x2',page:0,row:1,col:1}]
+            }))""")
+            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
+            desk.get_by_role('button', name='仅当日').click()
+            desk.get_by_placeholder('记一条每日待办…').fill('Daily check')
+            desk.get_by_role('button', name='添加记录').click()
+            widget = phone.locator('.wf-todo-row').filter(has_text='Daily check')
+            widget.click(timeout=5500)
+            desk.get_by_role('button', name='撤回完成', exact=True).click(timeout=5500)
+            expect(widget).to_have_attribute('aria-pressed', 'false')
+            self.assertEqual(request('/api/life')['data']['records'][0]['state'], 'active')
+
     def test_open_calendar_sees_character_writes_and_rejects_stale_form(self):
         from datetime import date
         fixture, token, request = self.paired_chat()
@@ -649,6 +668,34 @@ class ChatSendUITests(unittest.TestCase):
             self.assertEqual(json.loads(records.invoke({'action': 'list', 'kind': 'event'})[0])[0]['title'], 'New plan')
             phone.reload()
             expect(phone.get_by_text('New plan', exact=True).first).to_be_visible()
+            phone.get_by_text('New plan', exact=True).first.click()
+            with phone.expect_response(lambda res: res.url.endswith('/api/life') and res.request.method == 'POST'):
+                phone.get_by_text('修改历史（1）', exact=True).click()
+            expect(phone.locator('details[open]')).to_contain_text('Shared outing')
+
+    def test_open_calendar_refreshes_occurrence_after_midnight(self):
+        from datetime import datetime, timedelta
+        fixture, token, request = self.paired_chat()
+        current = datetime.now().astimezone()
+        tomorrow = current + timedelta(days=1)
+        with patch('veil.life.life_records.now', return_value=current.isoformat()) as clock:
+            fixture.hub.chat.life_records.write({'kind': 'note', 'repeat': 'daily', 'title': 'Midnight fixture'}, 'user')
+            with chat_browser(fixture, token) as (browser, port, expect):
+                desk = desktop_page(browser, request, '?view=life')
+                phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+                phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=life')
+                for page in (desk, phone):
+                    expect(page.get_by_role('button', name='标记完成', exact=True)).to_be_enabled()
+                clock.return_value = tomorrow.isoformat()
+                for page in (desk, phone):
+                    page.clock.set_system_time(tomorrow)
+                    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                    expect(page.get_by_role('button', name='标记完成', exact=True)).to_be_disabled()
+                    day = page.get_by_title(f'{tomorrow.month}月{tomorrow.day}日', exact=True)
+                    if not day.count() and page is phone:
+                        page.get_by_role('button', name='展开整月').click()
+                    day.click()
+                    expect(page.get_by_role('button', name='标记完成', exact=True)).to_be_enabled()
 
     def test_lost_create_receipts_keep_one_record_on_retry(self):
         fixture, token, request = self.paired_chat()
@@ -1076,13 +1123,9 @@ class ChatSendUITests(unittest.TestCase):
         from datetime import date
         fixture, token, request = self.paired_chat()
         chat = fixture.hub.chat
-        undo = 'd' * 24
-        row = chat.life_records.write({'kind': 'event', 'title': 'Fictional outing', 'date': date.today().isoformat()},
-                                      'character')
-        # Fixture for a still-reversible receipt from the retired calendar worker.
-        chat.store.append(f'{chat.cfg.id}/calendar-agreements.jsonl',
-                          {'at': row['updated_at'], 'undo_id': undo, 'before': None, 'after': row})
-        fixture.hub.push('notice', 'Calendar fixture', life_id=row['id'], calendar_undo_id=undo)
+        result, status, _ = chat.life_records.invoke(
+            {'action': 'create', 'kind': 'event', 'title': 'Fictional outing', 'date': date.today().isoformat()})
+        self.assertEqual(status, '成功', result)
         with chat_browser(fixture, token) as (browser, port, expect):
             desk = desktop_page(browser, request)
             mobile = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)

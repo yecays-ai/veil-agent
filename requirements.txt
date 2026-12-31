@@ -4,6 +4,7 @@ mcp==1.30.0
 playwright==1.64.1
 tinycss2==1.5.1
 ddgs==9.16.1
+emoji==2.16.0
 uiautomation==2.0.29; sys_platform == "win32"
 pywin32==312; sys_platform == "win32"
 wgcapture==0.2.0; sys_platform == "win32"

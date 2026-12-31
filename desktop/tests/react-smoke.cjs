@@ -46,7 +46,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);
   const fixtureYesterday=yesterday.toLocaleDateString('sv-SE'),lifeWrites=[];
   const weekly = (id, title, date) => ({
-    id, kind: 'note', title, content: '', date, state: 'active', repeat: 'weekly', created_by: 'character', revision: 3,
+    id, kind: 'note', title, content: '', date, state: 'active', repeat: 'weekly', created_by: 'character', revision: 3, occurrence_day: date, interval_days: 7,
   });
   const longTask={id:'long-task:fixture',kind:'plan',title:'Fixture paused task',content:'',date:fixtureYesterday,
     state:'paused',source:'long_task_update',revision:7,read_only:true,created_by:'character',

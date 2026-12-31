@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.calendar_fixture import stored_records
 from tests.chat_fixture import (
     _model_script,
     _text_message,
@@ -183,8 +184,8 @@ class ChatTests(unittest.TestCase):
             'action': 'create', 'kind': 'note', 'title': 'Mira only'})))
         result = chat_dispatch._execute_tool_call(chat, call, 'request', 'life', False, offered=offered)
         self.assertEqual(result.state, '成功', result.result)
-        self.assertEqual([row['title'] for row in chat.life_records.read()], ['Mira only'])
-        self.assertEqual(self.chat.life_records.read(), [])
+        self.assertEqual([row['title'] for row in stored_records(chat.life_records)], ['Mira only'])
+        self.assertEqual(stored_records(self.chat.life_records), [])
 
     def test_sealed_whisper_is_only_revealed_by_exact_chat_id(self):
         from veil.chat.chat_search import query_chat_history
@@ -1094,6 +1095,75 @@ class ChatTests(unittest.TestCase):
                 day, _, pending = budget.totals()
                 self.assertEqual((day, pending), (expected * index, Decimal('0')))
 
+    def test_calendar_sdk_rejects_stale_edit_then_rereads_and_undoes(self):
+        def call(action, **fields):
+            fn = dict(name='life_record', arguments=json.dumps(dict(action=action, **fields)))
+            msg = dict(role='assistant', content=None, tool_calls=[dict(type='function', id=action, function=fn)])
+            return None, {'choices': [dict(index=0, finish_reason='tool_calls', message=msg)]}
+
+        def last_result():
+            return next(m['content'] for m in reversed(sent[-1]['messages']) if m['role'] == 'tool')
+
+        def responses():
+            tool = next(t['function'] for t in sent[-1]['tools'] if t['function']['name'] == 'life_record')
+            self.assertIn('expected_revision', tool['parameters']['properties'])
+            yield call('list', kind='event')
+            row, = json.loads(last_result())
+            records.write(dict(id=row['id'], title='Owner edit'), 'user')
+            yield call('update', id=row['id'], title='Stale')
+            self.assertIn('已更新', last_result())
+            yield call('list', kind='event', id=row['id'])
+            fresh, = json.loads(last_result())
+            self.assertEqual(fresh['title'], 'Owner edit')
+            yield call('update', id=fresh['id'], title='New title', expected_revision=fresh['revision'])
+            self.assertEqual(json.loads(last_result())['title'], 'New title')
+            yield 'Saved.', {}
+            yield call('list', kind='event')
+            restored, = json.loads(last_result())
+            self.assertEqual(restored['title'], 'Owner edit')
+            yield 'Checked.', {}
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8},
+                      provider={**self.cfg.provider, 'max_input_tokens': 32000})
+        outputs = []
+        client, model, sent = _make_local_sdk_model(self.root, cfg, responses())
+        with client:
+            chat = Chat(cfg, self.store, self.budget, model, output=outputs.append)
+            records = chat.life_records
+            records.write(dict(kind='event', title='Original'), 'user')
+            chat.send('Update the calendar.')
+            undo, = [r.calendar_undo_id for r in outputs if getattr(r, 'calendar_undo_id', None)]
+            records.undo_auto(undo)
+            chat.send('Check again.')
+            self.assertEqual(stored_records(records)[0]['title'], 'Owner edit')
+
+    def test_daily_wake_drops_stale_reply_when_owner_deletes_during_generation(self):
+        from veil.tools.user_notices import daily_due
+        records = self.chat.life_records
+        with patch('veil.life.life_records.now', return_value='2026-12-01T23:30:00+08:00'):
+            row = records.write(dict(kind='note', repeat='daily', title='Old note'), 'user')
+            records.write(dict(kind='note', repeat='daily', title='Keep'), 'user')
+            due = records.claim_daily_reminder()
+
+            def delete(messages, **kwargs):
+                self.assertIn(row['id'], str(messages))
+                records.delete(row['id'])
+                return 'Old note is due.', 20, 5, 0
+
+            self.chat.model = delete
+            daily_due(self.chat, due, lambda _: None)
+            self.assertNotIn('Old note is due.', str(self.store.read(self.chat.path)))
+            self.assertIsNone(records.claim_daily_reminder())
+
+    def test_failed_chat_leaves_the_hint_for_the_next_real_input(self):
+        with patch('veil.life.life_records.now', return_value='2026-12-01T23:55:00+08:00'):
+            self.chat.life_records.write(dict(kind='note', title='Nightly', repeat='daily'), 'user')
+            self.model.side_effect = [RequestFailed('offline'), ('Received', 20, 5, 0), ('Okay', 20, 5, 0)]
+            run_chat(self.chat, Mock(side_effect=['Hello', 'Retry', 'Again', '/quit']), lambda _: None,
+                     drop=lambda: None, start_notes=False)
+            marker = 'occurrence_day=2026-12-01'
+            self.assertEqual([marker in str(call.args[0]) for call in self.model.call_args_list], [True, True, False])
+
     def test_daily_wake_can_finish_work_then_send_text_or_bubble(self):
         from veil.tools.user_notices import daily_due
 
@@ -1110,17 +1180,74 @@ class ChatTests(unittest.TestCase):
                     due = records.claim_daily_reminder()
                 text = 'Diary is done.'
                 finish = _tool_message(('tick', 'life_record', dict(action='update', id=task['id'],
-                                                                    date=due['day'], state='completed')))
+                                                                    expected_revision=task['revision'], occurrence_day=due['day'], state='completed')))
                 reply = _tool_message(('msg', 'bubble_up', dict(text=text, done=True))) if bubble else _text_message(text)
                 chat.model, seen = _model_script(finish, reply)
                 stamp = '2026-12-02T00:05:00+08:00' if bubble else '2026-12-01T23:51:00+08:00'
                 with patch('veil.life.life_records.now', return_value=stamp):
                     daily_due(chat, due, outputs.append)
-                    self.assertIn('Diary', str(seen[0][0]))
+                    for fact in ('Diary', task['id'], 'occurrence_day=' + due['day'], '"revision": 1'):
+                        self.assertIn(fact, str(seen[0][0]))
                     self.assertEqual(records.daily_checks()['days'][due['day']][task['id']]['state'], 'completed')
                     self.assertEqual([r['content'] for r in store.read(chat.path) if r['role'] == 'assistant'], [text])
                     self.assertIn(text, str(outputs))
                     self.assertIsNone(records.claim_daily_hint())
+
+    def test_calendar_restart_after_delivery_does_not_call_model_twice(self):
+        from veil.tools.user_notices import calendar_due
+        with patch('veil.life.life_records.now', return_value='2026-07-31T10:00:00+08:00') as clock:
+            records = self.chat.life_records
+            records.write(dict(kind='event', title='Visit', time='10:30', remind=True), 'user')
+            clock.return_value = '2026-07-31T10:30:00+08:00'
+            with patch.object(records, 'complete_due_reminder', side_effect=OSError('interrupted')):
+                calendar_due(self.chat, records.claim_due_reminder(), lambda _: None)
+            chat = Chat(self.cfg, self.store, self.budget, self.model)
+            clock.return_value = '2026-07-31T12:00:00+08:00'
+            calendar_due(chat, chat.life_records.claim_due_reminder(), self.fail)
+            self.model.assert_called_once()
+            self.assertIsNone(chat.life_records.claim_due_reminder())
+            self.assertFalse(chat.life_records.missed_reminders())
+
+    def test_calendar_system_notice_survives_restart_before_sqlite_receipt(self):
+        from veil.tools.user_notices import calendar_due
+        records = self.chat.life_records
+        with patch('veil.life.life_records.now', return_value='2026-07-31T10:00:00+08:00') as clock:
+            for time, missed in [('10:30', False), ('11:00', True)]:
+                clock.return_value = '2026-07-31T10:00:00+08:00'
+                row = records.write(dict(kind='event', title='Visit', time=time, remind=True), 'user')
+                clock.return_value = '2026-07-31T' + ('12:30' if missed else time) + ':00+08:00'
+                shown = []
+                with patch.object(self.chat, 'send', return_value=''), patch.object(
+                        records, 'complete_due_reminder', side_effect=OSError('interrupted')):
+                    calendar_due(self.chat, records.claim_due_reminder(), shown.append)
+                self.assertEqual(shown[0].life_id, row['id'])
+                clock.return_value = '2026-07-31T13:00:00+08:00'
+                reopened = Chat(self.cfg, self.store, self.budget, self.model)
+                with patch.object(reopened, 'send', side_effect=AssertionError('duplicate wake')):
+                    calendar_due(reopened, reopened.life_records.claim_due_reminder(), self.fail)
+                self.assertIsNone(records.claim_due_reminder())
+                self.assertEqual((row['id'], row['reminder_revision']) in records.missed_reminders(), missed)
+                self.assertEqual([m['content'] for m in reopened.history_events if m.get('life_id') == row['id']],
+                                 [str(shown[0])])
+
+    def test_calendar_broken_notice_history_does_not_repeat_model_or_block_next_event(self):
+        from veil.tools.user_notices import calendar_due, claim_calendar_work
+        self.model.side_effect = RequestFailed('offline')
+        records = self.chat.life_records
+        shown, diagnostics = [], []
+        self.chat.output = diagnostics.append
+        with patch('veil.life.life_records.now', return_value='2026-12-30T10:00:00+08:00') as clock:
+            ids = [records.write(dict(kind='event', title='Visit', time=t, remind=True), 'user')['id']
+                   for t in ('10:30', '10:31')]
+            self.chat.user_notices.path.write_text('{')
+            clock.return_value = '2026-12-30T10:31:00+08:00'
+            with self.assertLogs(level='WARNING'):
+                for _ in range(2):
+                    calendar_due(self.chat, claim_calendar_work(self.chat, False)[1], shown.append)
+            self.assertEqual([item.life_id for item in shown], ids)
+            self.assertEqual(self.model.call_count, 2)
+            self.assertTrue(any(item.is_error for item in diagnostics))
+            self.assertIsNone(claim_calendar_work(self.chat, False))
 
     def test_calendar_reminder_survives_a_note_edit_during_generation(self):
         from veil.tools.user_notices import calendar_due

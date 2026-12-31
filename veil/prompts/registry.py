@@ -164,7 +164,7 @@ ENTRIES = (
     Entry('life.time_gap.proactive', 'runtime', '这之后他主动找过她几次',
           '同上；他在自主活动里醒来并找过她才带', max_bytes=400,
           placeholders=('count', 'latest')),
-    Entry('life.daily_hint.delivery', 'runtime', '每日待办怎样轻轻提一句',
+    Entry('life.daily_hint.delivery', 'runtime', '每日待办的处理与归日',
           '普通聊天实际认领到一条晚间待办提示时；不单独发消息', max_bytes=600),
 )
 

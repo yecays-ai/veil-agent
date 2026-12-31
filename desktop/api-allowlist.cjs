@@ -39,7 +39,10 @@ const CHAT_GET = new Map([
     );
   }, EVENT_VIEWS]],
   ['/api/health', [noQuery, MAIN_ONLY]],
-  ['/api/life', [noQuery, ['life']]],
+  ['/api/life', [(p, keys) => noQuery(p, keys) || (
+    ['month', 'month,selected'].includes(keys.join(',')) && /^\d{4}-\d{2}$/.test(p.get('month'))
+    && optional(p, 'selected', /^\d{4}-\d{2}-\d{2}$/)
+  ), ['life']]],
   ['/api/wallet', [noQuery, LEDGER_VIEWS]],
   ['/api/bookkeeping', [noQuery, LEDGER_VIEWS]],
   ['/api/stickers', [noQuery, MAIN_ONLY]],

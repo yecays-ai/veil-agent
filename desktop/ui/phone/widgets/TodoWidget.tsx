@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Sparkles } from "lucide-react";
 import { api } from "../../src/liveChat";
 import { followupLabel, selectLifeRows, today, todoCanToggle, todoDone, todoToggleBody, type DayCheck, type Life, type Row } from "../../src/components/lifeRecordsModel";
@@ -10,8 +10,11 @@ export function TodoWidget({ revision }: { revision: number }) {
   const [todoBusy, setTodoBusy] = useState(false);
   const [todoError, setTodoError] = useState("");
 
+  const latest = useRef(0);
   async function reloadTodos() {
+    const version = ++latest.current;
     const life = await api<Life>("/api/life");
+    if (latest.current !== version) return;
     const day = today();
     const checks = life.daily_checks?.days[day] || {};
     const rows = selectLifeRows(life.records, day, day, "all", checks);
@@ -37,7 +40,7 @@ export function TodoWidget({ revision }: { revision: number }) {
     setTodoBusy(true);
     try {
       if (day !== today()) { await reloadTodos(); return; }
-      await api("/api/life", todoToggleBody(row, day, todoDone(row, day, day, checks[row.id])));
+      await api("/api/life", todoToggleBody(row, day, todoDone(row, checks[row.id])));
       await reloadTodos();
     } catch {
       setTodoError("更新失败");
@@ -46,7 +49,7 @@ export function TodoWidget({ revision }: { revision: number }) {
     }
   }
 
-  const doneCount = todos.filter((t) => todoDone(t, day, day, checks[t.id])).length;
+  const doneCount = todos.filter((t) => todoDone(t, checks[t.id])).length;
   return (
     <div className="widget-card-inner widget-surface px-[13px] py-3 flex flex-col justify-between">
       <div className="flex justify-between items-center">
@@ -59,7 +62,7 @@ export function TodoWidget({ revision }: { revision: number }) {
         {todoError && <span role="status">{todoError}</span>}
         {!todos.length && !todoError && <span>今天没有待办</span>}
         {todos.slice(0, 3).map((item) => {
-          const done = todoDone(item, day, day, checks[item.id]);
+          const done = todoDone(item, checks[item.id]);
           const followup = followupLabel(checks[item.id], clock);
           return (
             <button
@@ -68,7 +71,7 @@ export function TodoWidget({ revision }: { revision: number }) {
               className="wf-todo-row appearance-none border-0 bg-transparent py-1 px-0 w-full flex items-center gap-2 text-[11.5px] text-left cursor-pointer"
               aria-pressed={done}
               disabled={
-                todoBusy || day !== today() || !todoCanToggle(item, day, day)
+                todoBusy || day !== today() || !todoCanToggle(item, day)
               }
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => { e.stopPropagation(); void toggleTodo(item); }}

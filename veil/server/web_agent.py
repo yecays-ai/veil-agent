@@ -76,7 +76,6 @@ class Hub:
     def __init__(self, name, activity, media_root=None, data_root=None, config_root=None, *, starting=False):
         self.name, self.activity = name, activity
         self.data_root, self.config_root = Path(data_root) if data_root else ROOT / 'data', Path(config_root) if config_root else ROOT
-        self.life_path = self.data_root / 'life-records.json'
         self.started_at, self.last_interaction, self.next_calendar_poll = time.time(), time.monotonic() - 1200, 0.0
         self.chat = self.memory_tools = self.acceptance_limits = self.pending = self.autonomy = self.glance = None
         self.models_view = self.deferred_outputs = None
@@ -288,8 +287,6 @@ class Hub:
             self.push('error', body, **({'request_id': rid} if rid else {}))
         elif not (body.startswith('接上了 ') and '输入 /cost 查花费' in body):
             extra = {k: v for k in ('life_id', 'calendar_undo_id') if isinstance(v := getattr(text, k, None), str)}
-            if getattr(text, 'calendar_can_remind', False) is True:
-                extra['calendar_can_remind'] = True
             self.push('notice', body, **extra)
 
     def output(self, text):

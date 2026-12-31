@@ -62,7 +62,7 @@ export function LifeRecordOverlays({
               type="button"
               className="block text-sm cursor-pointer"
               key={p.start}
-              onClick={() => setOverlay({ kind: "period", draft: { previous: p.start, start: p.start, end: p.end || "" } })}
+              onClick={() => setOverlay({ kind: "period", draft: { previous: p.start, expected_end: p.end ?? null, start: p.start, end: p.end || "" } })}
             >
               {p.start} — {p.end || "进行中"}
             </button>
@@ -127,7 +127,7 @@ export function LifeRecordOverlays({
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
-            void action({ period: { previous: period.previous, start: period.start, end: period.end || null } }).then((ok) => { if (ok) setOverlay(null); });
+            void action({ period: { previous: period.previous, expected_end: period.expected_end, start: period.start, end: period.end || null } }).then((ok) => { if (ok) setOverlay(null); });
           }}
         >
           <h2 className="text-lg">经期记录</h2>
@@ -148,7 +148,7 @@ export function LifeRecordOverlays({
                   className="text-danger"
                   onClick={() => {
                     if (window.confirm("删除这条经期记录？"))
-                      void action({ period: { previous: period.previous, delete: true } }).then((ok) => { if (ok) setOverlay(null); });
+                      void action({ period: { previous: period.previous, expected_end: period.expected_end, delete: true } }).then((ok) => { if (ok) setOverlay(null); });
                   }}
                 >
                   删除

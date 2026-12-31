@@ -169,15 +169,8 @@ def _life_wake_context(controller, stamp):
     today, reference = stamp.date().isoformat(), stamp.isoformat()
     try:
         life = controller.chat.life_records
-        life_rows = life.read()
-        checks = life.daily_checks(life_rows)
-        try:
-            moods = life.moods()
-        except (OSError, ValueError, AttributeError) as exc:
-            logging.warning('Wake mood data unavailable (%s)', type(exc).__name__)
-            moods = None
-        life_text = state_brief(life_rows=life_rows, today=today, moods=moods, reference=reference,
-                                cfg=controller.chat.cfg, checks=checks, recall_clues=clues)
+        life_text = state_brief(reference=reference, cfg=controller.chat.cfg, recall_clues=clues,
+                                **life.context(today))
         life_text = life_text + '\n' if life_text else ''
         from veil.life.life_care import wake_hint
         if hint := wake_hint(life.path.parent, stamp, controller.chat):

@@ -22,6 +22,7 @@ class TurnState:
     reply_route: Any = None
     reply_origin: str | None = None
     goal_id: str | None = None
+    calendar_ref: str | None = None
     reply_current: Callable[[], bool] | None = None
     persisted: bool = False
     delivery_rejected: bool = False
@@ -41,6 +42,7 @@ class TurnState:
     recorded_heart: str | None = None
 
     memory_kinds: dict = field(default_factory=dict)
+    life_revisions: dict = field(default_factory=dict)
     captures: dict = field(default_factory=dict)
     actual_model: Any = None
     model_received_input: bool = False
@@ -92,6 +94,8 @@ class TurnState:
     def reply_event(self, content, request_id):
         event = {'role': 'assistant', 'content': content, 'request_id': request_id, 'origin': 'reply',
                  'message_id': uuid.uuid4().hex, 'memory_refs': self.memory_refs}
+        if self.calendar_ref:
+            event['calendar_ref'] = self.calendar_ref
         kinds = {ref: kind for ref, kind in self.memory_kinds.items() if isinstance(kind, str)}
         if kinds:
             event['memory_ref_kinds'] = kinds

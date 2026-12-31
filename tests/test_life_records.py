@@ -1,28 +1,40 @@
 import json
-import threading
-from types import SimpleNamespace
-
 import tempfile
+import threading
 import unittest
-from datetime import datetime, timezone, timedelta
-from unittest.mock import patch
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from veil.life.life_records import LifeRecords, effective, fold_completed
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from tests.calendar_fixture import stored_records
+from veil.life.life_records import LifeRecords, effective
 
 
 class LifeRecordsTest(unittest.TestCase):
-    def test_recurring_update_preserves_last_valid_check_through_bad_history(self):
+    def test_import_retains_latest_valid_check_and_reopens_without_legacy_reads(self):
         with tempfile.TemporaryDirectory() as folder:
             records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
-            with patch('veil.life.life_records.now', return_value='2026-12-22T12:00:00+08:00'):
-                row = records.write({'kind': 'note', 'title': 'Recurring fixture', 'repeat': 'daily',
+            path = records.path.with_name('life-daily-checks.jsonl')
+            path.parent.mkdir()
+            entry = dict(day='2026-12-22', id='n', state='completed')
+            path.write_text(json.dumps(entry) + '\n' + json.dumps(dict(entry, state='invalid')))
+            self.assertEqual(records.daily_checks()['days']['2026-12-22']['n']['state'], 'completed')
+            backup, = path.parent.glob('calendar-backup-*')
+            self.assertEqual((backup / path.name).read_bytes(), path.read_bytes())
+            path.write_text('broken')
+            self.assertEqual(LifeRecords(records.store, 'fixture').daily_checks(), records.daily_checks())
+
+    def test_completion_keeps_recorded_day_across_timezones_and_id_finds_finished_deadline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
+            with patch('veil.life.life_records.now', return_value='2027-01-01T00:05:00+14:00'):
+                row = records.write({'kind': 'note', 'title': 'New year', 'repeat': 'daily',
                                      'state': 'completed'}, 'user')
-                with records.checks_path.open('a', encoding='utf-8') as handle:
-                    handle.write(json.dumps({'day': '2026-12-22', 'id': row['id'], 'state': 'invalid'}) + '\n')
-                previous = records.checks_path.read_bytes()
-                records.write({'id': row['id'], 'state': 'completed'}, 'user')
-                self.assertEqual(previous, records.checks_path.read_bytes())
-                self.assertEqual('completed', records.daily_checks()['days']['2026-12-22'][row['id']]['state'])
+                self.assertEqual(records.daily_checks()['days']['2027-01-01'][row['id']]['state'], 'completed')
+                deadline = records.write({'kind': 'deadline', 'title': 'Finished', 'state': 'completed'}, 'user')
+                listed = json.loads(records.invoke({'action': 'list', 'kind': 'deadline', 'id': deadline['id']})[0])
+                self.assertEqual([r['id'] for r in listed], [deadline['id']])
 
     def test_notice_failure_is_reported_without_undoing_edit(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -35,7 +47,7 @@ class LifeRecordsTest(unittest.TestCase):
             ):
                 changed = records.write({'id': first['id'], 'title': 'Changed'}, 'character')
             self.assertEqual(changed['title'], 'Changed')
-            self.assertEqual(records.read()[0]['title'], 'Changed')
+            self.assertEqual(stored_records(records)[0]['title'], 'Changed')
             self.assertIn('Life record saved but its notice failed (OSError)', log.output[0])
             self.assertNotIn('private detail', log.output[0])
 
@@ -50,7 +62,7 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual(retry['id'],first['id'])
             self.assertEqual(retry['revision'],first['revision'])
             self.assertNotEqual(separate['id'],first['id'])
-            self.assertEqual(len(records.read()),2)
+            self.assertEqual(len(stored_records(records)),2)
 
     def test_reminder_claims_once_and_skips_inactive_events(self):
         temp_root=Path.cwd() / '.task-test-temp'
@@ -130,15 +142,14 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual(reminder['ids'],[todo['id']])
             self.assertIsNone(records.claim_daily_reminder(day))
             after_midnight=(day+timedelta(minutes=72)).isoformat()
-            records.daily_reminder_path.unlink()
             with patch('veil.life.life_records.now',return_value=after_midnight):
-                result=records.write({'id':todo['id'],'state':'completed','date':day.date().isoformat()},'Peter')
+                result=records.write({'id':todo['id'],'state':'completed','occurrence_day':day.date().isoformat()},'Peter')
             self.assertEqual(result['completion_day'],day.date().isoformat())
             self.assertEqual(result['today_state'],'active')
             past=records.daily_checks()['days'][day.date().isoformat()][todo['id']]
             self.assertEqual(past['state'],'completed')
             self.assertEqual(past['at'][:10],(day+timedelta(days=1)).date().isoformat())
-            self.assertEqual(records.read()[0]['state'],'active')
+            self.assertEqual(stored_records(records)[0]['state'],'active')
             with patch('veil.life.life_records.now',return_value=(day+timedelta(minutes=73)).isoformat()):
                 records.write({'id':todo['id'],'title':'Diary updated'},'Lan')
             self.assertEqual(records.daily_checks()['days'][day.date().isoformat()][todo['id']]['state'],'completed')
@@ -159,8 +170,8 @@ class LifeRecordsTest(unittest.TestCase):
                     clue=records.claim_daily_hint()
                     self.assertEqual(bool(clue),hint)
                     if clue:
-                        self.assertIn('2026-11-23',clue)
-                        self.assertIn('Diary',clue)
+                        self.assertIn('2026-11-23',clue['text'])
+                        self.assertIn('Diary',clue['text'])
                     self.assertIsNone(records.claim_daily_hint())
                     event=records.claim_daily_reminder()
                     self.assertEqual(bool(event),remind)
@@ -185,7 +196,7 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual([row['task_id'] for row in tasks.history()],['a','b','c','d'])
 
     def test_life_page_reuses_one_document_for_records_periods_and_old_ticks(self):
-        from veil.life.life_records import desktop_records
+        from veil.life.life_desktop import desktop_records
 
         with tempfile.TemporaryDirectory() as directory:
             store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
@@ -195,12 +206,12 @@ class LifeRecordsTest(unittest.TestCase):
             with patch('veil.life.life_records.now',return_value='2026-11-24T14:00:00+08:00'):
                 records.write({'id':todo['id'],'state':'completed'},'Lan')
                 records.edit_period({'previous':None,'start':'2026-11-24','end':None})
-            # Emulate an installation with record history but no separate old check log.
-            records.checks_path.unlink(missing_ok=True)
-            chat=SimpleNamespace(life_records=records,long_tasks=SimpleNamespace(read_all=dict,history=lambda:[]))
-            with patch.object(records,'_document',wraps=records._document) as doc:
-                page=desktop_records(chat)
-            self.assertEqual(doc.call_count,1)
+            migrated = LifeRecords(store, 'copy')
+            migrated.path.parent.mkdir()
+            migrated.path.with_name('life-records.json').write_text(json.dumps({
+                'records': stored_records(records), 'periods': records.periods()}))
+            chat = SimpleNamespace(life_records=migrated, long_tasks=SimpleNamespace(read_all=dict, history=lambda: []))
+            page = desktop_records(chat, '2026-11')
             self.assertEqual(page['records'][0]['id'],todo['id'])
             self.assertEqual(page['periods'][0]['start'],'2026-11-24')
             self.assertTrue(page['daily_checks']['days']['2026-11-24'][todo['id']]['reconstructed'])
@@ -215,15 +226,18 @@ class LifeRecordsTest(unittest.TestCase):
                 todo=records.write({'kind':'note','title':'Diary','repeat':'daily'},'Lan')
             with patch('veil.life.life_records.now',return_value='2026-11-20T23:51:00+08:00'):
                 hint=records.claim_daily_hint()
-            self.assertIn('2026-11-20',hint)
+            self.assertIn('2026-11-20',hint['text'])
             with patch('veil.life.life_records.now',return_value='2026-11-21T00:10:00+08:00'):
-                result=records.write({'id':todo['id'],'state':'completed'},'Peter')
+                result=records.write({'id':todo['id'],'state':'completed','occurrence_day':hint['day']},'Peter')
             self.assertEqual(result['completion_day'],'2026-11-20')
             yesterday=records.daily_checks()['days']['2026-11-20'][todo['id']]
             self.assertEqual(yesterday['state'],'completed')
             self.assertEqual(yesterday['at'][:10],'2026-11-21')
             self.assertNotIn('2026-11-21',records.daily_checks()['days'])
-            self.assertEqual(records.read()[0]['state'],'active')
+            self.assertEqual(stored_records(records)[0]['state'],'active')
+            with patch('veil.life.life_records.now', return_value='2026-11-21T01:00:00+08:00'):
+                records.write({'id': todo['id'], 'state': 'completed'}, 'character')
+                self.assertEqual(records.pending_daily('2026-11-21'), [])
 
     def test_shared_records_persist_status_and_protect_lan_owner(self):
         temp_root=Path.cwd() / '.task-test-temp'
@@ -236,12 +250,13 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertTrue(changed['completed_at'])
             self.assertEqual(changed['created_by'],'user')
             self.assertEqual(changed['updated_by'],'character')
-            self.assertEqual(LifeRecords(store,'peter').read()[0]['state'],'completed')
-            self.assertEqual(len(records.read()),1)
+            self.assertEqual(stored_records(LifeRecords(store,'peter'))[0]['state'],'completed')
+            self.assertEqual(len(stored_records(records)),1)
             private=records.write({'kind':'note','title':'Lan diary','owner':'Lan'},'Lan')
             # Ticket 385: the calendar is shared; Peter may edit what Lan wrote (she is told) but not delete it.
             edited = records.write({'id':private['id'],'title':'Lan diary','date':'2026-11-23'},'Peter')
-            self.assertEqual((edited['created_by'], edited['history'][-1]['date'], edited['history'][-1]['title']),
+            history = json.loads(records.invoke(dict(action='history', id=edited['id']))[0])
+            self.assertEqual((edited['created_by'], history[0]['date'], history[0]['title']),
                              ('user', private['date'], 'Lan diary'))
             with self.assertRaises(ValueError): records.delete(private['id'],'Peter')
             # Ticket 427: plans are calendar records now; Peter creates and converts them here.
@@ -250,7 +265,7 @@ class LifeRecordsTest(unittest.TestCase):
             with self.assertRaises(ValueError): records.write({'kind':'event','title':'Bad date','date':'2026-02-31'},'Lan')
             peter_note=records.write({'kind':'note','title':'Peter note'},'Peter')
             self.assertEqual(records.write({'id':peter_note['id'],'kind':'plan'},'Peter')['kind'],'plan')
-            self.assertEqual(records.read()[1]['title'],'Lan diary')
+            self.assertEqual(stored_records(records)[1]['title'],'Lan diary')
 
     def test_daily_todo_resets_at_midnight_and_one_off_notes_fold(self):
         temp_root=Path.cwd() / '.task-test-temp'
@@ -265,24 +280,32 @@ class LifeRecordsTest(unittest.TestCase):
             # completing again on a later day works and is not blocked by yesterday's check
             stale=dict(done,completed_at='2000-01-01T00:00:00')
             self.assertEqual(effective(stale)['state'],'active')
-            records.path.write_text(json.dumps({'records':[stale]}),encoding='utf-8')
-            again=records.write({'id':todo['id'],'state':'completed'},'Peter')
-            self.assertTrue(again['completed_at'].startswith(effective(again)['completed_at'][:4]))
-            self.assertEqual(effective(again)['state'],'completed')
+            with patch('veil.life.life_records.now', return_value='2099-01-01T12:00:00+08:00'):
+                again = records.write({'id': todo['id'], 'state': 'completed'}, 'Peter')
+            self.assertTrue(again['completed_at'].startswith('2099-01-01'))
+            self.assertEqual(effective(again, '2099-01-01')['state'], 'completed')
             with self.assertRaises(ValueError): records.write({'kind':'event','title':'x','repeat':'daily'},'Lan')
             with self.assertRaises(ValueError): records.write({'kind':'diary','title':'new diary'},'Lan')
             # Ticket 385: moods moved to the two daily slots; a record no longer takes one, old text is kept.
             event=records.write({'kind':'event','title':'Out','mood':'😊','date':'2026-11-03'},'Peter')
             self.assertEqual(event['mood'],'')
             rows=[{'id':str(i),'kind':'note','state':'completed','completed_at':'2026-11-%02dT10:00:00'%(i%28+1)} for i in range(35)]
-            visible,folded=fold_completed(rows)
+            archive = LifeRecords(store, 'archive')
+            with archive.transaction() as db:
+                db.executemany('INSERT INTO records VALUES (?,?)',
+                               [(r['id'], json.dumps(dict(r, repeat='none'))) for r in rows])
+            visible, folded = archive.desktop_rows()
             self.assertEqual((len(visible),folded),(30,5))
             self.assertEqual({r['id'] for r in visible},{str(i) for i in range(35)}-{'0','1','28','29','30'})
-            records.path.write_text(json.dumps({'records':[{'id':'old','kind':'diary','title':'Old diary','owner':'共同','date':'2026-10-01','state':'active','content':'','created_by':'Peter','created_at':'x','updated_by':'Peter','updated_at':'x','history':[]}]}),encoding='utf-8')
-            self.assertEqual(len(records.read()),1)
+            records=LifeRecords(store,'legacy')
+            records.path.parent.mkdir()
+            records.path.with_name('life-records.json').write_text(json.dumps({'records':[{'id':'old','kind':'diary','title':'Old diary','owner':'共同','date':'2026-10-01','state':'active','content':'','created_by':'Peter','created_at':'x','updated_by':'Peter','updated_at':'x','history':[]}]}),encoding='utf-8')
+            self.assertEqual(stored_records(records), [])
             self.assertEqual(json.loads(records.invoke({'action':'list'})[0]),[])
             with self.assertRaises(ValueError): records.write({'id':'old','title':'changed'},'Peter')
-            self.assertEqual(records.read()[0]['title'],'Old diary')
+            with records.transaction() as db:
+                archived = db.execute("SELECT body FROM archived_diary WHERE id='old'").fetchone()
+                self.assertEqual(json.loads(archived[0])['title'], 'Old diary')
             note=records.write({'kind':'note','title':'Visible','owner':'共同'},'Lan')
             with self.assertRaises(ValueError): records.write({'id':note['id'],'kind':'diary'},'Lan')
             self.assertEqual([r['title'] for r in json.loads(records.invoke({'action':'list'})[0])],['Visible'])
@@ -302,9 +325,10 @@ class LifeRecordsTest(unittest.TestCase):
                 self.assertEqual(records.invoke({'action': 'delete', 'id': item['id']})[0], 'Deleted.')
             self.assertNotEqual(records.invoke({'action': 'delete', 'id': other['id']})[0], 'Deleted.')
             reopened = LifeRecords(records.store, 'peter')
-            self.assertEqual([r['title'] for r in reopened.read()], ['Lan plan', 'Own event'])
-            self.assertIn('"deleted_by": "character"',
-                          records.path.with_name('life-records-deleted.jsonl').read_text(encoding='utf-8'))
+            self.assertEqual([r['title'] for r in stored_records(reopened)], ['Lan plan', 'Own event'])
+            with reopened.transaction() as db:
+                deleted = [json.loads(body) for body, in db.execute('SELECT body FROM deleted')]
+            self.assertIn('character', [item['deleted_by'] for item in deleted])
 
     def test_delete_keeps_a_copy_and_only_removes_events_and_notes(self):
         temp_root=Path.cwd() / '.task-test-temp'
@@ -315,8 +339,9 @@ class LifeRecordsTest(unittest.TestCase):
             note=records.write({'kind':'note','title':'Typo','owner':'共同'},'Lan')
             plan=records.write({'kind':'plan','title':'Keep','owner':'共同'},'Lan')
             records.delete(note['id'])
-            self.assertEqual([r['id'] for r in records.read()],[plan['id']])
-            saved=(records.path.with_name('life-records-deleted.jsonl')).read_text(encoding='utf-8')
+            self.assertEqual([r['id'] for r in stored_records(records)],[plan['id']])
+            with records.transaction() as db:
+                saved = db.execute('SELECT body FROM deleted').fetchone()[0]
             self.assertIn('Typo',saved)
             with self.assertRaises(ValueError): records.delete(plan['id'])
             with self.assertRaises(ValueError): records.delete('missing')
