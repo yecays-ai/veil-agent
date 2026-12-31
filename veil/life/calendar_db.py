@@ -138,6 +138,13 @@ def _has_schema(db, existing):
     return False
 
 
+def _calendar_columns(db):
+    # table_xinfo includes stored generated columns used by calendar queries.
+    return set(db.execute(
+        "SELECT t.name, c.name FROM sqlite_schema AS t "
+        "JOIN pragma_table_xinfo(t.name) AS c WHERE t.type = 'table'"))
+
+
 def check_calendar_restore(path):
     if not _calendar_exists(path) and not path.exists():
         return
@@ -145,7 +152,10 @@ def check_calendar_restore(path):
         _has_schema(db, existing=True)
         if db.execute('PRAGMA quick_check').fetchone() != ('ok',):
             raise ValueError('Calendar database integrity check failed')
-        db.execute('SELECT body FROM records LIMIT 0')
+        with closing(sqlite3.connect(':memory:')) as expected:
+            create_schema(expected)
+            if not _calendar_columns(expected) <= _calendar_columns(db):
+                raise ValueError('Calendar database is missing required tables or columns')
 
 
 class CalendarDB:

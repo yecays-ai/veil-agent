@@ -64,16 +64,27 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         import sqlite3
         from contextlib import closing
 
-        def empty_database(version):
-            path = self.base / f"trial-{version}.db"
-            with closing(sqlite3.connect(path)) as db:
-                db.execute(f"PRAGMA user_version={version}")
-            return path.read_bytes()
+        from veil.life.calendar_db import create_schema, SCHEMA_VERSION
+
+        def database(version, damage=None):
+            with tempfile.TemporaryDirectory(dir=self.base) as folder:
+                path = Path(folder) / "calendar.sqlite3"
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute(f"PRAGMA user_version={version}")
+                    if damage:
+                        create_schema(db)
+                        db.execute(damage)
+                        self.assertEqual(db.execute("PRAGMA quick_check").fetchone(), ("ok",))
+                return path.read_bytes()
 
         self._write_files(self.target, {"data/fixture/chat.jsonl": b"keep"})
         role = self.source / "data/second"
         role.mkdir()
-        for case, content in enumerate((None, b"", b"not a database", empty_database(4), empty_database(5))):
+        cases = (None, b"", b"not a database", database(4), database(SCHEMA_VERSION),
+                 database(SCHEMA_VERSION, "DROP TABLE checks"),
+                 database(SCHEMA_VERSION, "ALTER TABLE reminders DROP COLUMN missed"),
+                 database(SCHEMA_VERSION, "ALTER TABLE records DROP COLUMN repeat"))
+        for case, content in enumerate(cases):
             with self.subTest(case=case):
                 path = role / "life-records.json" if content is None else role / "calendar.sqlite3"
                 path.write_bytes(b'{"records":[]}' if content is None else content)
@@ -90,6 +101,9 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
 
         records = LifeRecords(Store(self.source / "data"), "fixture")
         records.write({"kind": "note", "title": "Today"}, "user")
+        with records.transaction() as db:
+            db.execute("CREATE TABLE archived_diary(id TEXT PRIMARY KEY, body TEXT NOT NULL)")
+            db.execute("INSERT INTO archived_diary VALUES ('old', '{}')")
         samples = {
             "life-records.json": b"obsolete",
             "tools.jsonl": b'{"name":"retired_tool","status":"ok"}\n',
