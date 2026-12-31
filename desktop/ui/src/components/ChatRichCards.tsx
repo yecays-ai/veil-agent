@@ -29,7 +29,8 @@ export function StickerImage({ sticker, className }: { sticker: StickerPayload; 
     return () => { current = false; };
   }, [sticker.file]);
   if (src) return <img src={src} alt={sticker.label} loading="lazy" className={className} onError={() => setSrc(null)} />;
-  return <span>{sticker.label}{(!sticker.file || src === null) && "（图片不可用）"}</span>;
+  if (sticker.file && src === undefined) return null;
+  return <span>{sticker.label}（图片不可用）</span>;
 }
 
 export function StickerBubble({
