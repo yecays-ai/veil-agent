@@ -65,6 +65,96 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0]['message_ids'], ['first', 'second', 'third'])
 
+    def test_unsent_attempt_is_neither_read_nor_counted(self):
+        from veil.core.agent_types import RequestNotSent
+        from veil.system import request_snapshots
+
+        for enabled in (True, False):
+            with self.subTest(tools=enabled):
+                self.cfg = replace(self.cfg, tools={'enabled': enabled})
+                chat, _, _ = self.make_chat(Mock(side_effect=RequestNotSent('offline')))
+                with self.assertRaises(RequestNotSent):
+                    chat.send('Try again later', message_id=f'input-{enabled}')
+                reopened = Chat(self.cfg, self.store, Budget(self.store), Mock())
+                self.assertFalse(processing.latest_read_message_id(reopened))
+                self.assertFalse(request_snapshots.recent(self.store.root, 'test'))
+                latest = request_snapshots.recent(self.store.root, 'test', include_unsent=True)[0]
+                self.assertEqual((latest['steps'], latest['unsent']), (0, 1))
+                self.assertFalse(any(row['sent'] for row in self.store.read('test/context-log.jsonl')))
+
+    def test_stop_while_model_call_is_inflight_records_unknown_send_state(self):
+        from veil.system import request_snapshots
+
+        self.cfg = replace(self.cfg, tools={'enabled': False})
+        chat, _, _ = self.make_chat(Mock())
+
+        def stopped_call(*args, **kwargs):
+            chat.user_stop.set()
+            return None, None, None
+
+        with patch('veil.core.model_routing._run_reserved_call', side_effect=stopped_call):
+            with self.assertRaises(RequestFailed):
+                chat.send('Stop this request', message_id='stopped-input')
+        latest = request_snapshots.recent(self.store.root, 'test', include_unsent=True)[0]
+        self.assertEqual((latest['steps'], latest['unsent'], latest['unknown']), (0, 0, 1))
+        self.assertIsNone(self.store.read('test/context-log.jsonl')[-1]['sent'])
+        self.assertFalse(processing.latest_read_message_id(chat))
+
+    def test_optional_background_cannot_block_a_tool_before_execution(self):
+        from veil.core.facts import request_byte_size
+
+        library = self.root / 'background.md'
+        library.write_text('[core] ' + '蓝' * 150, encoding='utf-8')
+        self.cfg = replace(self.cfg, background=str(library))
+        prompts = []
+
+        def model(messages, **kwargs):
+            prompts.append(copy.deepcopy(messages))
+            if len(prompts) == 1:
+                self.assertIn('patch_notes', [tool['function']['name'] for tool in kwargs['tools']])
+                reply = _tool_message(('lookup', 'patch_notes', {}))
+                reply.content = 'x' * 300
+            else:
+                reply = _text_message('Done')
+            return reply, request_byte_size(messages, kwargs.get('tools')) * 4 // 10, 10, 0
+
+        chat, _, _ = self.make_chat(model)
+        self.assertEqual(chat.send('first', message_id='first'), 'Done')
+        first, second = prompts
+        self.assertIn('[background]', str(first))
+        self.assertNotIn('[background]', str(second))
+        receipt, = [m for m in second if m.get('tool_call_id') == 'lookup']
+        self.assertEqual(receipt['content'], 'No capability changes are recorded yet.')
+
+    def test_tool_followup_can_drop_background_without_losing_the_receipt(self):
+        from veil.core.facts import request_byte_size
+        from veil.system.request_snapshots import for_request
+
+        library = self.root / 'background.md'
+        library.write_text('[core] ' + '蓝' * 700, encoding='utf-8')
+        self.cfg = replace(self.cfg, background=str(library))
+        prompts = []
+
+        def model(messages, **kwargs):
+            prompts.append(copy.deepcopy(messages))
+            if len(prompts) == 2:
+                hub.submit('Actually, send it Friday.', 'second')
+            reply = _tool_message(('lookup', 'patch_notes', {})) if len(prompts) == 1 else _text_message('Updated')
+            return reply, request_byte_size(messages, kwargs.get('tools')) * 4 // 10, 10, 0
+
+        chat, hub, _ = self.make_chat(model)
+        self.assertEqual(chat.send('First question', message_id='first'), 'Updated')
+        _, before, after = prompts
+        self.assertNotIn('[background]', str(after))
+        self.assertIn('First question', str(after))
+        self.assertIn('Actually, send it Friday.', str(after[-1]))
+        self.assertIn(next(row for row in before if row['role'] == 'tool'), after)
+        self.assertEqual(processing.latest_read_message_id(chat), 'second')
+        steps = for_request(self.store.root, 'test', chat.turn.request_id)['steps']
+        log = self.store.read('test/context-log.jsonl')
+        self.assertEqual([row['estimated_tokens'] for row in steps],
+                         [row['estimated_input_tokens'] for row in log if row['sent']])
+
     def test_plain_followup_refits_old_history_before_next_dispatch(self):
         self.cfg = replace(self.cfg, tools={'enabled': False})
         self.cfg.provider['max_input_tokens'] = 6000

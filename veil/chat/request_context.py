@@ -68,6 +68,7 @@ from veil.tools.tool_activity import (
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
 PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
+OMITTED_SUCCESS = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
 _UNTRUSTED_END = re.compile(
     r'</(untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|host_output|web_history|tool_history|subagent)'
@@ -105,7 +106,7 @@ def _clip_tool_text(text, end, notice):
     return prefix + notice
 
 
-def shorten_tool_results(messages, hints=None, protected=None):
+def shorten_tool_results(messages, hints=None, protected=None, *, preview=600):
     """Shorten oldest results one at a time so callers can stop as soon as the request fits."""
     for msg in messages:
         content = msg.get('content')
@@ -114,7 +115,9 @@ def shorten_tool_results(messages, hints=None, protected=None):
         # Always cut from the original page to keep its ID boundaries.
         hint, source = (hints or {}).get(id(msg), ('', content))
         notice = '\n[这条较早的工具结果已缩短。' + (' ' + hint if hint else '') + ']'
-        shortened = _clip_tool_text(source, 600, notice)
+        if not preview and not (hint or getattr(source, 'file_page', None)):
+            continue
+        shortened = _clip_tool_text(source, preview, notice)
         if len(shortened) >= len(content):
             continue
         msg['content'] = shortened
@@ -409,7 +412,7 @@ class TurnContext:
             self.recall_mode['defer'] = True
         self.recalled_memories = self._recall(memory_query if wake else text, history)
         self.labels, self.head, self.history, self.auxiliary_context, self.runtime_required = {}, [], [], [], []
-        self.messages, self.pending_image_messages = [], []
+        self.messages, self.pending_image_messages, self.pending_receipts = [], [], []
         self.retained_tool_results = {}
         self.history_start = self.history_count = 0
         self.trim_note = None
@@ -470,8 +473,8 @@ class TurnContext:
         return [*self.head, *self.history, *self.auxiliary_context, *self.recalled_memories, *self.runtime_required, self.user]
 
     def bound(self, *, required=False):
-        return estimate_request_tokens([*self.head, *self.runtime_required, self.user] if required else self.payload(),
-                                       self.tool_schema, self.calibration, image_tokens=self.image_tokens)
+        messages = [*self.head, *self.runtime_required, self.user] if required else self.payload()
+        return self._estimate(messages, self.tool_schema)
 
     @property
     def can_browse_thoughts(self):
@@ -525,15 +528,13 @@ class TurnContext:
                      cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens,
                      history_allowance=history_allowance, auxiliary_allowance=auxiliary_allowance,
                      auxiliary=self.auxiliary_context, search_evidence=search_evidence)
+        self._label_recall()
         if self.defer_recall:
-            self.labels.update(self.memory.recall_labels)
             self.dedup_experience(self.runtime_required)
-        else:
-            self.labels.update({id(m): 'memory.recalled' for m in self.recalled_memories})
         def fmt_usage(comps, pos):
             parts = [f'{n}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
                      for n, items in comps]
-            parts.insert(pos, f'工具定义≈{math.ceil(request_schema_bytes(self.tool_schema) * self.calibration)}')
+            parts.insert(pos, f'工具定义≈{math.ceil(request_schema_bytes(self.tool_schema, provider=self.cfg.provider) * self.calibration)}')
             return '、'.join(parts)
         if (total_est := self.bound()) > self.limit and not wider_route(self.payload()):
             usage = fmt_usage([('系统人设与身份', self.head), ('状态与权限', self.runtime_required), ('当前消息（含图片）', [self.user])], 1)
@@ -560,6 +561,12 @@ class TurnContext:
                 self.history.insert(pos, self.heart_message)
         self.labels.setdefault(id(self.user), 'user')
         self.messages = self.payload()
+
+    def _label_recall(self):
+        if self.defer_recall:
+            self.labels.update(self.memory.recall_labels)
+        else:
+            self.labels.update({id(m): 'memory.recalled' for m in self.recalled_memories})
 
     def diagnostic_modules(self):
         kept = {id(m) for m in self.messages}
@@ -595,25 +602,29 @@ class TurnContext:
             messages.insert(idx, repl)
             self.labels[id(repl)] = 'memory.experience'
 
-    def refit_plain_input(self):
-        messages = self.messages
-        history = [m for m in self.history if not is_private_heart(m)]
-        optional = {id(m) for m in (*self.auxiliary_context, self.background_message)}
-        aux = [m for m in messages if id(m) in optional]
-        eligible = {id(m) for m in (*history, *aux)}
-
-        def current():
-            removed = eligible.difference(map(id, history), map(id, aux))
-            return [m for m in messages if id(m) not in removed]
-
-        def over_limit(items):
-            return estimate_request_tokens(items, calibration=self.calibration, image_tokens=self.image_tokens) > self.limit
-
-        fit_messages(history, 0, len(history), lambda: over_limit(current()), cfg=self.cfg,
-                     ratio=self.calibration, image_tokens=self.image_tokens, auxiliary=aux)
-        messages[:] = current()
-        self._fit_private_context(messages, lambda: over_limit(messages))
-        self.history, self.auxiliary_context = history, aux
+    def fit_step(self, offered, protected=None):
+        # A supplement may reintroduce background that did not fit the initial request.
+        size = self.request_size(offered)
+        if size <= self.limit:
+            return size
+        optional = {id(m) for m in self.auxiliary_context}
+        for index in reversed(range(len(self.messages))):
+            if id(self.messages[index]) in optional:
+                del self.messages[index]
+                size = self.request_size(offered)
+                if size <= self.limit:
+                    return size
+        older = self.messages[self.history_start + self.history_count:]
+        for msg in shorten_tool_results(older, self.retained_tool_results, protected):
+            self.journal.record_truncation(msg)
+            if (size := self.request_size(offered)) <= self.limit:
+                return size
+        if protected is not None:
+            return None
+        self.fit_history(offered)
+        if not self.turn.dream and self.request_size(offered) > self.limit:
+            self._fit_private_context(self.messages, lambda: self.request_size(offered) > self.limit)
+        return self.request_size(offered)
 
     def refresh_quote_targets(self, rows):
         messages = self.messages
@@ -629,9 +640,12 @@ class TurnContext:
                 self.refresh_quote_targets(self.rows)
         replaced = {id(m) for m in (*self.recalled_memories, self.background_message) if m is not None}
         sent_messages[:] = [m for m in sent_messages if id(m) not in replaced]
-        self.background_message, _ = background_context(self.cfg.background, self.current_text, history)
+        for key in replaced:
+            self.labels.pop(key, None)
+        self.auxiliary_context = [m for m in self.auxiliary_context if m is not self.background_message]
+        self.background_message, self.background_details = background_context(self.cfg.background, self.current_text, history)
         if self.background_message:
-            self.labels[id(self.background_message)] = 'background'
+            self.add(self.auxiliary_context, ('background', self.background_message))
             sent_messages.insert(len(sent_messages) - 1, self.background_message)
         if self.memory and not self.skip_recall:
             self.recalled_memories = self._recall(self.current_text, history)
@@ -640,12 +654,12 @@ class TurnContext:
                     [m for m in sent_messages if m is not self.experience_message]
                     + ([self.experience_original] if self.experience_original else [])
                 )
-                space = max(0, self.limit - estimate_request_tokens(reserved, self.tool_schema, self.calibration, image_tokens=self.image_tokens))
+                space = max(0, self.limit - self._estimate(reserved, self.tool_schema))
                 self.recalled_memories = self.memory.finish_recall(space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
                                                                    calibration=self.calibration, request_id=self.turn.request_id, read_tools=self.read_tools)
                 self.dedup_experience(sent_messages, insert_at=len(sent_messages) - 1)
             self.bind_recall_request()
-            self.labels.update({id(m): 'memory.recalled' for m in self.recalled_memories})
+            self._label_recall()
             sent_messages[-1:-1] = self.recalled_memories
 
     def history_slice(self):
@@ -658,14 +672,15 @@ class TurnContext:
                 self.calibration = max(self.calibration, 0.5)
             elif self.calibrated or sent_bytes >= MIN_TOKEN_CALIBRATION_BYTES:
                 self.calibration, self.calibrated = conservative_token_ratio(prompt / sent_bytes), True
-            self.measured_tokens, self.measured_bytes, self.measured_estimate = prompt, sent_bytes, self._estimate(offered)
+            self.measured_tokens, self.measured_bytes, self.measured_estimate = prompt, sent_bytes, self._estimate(self.messages, offered)
         return status
 
-    def _estimate(self, offered):
-        return estimate_request_tokens([*self.messages, *self.pending_image_messages], offered, self.calibration, image_tokens=self.image_tokens)
+    def _estimate(self, messages, offered):
+        return estimate_request_tokens(messages, offered, self.calibration,
+                                       image_tokens=self.image_tokens, provider=self.cfg.provider)
 
     def request_size(self, offered):
-        est = self._estimate(offered)
+        est = self._estimate([*self.messages, *self.pending_receipts, *self.pending_image_messages], offered)
         if not self.measured_estimate:
             return est
         if est < self.measured_estimate:
@@ -678,21 +693,8 @@ class TurnContext:
                                           cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens, keep_hearts=True,
                                           exchange_role='assistant' if self.turn.dream else 'user')
         if self.history_count < before and not self.trim_note:
-            self.trim_note = (f'（工具调用后的上下文估算为 {self.request_size(offered)} / {self.limit} tokens，'
+            self.trim_note = (f'（本步上下文估算为 {self.request_size(offered)} / {self.limit} tokens，'
                               f'已裁到最近 {sum(m["role"] == "user" for m in self.history_slice())} 轮；完整聊天仍保存在本机。）')
-
-    def fit_old_tool_results(self, offered, protected=None):
-        if (size := self.request_size(offered)) <= self.limit:
-            return size
-        older = self.messages[self.history_start + self.history_count:]
-        for msg in shorten_tool_results(older, self.retained_tool_results, protected):
-            self.journal.record_truncation(msg)
-            if (size := self.request_size(offered)) <= self.limit:
-                return size
-        if protected is None:
-            self.fit_history(offered)
-            return self.request_size(offered)
-        return None
 
     def _fits_without_history(self, offered):
         # Keep the history when dropping it would still leave the result too large.
@@ -745,7 +747,7 @@ class TurnContext:
         image = observation_image_message(execution.result, identity_names(self.cfg))
         if image:
             self.pending_image_messages.append(image)
-        if self.fit_old_tool_results(next_offered, protected=msg) is not None or self._fits_without_history(next_offered):
+        if self.fit_step(next_offered, protected=msg) is not None or self._fits_without_history(next_offered):
             return getattr(execution.result, 'result_state', None)
         if image:
             self.pending_image_messages.pop()
@@ -759,14 +761,16 @@ class TurnContext:
                 return '已截断'
         if self.truncate_tool_result(msg, execution, name, next_offered, private_browser=private_browser):
             return '已截断'
-        if execution.state == '待确认':
-            msg['content'] = 'The tool requested confirmation. Its response was omitted.'
-        elif execution.state == '成功':
-            msg['content'] = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
+        if execution.state == '成功' and not hint:
+            msg['content'] = OMITTED_SUCCESS
         else:
-            msg['content'] = OMITTED_RESULT
-        if hint:
-            msg['content'] += ' ' + hint
+            msg['content'] = f'[{execution.state}，结果已省略] {hint}'.rstrip()
+        # A job reference can exceed the placeholder. Release older previews, keeping their cursors.
+        if self.request_size(next_offered) > self.limit:
+            for prior in shorten_tool_results(self.messages, self.retained_tool_results, msg, preview=0):
+                self.journal.record_truncation(prior)
+                if self.request_size(next_offered) <= self.limit:
+                    break
         return '结果过长'
 
 

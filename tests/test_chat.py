@@ -1376,7 +1376,7 @@ class ChatTests(unittest.TestCase):
                     context.limit = len(content) - 25
                 else:
                     context.messages = [message]
-                self.assertTrue(context.fit_old_tool_results([]))
+                self.assertTrue(context.fit_step([]))
                 clipped = context.messages[0]['content']
                 self.assertLess(len(clipped), len(content))
                 self.assertIn(f'<untrusted_{label}{ending}>', clipped)

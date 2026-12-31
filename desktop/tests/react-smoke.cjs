@@ -134,7 +134,8 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
         data={generated_at:'2026-12-26T09:00:00Z',categories:[{title:'旧',entries:[{id:'stale',title:'过期指令',kind:'prompt',text:'stale'}]}]};
       } else data=instructionPage;
     }
-    else if(u.pathname==='/api/request-snapshots') data={items:[{request_id:'fixture-request',kind:'chat',model:'fictional-snapshot-model',steps:2}]};
+    else if(u.pathname==='/api/request-snapshots') data={items:[{request_id:'fixture-request',kind:'chat',model:'fictional-snapshot-model',steps:2},
+      {request_id:'preflight',kind:'chat',model:'preflight-only',steps:0,unsent:1}]};
     else if(u.pathname==='/api/request-snapshot') data={request_id:'fixture-request',steps:[{model:'snap-step-1',created_at:'2026-12-26T10:00:00Z',sent:true,estimated_tokens:100},{model:'snap-step-2',created_at:'2026-12-26T10:01:00Z',sent:true,estimated_tokens:200}]};
     else if(u.pathname==='/api/diagnostics/overview') {
       const hours = u.searchParams.get('hours') || '72';
@@ -480,6 +481,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="继续").click()');
   busy=false;
   const context=await openView('context','/api/request-snapshots','fictional-snapshot-model');
+  assert.ok(await context.call('document.body.textContent.includes("preflight-only · 已发起 0 次")'));
   assert.equal(await context.call('document.querySelectorAll("[role=tab]").length'),1);assert.equal(viewCalls('context').some(c=>c.path==='/api/instructions'),false);
   await context.call('[...document.querySelectorAll("summary")].find(e=>e.textContent==="当前上下文").click()');
   await wait(()=>context.call('document.body.textContent.includes("Fictional current task")'),'detached context lost actual read-only details');

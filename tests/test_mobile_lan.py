@@ -1196,6 +1196,12 @@ class MobileLanTest(TestCase):
                     expect(page.get_by_text('tile41', exact=True)).to_be_visible()
                     page.wait_for_function("""(h)=>Math.abs(document.querySelector('div[style*="--phone-keyboard-height"]').getBoundingClientRect().height-h)<2""", arg=keyboard)
                     self.assertAlmostEqual(box.bounding_box()['y'], before, delta=4)
+                    sent_texts = []
+                    def record_send(request):
+                        if request.url.endswith('/api/send'):
+                            sent_texts.append(request.post_data_json['text'])
+
+                    page.on('request', record_send)
                     page.get_by_text('tile41', exact=True).click()
                     page.get_by_text('tile40', exact=True).click()
                     expect(more).to_have_attribute('aria-expanded', 'true')
@@ -1204,9 +1210,9 @@ class MobileLanTest(TestCase):
                     box.fill('fixture phone message')
                     page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
-                    with page.expect_request(lambda request: request.url.endswith('/api/send')) as sent:
+                    with page.expect_request(lambda r: r.url.endswith('/api/send') and len(sent_texts) == 3):
                         page.get_by_role('button', name='发送', exact=True).tap()
-                    self.assertEqual(sent.value.post_data_json['text'], 'fixture phone message')
+                    self.assertEqual(sent_texts, ['[表情包：test/tile41]', '[表情包：test/tile40]', 'fixture phone message'])
                     expect(box).to_be_focused()
                     expect(box).to_have_value('')
                     # iOS can dismiss its keyboard without blurring the focused textarea.

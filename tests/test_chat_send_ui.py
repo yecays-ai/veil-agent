@@ -1288,13 +1288,14 @@ class ChatSendUITests(unittest.TestCase):
                               [(e.get('kind'), e.get('message_id')) for e in fixture.hub.events[-12:]],
                               page.locator('[data-message-id]').last.inner_text())
                         raise
-                    expect(cross.get_by_text('已读', exact=True)).to_be_visible()
+                    expect(cross.get_by_text('已送达', exact=True)).to_be_visible()
                     expect(page.locator('[data-mode=stop]')).to_be_visible()
                     users = [row for row in fixture.store.read('test/chat.jsonl') if row.get('role') == 'user']
                     reply.set()
                     expected = ['[图片]', 'Image sent first', 'Text sent second', 'Later from the other device']
                     self.assertEqual([row['content'] for row in users], expected)
                     expect(page.get_by_text('A fictional reply', exact=True).first).to_be_visible()
+                    expect(cross.get_by_text('已读', exact=True)).to_be_visible()
                     expect(page.locator('.typing-indicator')).to_have_count(0)
                     for i in range(12):
                         fixture.hub.push('trace', f'Fixture tool {i}', trace='tool', request_id='long-trace')
@@ -1411,7 +1412,8 @@ class ChatSendUITests(unittest.TestCase):
                            for part in msg['content'] if part.get('type')=='input_audio']
                     self.assertEqual([base64.b64decode(part['input_audio']['data']) for part in parts],[raw])
                     balloon = page.locator('[data-message-id]').filter(has=page.locator('[data-voice-clock]')).last
-                    expect(balloon.get_by_text('已读', exact=True)).to_be_visible()
+                    expect(balloon.get_by_text('已送达', exact=True)).to_be_visible()
+                    expect(page.locator('[data-mode=stop]')).to_be_visible()
                     release.set()
                     expect(balloon.get_by_text('已读', exact=True)).to_be_visible()
                     expect(page.locator('.typing-indicator')).to_have_count(0)

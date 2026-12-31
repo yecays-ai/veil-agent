@@ -161,7 +161,7 @@ class ModelSettingsTests(unittest.TestCase):
             with clients, patch('veil.core.chatgpt_plan.access_token', return_value='fixture'):
                 for code, failure in [(SubscriptionLimit.code, SubscriptionLimit), ('other', RateLimitError)]:
                     error = RateLimitError('limit', response=response, body={'code': code})
-                    with patch('veil.core.model_client._call_plan', side_effect=error), self.assertRaises(failure):
+                    with patch('veil.core.model_client._call_responses', side_effect=error), self.assertRaises(failure):
                         call_model(call, [{'role': 'user', 'content': 'test'}], cfg, 'peter')
             self.assertNotIn('VEIL_KEY_', (self.root / '.env').read_text())
             with self.assertRaises(SettingsError):
@@ -213,7 +213,7 @@ class ModelSettingsTests(unittest.TestCase):
 
     def test_chatgpt_subscription_translates_function_calls_and_completion(self):
         from types import SimpleNamespace
-        from veil.core.model_client import _call_plan
+        from veil.core.model_client import _call_responses
 
         final = SimpleNamespace(output_text='Fixture answer',
                                 output=[SimpleNamespace(type='function_call', call_id='call_test', name='lookup', arguments='{}')],
@@ -227,16 +227,183 @@ class ModelSettingsTests(unittest.TestCase):
         messages = [{'role': 'system', 'content': 'Fixture persona'}, {'role': 'user', 'content': 'Read data'},
                     {'role': 'assistant', 'tool_calls': [{'id': 'call_old', 'function': {'name': 'lookup', 'arguments': '{}'}}]},
                     {'role': 'tool', 'tool_call_id': 'call_old', 'content': 'fixture result'}]
-        result = _call_plan(client, 'gpt-6.3-astra', messages, tools, {}, want_message=True, detail=True)
+        result = _call_responses(client, 'gpt-6.3-astra', messages, tools, {}, want_message=True, detail=True)
         self.assertEqual(result[0].tool_calls[0].function.name, 'lookup')
         self.assertEqual(result[1:3], (32, 8))
         payload = client.responses.create.call_args.kwargs
         self.assertFalse(payload['store'])
         self.assertTrue(payload['stream'])
-        self.assertEqual(payload['input'][0]['type'], 'additional_tools')
-        self.assertEqual(payload['input'][1]['role'], 'developer')
-        self.assertEqual(payload['input'][-1], {'type': 'function_call_output', 'call_id': 'call_old', 'output': 'fixture result'})
+        self.assertEqual(payload['input'][-1]['type'], 'additional_tools')
+        self.assertEqual(payload['input'][0]['role'], 'developer')
+        self.assertEqual(payload['input'][-2], {'type': 'function_call_output', 'call_id': 'call_old', 'output': 'fixture result'})
 
+
+    def test_official_responses_replays_reasoning_only_on_the_same_tool_route(self):
+        from veil.core.model_request import _portable_history
+        from veil.system.request_snapshots import for_request
+
+        path = self.root / 'characters/test/character.toml'
+        path.write_text(TOML.replace('fake-model', 'future-model').replace('example.invalid', 'api.openai.com')
+                        .replace('6000', '32000') + '\n[tools]\nenabled = true\nmax_steps = 2\n', encoding='utf-8')
+        cfg = load_character(self.root, 'test')
+        store = Store(self.root / 'data')
+        requests = []
+        reasoning = {'type': 'reasoning', 'id': 'rs_1', 'summary': [], 'encrypted_content': 'opaque-fixture'}
+        later_reasoning = {'type': 'reasoning', 'id': 'rs_2', 'summary': [], 'encrypted_content': 'opaque-later'}
+        lookup = {'type': 'function_call', 'id': 'fc_1', 'call_id': 'call_1',
+                  'name': 'patch_notes', 'arguments': '{}', 'status': 'completed'}
+
+        def transport(request):
+            self.assertEqual(request.url.path, '/v1/responses')
+            body = _request_payload(request)
+            requests.append(body)
+            first = len(requests) == 1
+            text = 'Checking.<heart>Private' if first else 'Finished.'
+            message = {'type': 'message', 'role': 'assistant', 'id': f'msg_{len(requests)}', 'status': 'completed',
+                       'phase': 'commentary' if first else 'final_answer',
+                       'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
+            continued = {**message, 'id': 'msg_continued',
+                         'content': [{'type': 'output_text', 'text': ' fixture.</heart>More.', 'annotations': []}]}
+            progress = {**message, 'id': 'msg_update', 'phase': 'commentary',
+                        'content': [{'type': 'output_text', 'text': 'Still checking.', 'annotations': []}]}
+            result = {'id': 'resp_1', 'object': 'response', 'model': body['model'], 'status': 'completed',
+                      'output': [reasoning, message, later_reasoning, continued, lookup] if first else [progress, message],
+                      'usage': {'input_tokens': 4500, 'output_tokens': 12, 'total_tokens': 4512,
+                                'input_tokens_details': {'cached_tokens': 40}, 'output_tokens_details': {'reasoning_tokens': 3}}}
+            event = json.dumps({'type': 'response.completed', 'sequence_number': 1, 'response': result})
+            return httpx.Response(200, headers={'Content-Type': 'text/event-stream'}, text=f'data: {event}\n\n')
+
+        clients, model = make_model(self.root, cfg)
+        chat = Chat(cfg, store, Budget(store), model, output=lambda _: None)
+        with clients, patch('veil.core.model_client.connection_pool',
+                            return_value=httpx.Client(transport=httpx.MockTransport(transport))):
+            self.assertEqual(chat.send('Check the notes.', message_id='source'), 'Finished.')
+            snapshots = for_request(store.root, 'test', chat.turn.request_id)
+            self.assertEqual(chat.send('Next question.'), 'Finished.')
+        first, second, fresh = requests
+        self.assertFalse(first['store'])
+        self.assertEqual(first['max_output_tokens'], 50)
+        self.assertNotIn('previous_response_id', second)
+        self.assertEqual(len(snapshots['steps']), 2)
+        self.assertEqual(store.read('test/context-log.jsonl')[-1]['cached_tokens'], 40)
+        self.assertTrue(any(t['name'] == 'patch_notes' for t in first['input'][-1]['tools']))
+        self.assertEqual(second['tool_choice'], 'none')
+        items = second['input']
+        idx = items.index(reasoning)
+        self.assertEqual(items[:idx], first['input'])
+        self.assertEqual(items[idx + 1], {'role': 'assistant', 'content': 'Checking.', 'phase': 'commentary'})
+        self.assertEqual(items[idx + 2], later_reasoning)
+        self.assertEqual(items[idx + 3], {'role': 'assistant', 'content': 'More.', 'phase': 'commentary'})
+        self.assertNotIn('Private fixture.', str(second))
+        self.assertEqual(items[idx + 4], lookup)
+        self.assertEqual(items[idx + 5]['call_id'], 'call_1')
+        self.assertEqual(items[idx + 5]['type'], 'function_call_output')
+        self.assertTrue(items[idx + 6]['content'].startswith('Tool steps are finished.'))
+        self.assertNotIn('opaque-fixture', str((fresh, snapshots, store.read(chat.path))))
+        self.assertNotIn('response_items', _portable_history([{'role': 'assistant', 'response_items': items}])[0])
+
+    def test_responses_private_note_crosses_final_phase_with_or_without_tools(self):
+        path = self.root / 'characters/test/character.toml'
+
+        def transport(request):
+            body = _request_payload(request)
+            messages = [
+                {'type': 'message', 'id': f'msg_{i}', 'role': 'assistant', 'status': 'completed',
+                 'phase': phase, 'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
+                for i, (phase, text) in enumerate([
+                    ('commentary', 'Checking.<heart>Private'),
+                    ('final_answer', ' fixture.</heart>Done.'),
+                ])
+            ]
+            response = {'id': 'resp_fixture', 'object': 'response', 'model': body['model'], 'status': 'completed',
+                        'output': messages, 'usage': {'input_tokens': 200, 'output_tokens': 12, 'total_tokens': 212}}
+            event = json.dumps({'type': 'response.completed', 'sequence_number': 1, 'response': response})
+            return httpx.Response(200, headers={'Content-Type': 'text/event-stream'}, text=f'data: {event}\n\n')
+
+        for enabled in (True, False):
+            with self.subTest(tools=enabled):
+                path.write_text(TOML.replace('fake-model', 'future-model').replace('example.invalid', 'api.openai.com')
+                                .replace('6000', '32000') + f'\n[tools]\nenabled = {str(enabled).lower()}\nmax_steps = 2\n',
+                                encoding='utf-8')
+                cfg = load_character(self.root, 'test')
+                store = Store(self.root / f'data-{enabled}')
+                clients, model = make_model(self.root, cfg)
+                chat = Chat(cfg, store, Budget(store), model, output=lambda _: None)
+                with clients, patch('veil.core.model_client.connection_pool',
+                                    return_value=httpx.Client(transport=httpx.MockTransport(transport))):
+                    self.assertEqual(chat.send('Check the notes.'), 'Done.')
+                self.assertEqual(chat.history_events[-1]['heart_note'], 'Private fixture.')
+
+    def test_nested_private_note_replay_keeps_public_prefix(self):
+        from veil.chat.reply_text import separate_heart_parts
+
+        parts = ['Hi <heart>one', '<heart>two</heart> Bye']
+        self.assertEqual(separate_heart_parts(None, parts), ['Hi', ''])
+        nested = '<heart>outer <heart>inner</heart> still private</heart>'
+        self.assertEqual(separate_heart_parts(None, ['Hi ' + nested, nested]), ['Hi', ''])
+        parts = ['  <hea', 'rt>secret</heart> A ', ' B ', '<heart/>  ']
+        self.assertEqual(separate_heart_parts(None, parts), ['', 'A ', ' B', ''])
+
+    def test_responses_tool_discovery_replays_declarations_in_place(self):
+        from veil.core.model_client import _call_responses
+
+        schema = [{'type': 'function', 'function': {'name': name, 'description': name, 'parameters': {'type': 'object'}}}
+                  for name in ('expand_capability', 'lookup')]
+        for cap in (None, 50):
+            with self.subTest(max_output_tokens=cap):
+                requests = []
+
+                def transport(request):
+                    body = _request_payload(request)
+                    requests.append(body)
+                    n = len(requests)
+                    items = [{'type': 'reasoning', 'id': f'rs_{n}', 'summary': [], 'encrypted_content': f'opaque-{n}'},
+                             {'type': 'function_call', 'id': f'fc_{n}', 'call_id': f'call_{n}',
+                              'name': 'expand_capability' if n == 1 else 'lookup', 'arguments': '{}', 'status': 'completed'}]
+                    if n == 3:
+                        items = [{'type': 'message', 'id': 'msg_3', 'role': 'assistant', 'status': 'completed',
+                                  'phase': 'final_answer', 'content': [{'type': 'output_text', 'text': 'Done.', 'annotations': []}]}]
+                    response = {'id': f'resp_{n}', 'object': 'response', 'model': body['model'], 'status': 'completed',
+                                'output': items, 'usage': {'input_tokens': 100, 'output_tokens': 10, 'total_tokens': 110}}
+                    event = json.dumps({'type': 'response.completed', 'sequence_number': 1, 'response': response})
+                    return httpx.Response(200, headers={'Content-Type': 'text/event-stream'}, text=f'data: {event}\n\n')
+
+                messages = [{'role': 'user', 'content': 'Find the answer.'}]
+                with OpenAI(api_key='fixture', http_client=httpx.Client(transport=httpx.MockTransport(transport))) as client:
+                    for offered in (schema[:1], schema, None):
+                        reply, *_ = _call_responses(client, 'gpt-6.3-astra', messages, offered, {},
+                                                   want_message=True, detail=True, max_output_tokens=cap)
+                        if reply.tool_calls:
+                            messages.extend([reply.model_dump(), {'role': 'tool', 'tool_call_id': reply.tool_calls[0].id, 'content': 'result'}])
+                first, second, third = requests
+                self.assertEqual(second['input'][:len(first['input'])], first['input'])
+                self.assertEqual(third['input'][:len(second['input'])], second['input'])
+                self.assertEqual([tool['name'] for tool in second['input'][-1]['tools']], ['lookup'])
+                self.assertEqual(second['input'][-2]['type'], 'function_call_output')
+                self.assertEqual(third['tool_choice'], 'none')
+                self.assertEqual(reply.content, 'Done.')
+
+    def test_official_responses_too_small_output_is_not_sent(self):
+        from veil.core.agent_types import RequestNotSent
+        from veil.core.model_client import call_model
+
+        path = self.root / 'characters/test/character.toml'
+        path.write_text(TOML.replace('fake-model', 'future-model').replace('example.invalid', 'api.openai.com')
+                        .replace('max_output_tokens = 50', 'max_output_tokens = 10').replace('6000', '32000')
+                        + '\n[tools]\nenabled = true\nmax_steps = 4\n', encoding='utf-8')
+        cfg = load_character(self.root, 'test')
+        store = Store(self.root / 'data')
+        clients, model = make_model(self.root, cfg)
+        chat = Chat(cfg, store, Budget(store), model, output=lambda _: None)
+        transport = Mock(side_effect=AssertionError('Invalid Responses request was sent'))
+        with clients, patch('veil.core.model_client.connection_pool',
+                            return_value=httpx.Client(transport=httpx.MockTransport(transport))):
+            with self.assertRaises(BudgetExceeded):
+                chat.send('Synthetic check', message_id='source')
+            with self.assertRaises(RequestNotSent):
+                call_model(model, [{'role': 'user', 'content': 'Synthetic check'}], cfg, 'peter')
+        transport.assert_not_called()
+        self.assertFalse(any(row.get('type') == 'dispatch' for row in store.read('costs.jsonl')))
 
     def add_relay(self, per_call=True):
         cfg = load_character(self.root, 'test')
