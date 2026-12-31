@@ -5,8 +5,6 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from veil.core.agent_types import identity_fields, semantic_role
-
 HISTORY_FIELDS = ('title', 'content', 'date', 'time', 'state')
 
 SCHEMA = """
@@ -34,7 +32,7 @@ def record(db, key):
     if not isinstance(key, str):
         raise ValueError('invalid record id')
     found = db.execute('SELECT body FROM records WHERE id=?', (key,)).fetchone()
-    return identity_fields(json.loads(found[0])) if found else None
+    return json.loads(found[0]) if found else None
 
 
 def save_check(db, entry):
@@ -46,7 +44,7 @@ def save_check(db, entry):
 def save_reminder(db, event):
     missed = event.get('time') if event.get('outcome') == 'missed' and event['status'] == 'processed' else None
     db.execute('INSERT OR REPLACE INTO reminders VALUES (?,?,?,?)',
-               (event['id'], event.get('schedule_revision') or event['revision'], event['status'], missed))
+               (event['id'], event['schedule_revision'], event['status'], missed))
 
 
 def save_undo(db, token, before, after, at):
@@ -66,7 +64,7 @@ def save_undo(db, token, before, after, at):
         if len(history) == 50 and 'history' not in previous:
             previous['evicted'] = history[0]
     db.execute('INSERT INTO undo VALUES (?,?,?,?,?)',
-               (token, stamp + 86400, after['id'], after.get('revision', 0), json.dumps(previous, ensure_ascii=False)))
+               (token, stamp + 86400, after['id'], after['revision'], json.dumps(previous, ensure_ascii=False)))
 
 
 class CalendarDB:
@@ -93,8 +91,11 @@ class CalendarDB:
                             if sql.strip():
                                 db.execute(sql)
                         import_legacy(self.path.parent, db)
-                        db.execute('PRAGMA user_version=1')
-                    elif version != 1:
+                    if version in (0, 1):
+                        from veil.life.calendar_import import normalize_calendar
+                        normalize_calendar(db)
+                        db.execute('PRAGMA user_version=2')
+                    elif version != 2:
                         raise ValueError('Unsupported calendar database version')
                     self._active = db
                     try:
@@ -111,7 +112,7 @@ class CalendarDB:
         sql = 'SELECT body FROM records ORDER BY rowid' if history else (
             "SELECT json_remove(body, '$.history') FROM records ORDER BY rowid")
         with self.transaction() as db:
-            return [identity_fields(json.loads(body)) for body, in db.execute(sql)]
+            return [json.loads(body) for body, in db.execute(sql)]
 
     def periods(self):
         with self.transaction() as db:
@@ -137,26 +138,26 @@ class CalendarDB:
                 params.append(record_id)
             days = {}
             for day, key, body in db.execute(sql, params):
-                days.setdefault(day, {})[key] = identity_fields(json.loads(body))
+                days.setdefault(day, {})[key] = json.loads(body)
             return {'started': started and started[0], 'days': days}
 
     def moods(self):
         with self.transaction() as db:
-            return {day: {semantic_role(k): v for k, v in json.loads(body).items()}
-                    for day, body in db.execute('SELECT day,body FROM moods')}
+            return {day: json.loads(body) for day, body in db.execute('SELECT day,body FROM moods')}
 
     def _write_mood(self, day, person, emoji, stamp):
         with self.transaction() as db:
             found = db.execute('SELECT body FROM moods WHERE day=?', (day,)).fetchone()
-            people = json.loads(found[0]) if found else {}
-            slot = {k: v for k, v in people.items() if semantic_role(k) != person}
+            slot = json.loads(found[0]) if found else {}
             if emoji:
                 slot[person] = {'emoji': emoji, 'at': stamp}
+            else:
+                slot.pop(person, None)
             if slot:
                 db.execute('INSERT OR REPLACE INTO moods VALUES (?,?)', (day, json.dumps(slot)))
             else:
                 db.execute('DELETE FROM moods WHERE day=?', (day,))
-            return {semantic_role(k): v for k, v in slot.items()}
+            return slot
 
     def _undo(self, undo_id, stamp):
         with self.transaction() as db:
@@ -166,7 +167,7 @@ class CalendarDB:
                 raise ValueError('undo expired')
             key, revision, previous = entry
             current = record(db, key)
-            if not current or current.get('revision', 0) != revision:
+            if not current or current['revision'] != revision:
                 raise ValueError('record changed since automatic update')
             before = json.loads(previous)
             if before:
@@ -194,14 +195,13 @@ class CalendarDB:
 def reminder_candidates(db, through):
     candidates = db.execute("""
         SELECT r.body, m.status FROM records AS r
-        LEFT JOIN reminders AS m ON m.id=r.id AND m.schedule=coalesce(
-            json_extract(r.body,'$.reminder_revision'),json_extract(r.body,'$.updated_at'))
+        LEFT JOIN reminders AS m ON m.id=r.id AND m.schedule=json_extract(r.body,'$.reminder_revision')
         WHERE json_extract(r.body,'$.remind') = 1 AND json_extract(r.body,'$.state') = 'active'
           AND json_extract(r.body,'$.date') <= ? AND m.status IS NOT 'processed'
         ORDER BY json_extract(r.body,'$.date'), r.rowid
     """, (through,))
     for body, status in candidates:
-        yield identity_fields(json.loads(body)), status
+        yield json.loads(body), status
 
 
 def replace_period(db, previous, period):

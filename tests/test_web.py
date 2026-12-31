@@ -866,7 +866,7 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.call('/api/life', {**args, 'state': 'active'})[0], 400)
             args['expected_revision'] = payload['records'][0]['revision']
             self.assertEqual(self.call('/api/life', {**args, 'state': 'active'})[0], 200)
-            self.assertEqual(chat.life_records.invoke({'action': 'followup', 'id': key, 'date': '2026-12-25', 'followup_status': 'completed'})[1], '成功')
+            self.assertEqual(chat.life_records.invoke({'action': 'followup', 'id': key, 'occurrence_day': '2026-12-25', 'followup_status': 'completed'})[1], '成功')
             payload = self.call('/api/life')[1]
             self.assertEqual(payload['daily_checks']['days']['2026-12-25'][key]['state'], 'completed')
             notices = [e for e in self.hub.events if e.get('kind') == 'notice' and e.get('life_id') == key]
@@ -980,7 +980,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('/api/life')[1]['records'][0]['replies'], sticky['replies'])
 
         reply_id = sticky['replies'][0]['id']
-        archived = {'content': 'Old reply without an ID.', 'at': '2025-12-31T12:00:00+00:00'}
+        archived = {'id': 'legacy-0', 'content': 'Old reply with a migrated ID.', 'at': '2025-12-31T12:00:00+00:00'}
         rows = chat.life_records.read()
         rows[0]['replies'].insert(0, archived)
         from veil.life.calendar_db import save_record
@@ -1007,7 +1007,7 @@ class WebTests(unittest.TestCase):
         chat.send('Withdraw only the newer reply.')
         visible, = self.call('/api/life')[1]['records']
         self.assertEqual(visible['content'], 'A message on the fridge')
-        self.assertEqual(visible['replies'], [{**archived, 'id': 'legacy-0'}])
+        self.assertEqual(visible['replies'], [archived])
         self.assertGreater(visible['revision'], sticky['revision'])
         kept = chat.life_records.read()[0]['replies']
         self.assertEqual(kept[1]['content'], 'I found your note.')

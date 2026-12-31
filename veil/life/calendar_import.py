@@ -3,7 +3,7 @@ import json
 from datetime import datetime
 from hashlib import sha256
 
-from veil.core.agent_types import identity_fields
+from veil.core.agent_types import identity_fields, semantic_role
 from veil.life.calendar_db import (
     record,
     save_check,
@@ -15,6 +15,61 @@ from veil.life.calendar_db import (
 SOURCES = ('life-records.json', 'life-moods.json', 'life-daily-checks.jsonl',
            'calendar-reminders.jsonl', 'calendar-daily-reminders.jsonl', 'calendar-daily-hints.jsonl',
            'calendar-agreements.jsonl', 'life-records-deleted.jsonl', 'calendar-settings.json')
+
+
+def _normalize(row):
+    row = identity_fields(row)
+    row.setdefault('revision', 0)
+    if type(row['revision']) is not int or row['revision'] < 0:
+        raise ValueError('Invalid calendar revision')
+    if not row.get('reminder_revision'):
+        row['reminder_revision'] = row.get('updated_at')
+    if not row['reminder_revision'] or not row.get('kind'):
+        raise ValueError('Missing calendar kind or timestamp')
+    row.setdefault('repeat', 'none')
+    row.setdefault('remind', False)
+    row.setdefault('remind_before', 0)
+    row.pop('auto_recorded', None)
+    if row['kind'] == 'sticky':
+        replies = row.setdefault('replies', [])
+        for index, reply in enumerate(replies):
+            # Preserve the IDs already shown in chat, including withdrawn slots.
+            if not reply.get('id'):
+                reply['id'] = f'legacy-{index}'
+        if len({r['id'] for r in replies}) != len(replies):
+            raise ValueError('Duplicate sticky reply ID')
+    return row
+
+
+def normalize_calendar(db):
+    """Normalize both initial imports and v1 databases in the schema transaction."""
+    for key, body in db.execute('SELECT id,body FROM records').fetchall():
+        row = json.loads(body)
+        if row['kind'] == 'diary':
+            db.execute('CREATE TABLE IF NOT EXISTS archived_diary(id TEXT PRIMARY KEY, body TEXT NOT NULL)')
+            db.execute('INSERT INTO archived_diary VALUES (?,?)', (key, body))
+            db.execute('DELETE FROM records WHERE id=?', (key,))
+            db.execute('DELETE FROM undo WHERE id=?', (key,))
+        else:
+            row.setdefault('time', '')
+            save_record(db, _normalize(row))
+    for token, body in db.execute('SELECT token,previous FROM undo').fetchall():
+        previous = json.loads(body)
+        if previous:
+            # Undo payloads omit fields recovered from the latest history entry.
+            previous = _normalize(previous)
+            if 'evicted' in previous:
+                previous['evicted'] = identity_fields(previous['evicted'])
+            db.execute('UPDATE undo SET previous=? WHERE token=?', (json.dumps(previous), token))
+    for day, body in db.execute('SELECT day,body FROM moods').fetchall():
+        slots = json.loads(body)
+        normalized = {semantic_role(k): v for k, v in slots.items()}
+        if len(slots) != len(normalized):
+            raise ValueError('Conflicting calendar mood owners')
+        db.execute('UPDATE moods SET body=? WHERE day=?', (json.dumps(normalized), day))
+    for day, key, body in db.execute('SELECT day,id,body FROM checks').fetchall():
+        entry = identity_fields(json.loads(body))
+        db.execute('UPDATE checks SET body=? WHERE day=? AND id=?', (json.dumps(entry), day, key))
 
 
 def import_legacy(root, db):
@@ -54,6 +109,8 @@ def import_legacy(root, db):
             db.execute('INSERT INTO deleted VALUES (?)', (json.dumps(item),))
         for event in entries('calendar-reminders.jsonl'):
             if event.get('status') in ('claimed', 'processed'):
+                if not event.get('schedule_revision'):
+                    event['schedule_revision'] = event['revision']
                 save_reminder(db, event)
         for kind, name in [('wake', 'calendar-daily-reminders.jsonl'), ('hint', 'calendar-daily-hints.jsonl')]:
             for item in entries(name):
@@ -64,7 +121,9 @@ def import_legacy(root, db):
                 db.execute('DELETE FROM undo WHERE token=?', (item['undone'],))
             elif item.get('undo_id') and item.get('after'):
                 after = item['after']
-                if record(db, after['id']) == identity_fields(after):
+                current = record(db, after['id'])
+                if current and identity_fields(current) == identity_fields(after):
+                    after.setdefault('revision', 0)
                     save_undo(db, item['undo_id'], item.get('before'), after, item['at'])
         db.execute('DELETE FROM undo WHERE expires < ?', (datetime.now().timestamp(),))
         started = None

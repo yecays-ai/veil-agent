@@ -6,7 +6,7 @@ export type Kind = "event" | "note" | "plan" | "deadline" | "sticky";
 export type OwnerFilter = "all" | "user" | "character";
 export type Row = {
   id: string;
-  revision?: number;
+  revision: number;
   kind: Kind;
   title: string;
   content: string;
@@ -22,13 +22,12 @@ export type Row = {
   archived?: boolean;
   remind?: boolean;
   remind_before?: number;
-  replies?: { id?: string; at: string; content: string }[];
+  replies?: { id: string; at: string; content: string }[];
   source?: string;
   created_at?: string;
   updated_at?: string;
   completed_at?: string;
   mood?: string;
-  auto_recorded?: boolean;
   reminder_missed?: string;
   history?: { at: string; by: string; title: string; content?: string; date?: string; time?: string; state: string }[];
   progress?: { time: string; text: string }[];
@@ -100,7 +99,7 @@ export function todoCanToggle(row: Row, selected: string) {
 }
 
 export function recordTarget(row: Row) {
-  return { id: row.id, expected_revision: row.revision ?? 0 };
+  return { id: row.id, expected_revision: row.revision };
 }
 
 export function todoToggleBody(row: Row, selected: string, done: boolean) {

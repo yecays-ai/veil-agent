@@ -33,7 +33,7 @@ LIFE_TOOL = SimpleNamespace(
     description=(
         'List or history(id) by offset/limit. Cross-turn edits need expected_revision. Delete own only. '
         'Event time enables reminder. Daily occurrence_day: today or yesterday before 06:00. '
-        'Weekly followup today/yesterday, zoned snooze. Period read-only. Empty mood clears.'
+        'Weekly followup occurrence_day today/yesterday, zoned snooze. Period read-only. Empty mood clears.'
     ),
     inputSchema={
         'type': 'object',
@@ -124,7 +124,7 @@ def occurrence(row, today, checks, at):
 
 
 def _check_revision(row, expected):
-    if expected is not None and (type(expected) is not int or not row or row.get('revision', 0) != expected):
+    if expected is not None and (type(expected) is not int or not row or row['revision'] != expected):
         raise ValueError('这条记录已更新，请重新打开后再操作。')
 
 
@@ -139,7 +139,7 @@ def effective(row, today=None, checks=None):
     if entry['state'] == 'completed':
         return {**row, 'state': 'completed', 'completed_at': entry['at']}
     if row.get('state') == 'completed':
-        return {**row, 'state': 'active', 'completed_at': None, 'last_completed_at': row.get('completed_at')}
+        return {**row, 'state': 'active', 'completed_at': None}
     return row
 
 
@@ -318,7 +318,7 @@ class LifeRecords(CalendarDB):
         done_at = (entry['at'] if before == 'completed' else stamp) if state == 'completed' else None
         if changed:
             # A late check belongs only to its day. Preserve today's state, author and timestamp.
-            saved = {**prior, 'revision': prior.get('revision', 0) + 1}
+            saved = {**prior, 'revision': prior['revision'] + 1}
             save_record(db, saved)
             self._log_check(saved, state, actor, stamp, day=day)
         else:
@@ -398,7 +398,7 @@ class LifeRecords(CalendarDB):
 
         row = {
             'id': body.get('id') or body.get('create_id') or secrets.token_hex(12),
-            'revision': previous.get('revision', 0) + 1,
+            'revision': prior['revision'] + 1 if prior else 1,
             'kind': kind,
             'title': title.strip(),
             'content': content,
@@ -407,8 +407,7 @@ class LifeRecords(CalendarDB):
             'state': state,
             'mood': previous.get('mood', ''),
             'repeat': repeat,
-            'reminder_revision': stamp if schedule_changed else prior.get('reminder_revision', prior.get('updated_at')),
-            **({'auto_recorded': True} if previous.get('auto_recorded') else {}),
+            'reminder_revision': stamp if schedule_changed else prior['reminder_revision'],
             'created_at': previous.get('created_at', stamp),
             'created_by': previous.get('created_by', actor),
             'updated_at': stamp,
@@ -416,8 +415,8 @@ class LifeRecords(CalendarDB):
             'history': history[-50:],
             'completed_at': completed_at,
         }
-        if kind == 'sticky' and 'replies' in previous:
-            row['replies'] = previous['replies']
+        if kind == 'sticky':
+            row['replies'] = prior['replies'] if prior else []
         return row
 
     def _notify_record_change(self, prior, row, actor, undo_id=None):
@@ -456,7 +455,7 @@ class LifeRecords(CalendarDB):
             through = (current.date() + timedelta(days=1)).isoformat()
             for row, status in reminder_candidates(db, through):
                 revision = row.get('updated_at')
-                schedule_revision = row.get('reminder_revision', revision)
+                schedule_revision = row['reminder_revision']
                 try:
                     starts = datetime.fromisoformat(f"{row['date']}T{row['time']}").replace(tzinfo=current.tzinfo)
                     due = starts - timedelta(minutes=row.get('remind_before', 0))
@@ -489,7 +488,7 @@ class LifeRecords(CalendarDB):
         with self.transaction() as db:
             row = record(db, event.get('id'))
         if (not row or row.get('kind') != 'event' or row.get('state') != 'active' or not row.get('remind')
-                or row.get('reminder_revision', row.get('updated_at')) != event.get('schedule_revision')
+                or row['reminder_revision'] != event.get('schedule_revision')
                 or any(row.get(k) != event.get(k) for k in ('date', 'time', 'remind_before'))):
             return None
         return {
@@ -595,14 +594,8 @@ class LifeRecords(CalendarDB):
         return self._write_mood(day, person, emoji, now())
 
     @staticmethod
-    def _sticky_replies(row):
-        # Old replies never had an ID. Removal retains the original slot, so these IDs stay stable.
-        return [{**reply, 'id': reply.get('id') or f'legacy-{index}'}
-                for index, reply in enumerate(row.get('replies', []))]
-
-    @classmethod
-    def visible_sticky_replies(cls, row):
-        return [reply for reply in cls._sticky_replies(row) if not reply.get('removed_at')]
+    def visible_sticky_replies(row):
+        return [reply for reply in row['replies'] if not reply.get('removed_at')]
 
     def delete_sticky_reply(self, key, reply_id):
         if not isinstance(reply_id, str) or not reply_id:
@@ -611,12 +604,10 @@ class LifeRecords(CalendarDB):
         with self.transaction() as db:
             row = record(db, key)
             if row and row.get('kind') == 'sticky':
-                replies = self._sticky_replies(row)
-                for reply in replies:
+                for reply in row['replies']:
                     if reply['id'] == reply_id and not reply.get('removed_at'):
                         reply['removed_at'] = now()
-                        row['replies'] = replies
-                        row['revision'] = row.get('revision', 0) + 1
+                        row['revision'] += 1
                         save_record(db, row)
                         return
         raise ValueError('Sticky note reply not found.')
@@ -628,13 +619,15 @@ class LifeRecords(CalendarDB):
             row = record(db, key)
             if row and row.get('kind') == 'sticky':
                 reply = {'id': secrets.token_hex(12), 'content': content.strip(), 'at': now()}
-                row['replies'] = [*row.get('replies', []), reply]
-                row['revision'] = row.get('revision', 0) + 1
+                row['replies'].append(reply)
+                row['revision'] += 1
                 save_record(db, row)
                 return reply
         raise ValueError('Sticky note not found.')
 
     def _followup(self, args, expected):
+        if 'date' in args:
+            raise ValueError('Use occurrence_day for weekly followup.')
         key, status = args.get('id'), args.get('followup_status')
         if status in ('completed', 'active'):
             with self.transaction() as db:
@@ -642,8 +635,8 @@ class LifeRecords(CalendarDB):
                 if not row or row.get('repeat') != 'weekly':
                     raise ValueError('followup requires an active weekly note')
                 if expected is None:
-                    expected = row.get('revision', 0)
-            change = dict(id=key, state=status, occurrence_day=args.get('occurrence_day', args.get('date')))
+                    expected = row['revision']
+            change = dict(id=key, state=status, occurrence_day=args.get('occurrence_day'))
             return self.write(change, 'character', expected_revision=expected), row['title']
         with self.transaction() as db:
             row = record(db, key)
@@ -653,7 +646,7 @@ class LifeRecords(CalendarDB):
             current = datetime.fromisoformat(now())
             today = current.date().isoformat()
             entry = occurrence(row, today, self.daily_checks(record_id=key), current)
-            day = args.get('occurrence_day') or args.get('date') or (entry and entry['day'])
+            day = args.get('occurrence_day') or (entry and entry['day'])
             if not entry or day != entry['day']:
                 raise ValueError('followup requires a weekly occurrence due today or yesterday')
             if status not in ('reminded', 'snoozed', 'cancelled'):
@@ -669,7 +662,7 @@ class LifeRecords(CalendarDB):
                 if until.tzinfo is None or until <= current or until.astimezone(current.tzinfo).date() > calendar_date.fromisoformat(day) + timedelta(days=1):
                     raise ValueError('snoozed_until must be in the future, no later than the day after the occurrence')
                 until = until.isoformat()
-            row['revision'] = row.get('revision', 0) + 1
+            row['revision'] += 1
             save_record(db, row)
             self._log_check(row, 'active', 'character', current.isoformat(), day=day,
                             followup=status, snoozed_until=until)
@@ -711,7 +704,7 @@ class LifeRecords(CalendarDB):
             return notes, 'sticky notes'
 
         rows = [effective(row, today, checks) for row in saved
-                if row.get('kind') not in ('diary', 'sticky') and (not kind or row.get('kind') == kind)]
+                if row['kind'] != 'sticky' and (not kind or row.get('kind') == kind)]
         state = args.get('state', 'active' if kind == 'deadline' and 'id' not in args else None)
         if state is not None:
             rows = [r for r in rows if r.get('state') == state]
@@ -775,7 +768,7 @@ class LifeRecords(CalendarDB):
                 if action == 'history':
                     with self.transaction() as db:
                         row = record(db, key)
-                    if not row or row.get('kind') in ('diary', 'sticky'):
+                    if not row or row['kind'] == 'sticky':
                         raise ValueError('Provide a record id.')
                     result, summary = list(reversed(row.get('history', []))), 'record history'
                 else:
@@ -785,7 +778,7 @@ class LifeRecords(CalendarDB):
                 total = len(result)
                 result = result[offset:offset + limit]
                 if revisions is not None:
-                    revisions.update((r['id'], r.get('revision', 0)) for r in result if 'id' in r)
+                    revisions.update((r['id'], r['revision']) for r in result if 'revision' in r)
                 if total > limit or 'offset' in args or 'limit' in args:
                     result = {'total': total, 'next_offset': offset + limit if offset + limit < total else None,
                               'items': result}

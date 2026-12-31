@@ -48,14 +48,14 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             rows = records.read()
 
             # 1. reminded via real life_record tool invoke -> visible with [reminded once]
-            res = records.invoke({'action': 'followup', 'id': ship['id'], 'date': '2026-12-26', 'followup_status': 'reminded'})
+            res = records.invoke({'action': 'followup', 'id': ship['id'], 'occurrence_day': '2026-12-26', 'followup_status': 'reminded'})
             self.assertEqual(res[1], '成功', res)
             brief = state_brief(life_rows=rows, today='2026-12-26', reference='2026-12-26T10:00:00+08:00',
                                 checks=records.daily_checks())
             self.assertIn('🚚 快递发货 [today] [reminded once]', brief)
 
             # 2. snoozed via real tool invoke -> hidden from recall before 15:00, re-activates after 15:00
-            res = records.invoke({'action': 'followup', 'id': pack['id'], 'date': '2026-12-25',
+            res = records.invoke({'action': 'followup', 'id': pack['id'], 'occurrence_day': '2026-12-25',
                                   'followup_status': 'snoozed', 'snoozed_until': '2026-12-26T15:00:00+08:00'})
             self.assertEqual(res[1], '成功', res)
             fmap = records.daily_checks()
@@ -75,23 +75,23 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             self.assertEqual(records.daily_checks()['days']['2026-12-25'][pack['id']]['followup'], 'snoozed')
 
             # 3. cancelled for this week via real tool invoke -> disappears; then restored via active -> reappears
-            res = records.invoke({'action': 'followup', 'id': ship['id'], 'date': '2026-12-26', 'followup_status': 'cancelled'})
+            res = records.invoke({'action': 'followup', 'id': ship['id'], 'occurrence_day': '2026-12-26', 'followup_status': 'cancelled'})
             self.assertEqual(res[1], '成功', res)
             brief_cancelled = state_brief(life_rows=rows, today='2026-12-26', reference='2026-12-26T16:00:00+08:00',
                                           checks=records.daily_checks())
             self.assertNotIn('快递发货', brief_cancelled)
             listed = json.loads(records.invoke({'action': 'list', 'kind': 'note'})[0])
             self.assertEqual(next(r for r in listed if r['id'] == ship['id'])['occurrence']['followup'], 'cancelled')
-            res = records.invoke({'action': 'followup', 'id': ship['id'], 'date': '2026-12-26', 'followup_status': 'active'})
+            res = records.invoke({'action': 'followup', 'id': ship['id'], 'occurrence_day': '2026-12-26', 'followup_status': 'active'})
             self.assertEqual(res[1], '成功', res)
             brief_restored = state_brief(life_rows=rows, today='2026-12-26', reference='2026-12-26T16:05:00+08:00',
                                          checks=records.daily_checks())
             self.assertIn('🚚 快递发货 [today]', brief_restored)
 
             # 4. completed via real tool invoke -> clears completely
-            res = records.invoke({'action': 'followup', 'id': pack['id'], 'date': '2026-12-25', 'followup_status': 'completed'})
+            res = records.invoke({'action': 'followup', 'id': pack['id'], 'occurrence_day': '2026-12-25', 'followup_status': 'completed'})
             self.assertEqual(res[1], '成功', res)
-            res = records.invoke({'action': 'followup', 'id': ship['id'], 'date': '2026-12-26', 'followup_status': 'completed'})
+            res = records.invoke({'action': 'followup', 'id': ship['id'], 'occurrence_day': '2026-12-26', 'followup_status': 'completed'})
             self.assertEqual(res[1], '成功', res)
             rows = records.read()
             fmap_done = records.daily_checks()
@@ -113,7 +113,7 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             pack = records.write({'kind': 'note', 'title': 'Pack', 'date': '2026-12-25', 'repeat': 'weekly'}, 'user')
             ship = records.write({'kind': 'note', 'title': 'Ship', 'date': '2026-12-26', 'repeat': 'weekly'}, 'user')
             args = {'action': 'followup', 'id': ship['id'], 'followup_status': 'snoozed'}
-            for invalid in ({'date': '2026-99-99'}, {'date': '2027-01-02'}, {'snoozed_until': 'invalid'}, {'snoozed_until': '2026-12-26T12:00:00'}):
+            for invalid in ({'occurrence_day': '2026-99-99'}, {'occurrence_day': '2027-01-02'}, {'snoozed_until': 'invalid'}, {'snoozed_until': '2026-12-26T12:00:00'}):
                 self.assertEqual(records.invoke({**args, **invalid})[1], '被拒绝')
             records.write({'id': pack['id'], 'state': 'completed'}, 'user')
             self.assertEqual(records.daily_checks()['days']['2026-12-25'][pack['id']]['state'], 'completed')

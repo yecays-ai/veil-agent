@@ -871,7 +871,8 @@ output_cny_per_million = "2"
         self.assertEqual(configured['reasoning_effort'], 'medium')
         self.assertEqual(default['max_tokens'], 42)
         self.assertEqual(settings.public()['request_options']['peter'], desktop)
-        self.assertEqual(store.read('test/calendar-agreements.jsonl'), [])
+        with chat.life_records.transaction() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM undo').fetchone())
 
     def test_old_options_require_offline_conversion_without_rewriting_config(self):
         cfg, relay = self.add_relay()

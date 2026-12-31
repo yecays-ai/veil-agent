@@ -84,11 +84,44 @@ class CalendarReceiptUndoTests(unittest.TestCase):
     def test_failed_import_never_publishes_partial_calendar(self):
         root = self.records.path.parent
         root.mkdir(exist_ok=True)
-        (root / 'life-records.json').write_text(json.dumps({'records': [{'id': 'kept'}]}))
+        (root / 'life-records.json').write_text(json.dumps({'records': [{'id': 'kept', 'kind': 'note', 'updated_at': '2026-11-25T09:00:00+08:00'}]}))
         path = root / 'life-daily-checks.jsonl'
         path.write_text('{')
         with self.assertRaises(ValueError):
             self.records.read()
         path.write_text('')
-        self.assertEqual(self.records.read(), [{'id': 'kept'}])
+        self.assertEqual([r['id'] for r in self.records.read()], ['kept'])
         self.assertEqual(len(list(root.glob('calendar-backup-*'))), 2)
+
+    def test_old_reply_ids_are_persisted_once_and_survive_withdrawal(self):
+        root = self.records.path.parent
+        root.mkdir(exist_ok=True)
+        stamp = '2026-11-25T09:00:00+08:00'
+        row = dict(id='s', kind='sticky', updated_at=stamp, content='Keep', date=stamp[:10],
+                   replies=[dict(at=stamp, content='First'), dict(at=stamp, content='Second')])
+        (root / 'life-records.json').write_text(json.dumps({'records': [row]}))
+        self.records.delete_sticky_reply('s', 'legacy-0')
+        reopened = LifeRecords(self.store, 'peter')
+        saved, = reopened.read()
+        self.assertEqual([r['id'] for r in saved['replies']], ['legacy-0', 'legacy-1'])
+        self.assertEqual([r['id'] for r in reopened.visible_sticky_replies(saved)], ['legacy-1'])
+        self.assertEqual(saved['revision'], 1)
+
+    def test_import_does_not_rearm_a_delivered_reminder_or_restore_old_shape_on_undo(self):
+        root = self.records.path.parent
+        root.mkdir(exist_ok=True)
+        stamp = '2026-11-25T09:00:00+08:00'
+        original = dict(id='e', kind='event', updated_at=stamp, title='Original', state='active',
+                        date=stamp[:10], time='10:00', remind=True, history=[], auto_recorded=True)
+        edited = dict(original, title='Renamed', reminder_revision=stamp, updated_at='2026-11-25T09:30:00+08:00')
+        (root / 'life-records.json').write_text(json.dumps({'records': [edited]}))
+        (root / 'calendar-reminders.jsonl').write_text(json.dumps(dict(id='e', revision=stamp, status='processed')))
+        token = 'e' * 24
+        from datetime import datetime
+        (root / 'calendar-agreements.jsonl').write_text(json.dumps(dict(
+            undo_id=token, at=datetime.now().astimezone().isoformat(), before=original, after=edited)))
+        self.assertIsNone(self.records.claim_due_reminder(datetime.fromisoformat('2026-11-25T10:01:00+08:00')))
+        restored = self.records.undo_auto(token)
+        self.assertEqual((restored['revision'], restored['reminder_revision']), (1, stamp))
+        self.assertNotIn('auto_recorded', restored)
+        self.assertIsNone(self.records.claim_due_reminder(datetime.fromisoformat('2026-11-25T10:01:00+08:00')))

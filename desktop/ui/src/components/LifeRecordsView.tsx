@@ -341,8 +341,8 @@ function useNotesBoard({
               </div>
               <p className="text-[13.5px] leading-relaxed">{note.content}</p>
             </div>
-            {note.replies?.map((reply, i) => (
-              <div key={reply.id || i} className="mt-2.5 pt-2 text-[12px] leading-relaxed" style={{ borderTop: "1px dashed var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}>
+            {note.replies?.map(reply => (
+              <div key={reply.id} className="mt-2.5 pt-2 text-[12px] leading-relaxed" style={{ borderTop: "1px dashed var(--veil-hairline)", color: "var(--veil-ink-secondary)" }}>
                 <span className="font-mono-num text-[10.5px] block mb-0.5 opacity-70">{peterName} · {reply.at?.slice(11, 16)}</span>
                 {reply.content}
               </div>

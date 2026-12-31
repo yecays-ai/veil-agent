@@ -69,7 +69,10 @@ class MultiCharacterTests(unittest.TestCase):
         new = records.write({'kind': 'event', 'title': 'Ghost appointment', 'date': '2026-01-02'}, 'character')
         self.assertEqual(new['created_by'], 'character')
         with records.transaction() as db:
-            self.assertEqual(json.loads(db.execute("SELECT body FROM records WHERE id='old'").fetchone()[0]), old)
+            stored = json.loads(db.execute("SELECT body FROM records WHERE id='old'").fetchone()[0])
+            self.assertEqual(stored, records.read()[0])
+            self.assertEqual(stored['title'], old['title'])
+            self.assertEqual((stored['created_by'], stored['updated_by']), ('user', 'character'))
         records.set_mood('2026-01-02', 'character', '👻')
         self.assertIn('character', records.moods()['2026-01-02'])
         records.set_mood('2026-01-02', 'character', '')

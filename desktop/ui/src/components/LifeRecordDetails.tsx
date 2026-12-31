@@ -28,7 +28,6 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peter
   }
   const diff = !ticket && row.kind === "deadline" && row.state === "active" ? dayDifference(row.date, todayKey) : null;
   const metaNotes = [
-    row.auto_recorded ? "自动记录" : "",
     row.remind ? (row.remind_before ? `提前 ${row.remind_before} 分钟提醒` : "准时提醒") : "",
     row.reminder_missed ? `错过提醒：${row.reminder_missed}` : "",
     row.mood,
@@ -53,8 +52,8 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peter
       {!!metaNotes.length && <p className="mt-2 text-xs text-ink-muted">{metaNotes.join(" · ")}</p>}
       {row.content && <p className="mt-1 text-sm whitespace-pre-wrap text-ink-secondary">{row.content}</p>}
 
-      {row.replies?.map((reply, i) => (
-        <div key={reply.id || i} className="mt-3 pt-2 border-t border-hairline">
+      {row.replies?.map(reply => (
+        <div key={reply.id} className="mt-3 pt-2 border-t border-hairline">
           <span className="text-xs text-ink-muted">{peterName} · {reply.at?.slice(0, 16).replace("T", " ")}</span>
           <p className="text-sm whitespace-pre-wrap mt-1">{reply.content}</p>
         </div>
