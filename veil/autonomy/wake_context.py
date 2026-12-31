@@ -135,7 +135,7 @@ class WakeContext(NamedTuple):
 
 def _recall_query(history, wake_reason, tasks, prev, clues):
     def snippet(row):
-        return character_chat_text(row['content'], row.get('message_id')).strip()[:80]
+        return character_chat_text(row['content'], row.get('message_id')).strip()[:64]
 
     history = [r for r in history
                if r.get('role') in ('user', 'assistant') and not r.get('recalled') and isinstance(r.get('content'), str)]
@@ -149,13 +149,14 @@ def _recall_query(history, wake_reason, tasks, prev, clues):
         prior_user = next((r for r in reversed(history) if r['role'] == 'user'), None)
         if prior_user:
             lines.append('Last user message: ' + snippet(prior_user))
-    lines.extend(f'{r["role"]}: {snippet(r)}' for r in tail)
+    lines.extend(f'{r["role"]}: {snippet(r)}' for r in tail if r['role'] == 'user' or r is tail[-1])
     if focus := prev.get('current_focus') or activity_note(prev):
-        lines.append('Previous wake focus: ' + _short_context_value(focus, 80))
+        lines.append('Previous wake focus: ' + _short_context_value(focus, 64))
     if step := prev.get('next_step'):
-        lines.append('Previous wake next step: ' + _short_context_value(step, 80))
+        lines.append('Previous wake next step: ' + _short_context_value(step, 64))
     if clues:
         lines.append('Due life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues))
+    lines.extend(f'{r["role"]}: {snippet(r)}' for r in tail[:-1] if r['role'] == 'assistant')
     lines.extend(task_lines[1:])
     return '\n'.join(lines)[:800] or 'Recent chat: (none)'
 
