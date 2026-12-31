@@ -176,9 +176,8 @@ class Sidecar:
 _claimed_writes, _claims_guard = WeakValueDictionary(), Lock()
 
 
-def _sync_event_metadata(conn, event_id, changes, stamp, panel_edit):
+def _sync_event_metadata(conn, event_id, changes, stamp, panel_edit, *, body_changed):
     title = changes.get('title')
-    body_changed = 'body' in changes
     if not (title or body_changed or 'why_remembered' in changes):
         return False
     event = next(iter(brain_events.read_rows(conn, 'events', event_id)), None)
@@ -482,7 +481,7 @@ class BrainAuthority:
                 raise ProjectionLocked('原消息已变更，这份自动整理的旧稿已失效，不能恢复为活跃记忆。')
             brain_writer.apply_set_state(conn, memory_id, archived=False)
         stamp = datetime.now().astimezone().isoformat()
-        event_changed = event and changed and _sync_event_metadata(conn, event[0], changes, stamp, panel_edit)
+        event_changed = event and changed and _sync_event_metadata(conn, event[0], changes, stamp, panel_edit, body_changed=body_changed)
         if panel_edit and (body_changed or event_changed or 'why_remembered' in changes or (not event and changes)):
             brain_writer.apply_sidecar(conn, {'memory_id': memory_id, 'kind': 'lan_edit', 'time': stamp})
         return status, body_changed, changed or archive or restore

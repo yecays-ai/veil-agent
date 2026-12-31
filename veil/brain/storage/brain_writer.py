@@ -14,7 +14,7 @@ import time
 import uuid
 
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_read import effective_memory_body, header_value, linked_events, raw_markdown, stage_reasons, standalone_event
+from veil.brain.storage.brain_read import effective_memory_body, header_value, linked_events, raw_markdown, register_stage_reason, stage_reasons, standalone_event
 from veil.brain.storage.primitives import (
     ACTIVE_MEMORY_SQL, DIGEST_TABLES, MERGED_MEMORY_LIMIT_BYTES, digest_matches, memory_edit_revision, parse_frontmatter, sha256_hex as _sha, split_frontmatter, table_fingerprints,
 )
@@ -145,6 +145,7 @@ def connect_write(path, *, timeout=30):
         row = db.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
         if not row or not row[0].startswith('{'):
             raise sqlite3.DatabaseError('旧记忆指纹需要先使用 55d371f5 完成升级。')
+        register_stage_reason(db)
         db.watch()
         return db
     except BaseException:

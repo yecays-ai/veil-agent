@@ -323,6 +323,22 @@ class EventMemoryTests(EventFixture):
                 self.assertEqual(state, '成功', result)
                 self.assertNotIsInstance(result, MemoryToolResult)
 
+    def test_identical_body_and_new_title_keep_a_finished_event_closed(self):
+        saved = self.events.record('A lantern at dawn.', 'Lantern')
+        eid, mid = saved['event_id'], saved['memory_id']
+        self.assertEqual(self.events.close_event(eid, why='finished for now'), 'closed')
+        self.native.invoke('read_memory', {'memory_id': mid})
+        content = self.memory.content_for(mid)
+        result, state, _ = self.native.invoke('trace_mem', {
+            'bucket_id': mid, 'content': content, 'title': 'Renamed lantern'})
+        self.assertEqual(state, '成功', result)
+        event = self.events.events()[eid]
+        self.assertEqual((event['status'], event['closed_reason'], event['title']),
+                         ('closed', 'finished', 'Renamed lantern'))
+        self.native.invoke('read_memory', {'memory_id': mid})
+        self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': mid, 'content': 'Another dawn.'})[1], '成功')
+        self.assertEqual(self.events.events()[eid]['status'], 'open')
+
     def test_record_reopens_finished_event_but_not_a_merged_event(self):
         first = self.events.record('lit the small lantern', 'Lantern', at='2026-01-01')
         eid = first['event_id']
