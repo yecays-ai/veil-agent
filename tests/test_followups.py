@@ -565,6 +565,45 @@ class FollowupTests(ChatTestCase):
         self.assertEqual(linked('thought:' + idea)['tasks'][key], 'completed')
         self.assertIn(key, manage_thought(chat, dict(action='detail', thought_id=idea))[0])
 
+    def test_thought_detail_pages_all_links_and_rejects_changed_task_version(self):
+        from veil.chat.reply_text import manage_thought
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        self.addCleanup(chat.mcp_services.close)
+        idea = manage_thought(chat, dict(action='create', text='A long-running idea'))[0].split()[1]
+        args = dict(action='detail', thought_id=idea)
+        for i in range(170):
+            task = dict(action='create', title=f'Part {i}', goal='make it', thought_id=idea,
+                        status='completed', progress_update='finished')
+            self.assertEqual(chat.long_tasks.invoke('quest_update', task)[1], '成功')
+        for linked_memories in ([], ['m' + str(i).zfill(79) for i in range(60)]):
+            for mid in linked_memories:
+                self.assertEqual(manage_thought(chat, dict(action='touch', thought_id=idea, memory_id=mid))[1], '成功')
+            params = dict(args, limit=600)
+            pages = []
+            while True:
+                raw, state, _ = manage_thought(chat, params)
+                self.assertEqual(state, '成功', raw)
+                self.assertLessEqual(len(raw.encode('utf-8')), 8192)
+                page = json.loads(raw)
+                pages.append(page['text'])
+                if page['next_offset'] is None:
+                    break
+                self.assertGreater(page['next_offset'], params.get('offset', 0))
+                params.update(offset=page['next_offset'], version=page['version'])
+            body = ''.join(pages)
+            before_tasks, task_json = body.split('\n\nLinked tasks: ')
+            text, memory_json = before_tasks.split('\n\nSource memory IDs: ')
+            self.assertEqual(text, 'A long-running idea')
+            self.assertEqual(json.loads(memory_json), linked_memories)
+            self.assertEqual(json.loads(task_json), chat.long_tasks.for_thought(idea))
+        first = json.loads(manage_thought(chat, dict(args, limit=600))[0])
+        task = dict(action='create', title='New part', goal='make it', thought_id=idea)
+        self.assertEqual(chat.long_tasks.invoke('quest_update', task)[1], '成功')
+        result, state, _ = manage_thought(chat, dict(args, offset=first['next_offset'], version=first['version']))
+        self.assertEqual(state, '被拒绝', result)
+        self.assertIn('Record changed', result)
+
     def test_second_postponement_succeeds_without_chat_error(self):
         model, _ = _model_script(
             _tool_message(('first', 'reply_later', dict(minutes=5, note='first')), ('wait', 'stay_silent', {})),

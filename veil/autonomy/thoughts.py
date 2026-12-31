@@ -112,15 +112,16 @@ class ThoughtIndex:
                 item = next((i for i in active if i['id'] == args.get('thought_id')), None)
                 if not item:
                     return 'Choose a visible thought ID.', '被拒绝', 'thought'
-                version = stable_hash(item)
+                version = stable_hash([item, tasks or {}])
                 raw = item['text']
                 metadata = {'state': item['state'], 'memory_ids': item['memory_ids']}
                 if tasks:
                     metadata['tasks'] = tasks
-                links = json.dumps(item['memory_ids'], ensure_ascii=False)
-                if len(links.encode('utf-8')) > HOST_OUTPUT_PAGE_BYTES // 2:
+                if len(json.dumps(metadata, ensure_ascii=False).encode('utf-8')) > HOST_OUTPUT_PAGE_BYTES // 2:
                     metadata = {'state': item['state'], 'text_length': len(raw)}
-                    raw += '\n\nSource memory IDs: ' + links
+                    raw += '\n\nSource memory IDs: ' + json.dumps(item['memory_ids'], ensure_ascii=False)
+                    if tasks:
+                        raw += '\n\nLinked tasks: ' + json.dumps(tasks, ensure_ascii=False, sort_keys=True)
                 return detail_page(args, item['id'], raw, version, 'thought_id', 'thought', metadata)
             text = args.get('text')
             if text is not None:
