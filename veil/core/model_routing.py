@@ -12,7 +12,7 @@ import time
 
 from veil.core.agent_types import BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now
 from veil.core.budget import token_calibration_key
-from veil.core.facts import is_deepseek_official, requires_user_wake_after_system
+from veil.core.facts import is_deepseek_official, minimum_output_tokens, requires_user_wake_after_system
 from veil.core.model_client import SubscriptionLimit, complete_reserved_request, invalid_payload
 from veil.core.model_request import (
     fit_attempt_output, is_image_input_rejection, messages_have_images, planning_output, prepare_request, remaining_wake_budget,
@@ -461,7 +461,8 @@ class ModelRouter:
         room = remaining_wake_budget(chat)
         if room is None:
             return True
-        minimum = chat.budget.estimate_reserve_amount(replace(active_cfg, max_output_tokens=1), messages=messages, tools=tools)
+        minimum = chat.budget.estimate_reserve_amount(replace(active_cfg, max_output_tokens=minimum_output_tokens(active_cfg.provider)),
+                                                      messages=messages, tools=tools)
         if minimum <= 0 or room >= minimum:
             return True
         for c in self._candidates_for_role(chat.cfg, 'autonomy'):
@@ -469,9 +470,10 @@ class ModelRouter:
             if not prep:
                 continue
             cfg, _, outbound, inputs, _ = prep
-            output, _ = chat.budget.fit_request(cfg, 1, messages=outbound, tools=tools,
+            min_output = minimum_output_tokens(cfg.provider)
+            output, _ = chat.budget.fit_request(cfg, min_output, messages=outbound, tools=tools,
                                                 remaining_cny=room, estimated_input_tokens=inputs)
-            if output:
+            if output >= min_output:
                 return True
         return False
 

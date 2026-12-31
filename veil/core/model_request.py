@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from veil.chat.attachment_utils import outbound_voice_receipts, project_media
 from veil.core.agent_types import BudgetExceeded
+from veil.core.facts import minimum_output_tokens
 from veil.core.model_settings import request_output_capacity
 
 
@@ -60,7 +61,7 @@ def is_image_input_rejection(exc):
 
 
 def planning_output(cfg, role, *, tool_turn):
-    return replace(cfg, max_output_tokens=1) if request_output_capacity(cfg, role, tool_turn)[0] else cfg
+    return replace(cfg, max_output_tokens=minimum_output_tokens(cfg.provider)) if request_output_capacity(cfg, role, tool_turn)[0] else cfg
 
 
 def remaining_wake_budget(chat):
@@ -79,8 +80,8 @@ def fit_attempt_output(chat, cfg, role, model_messages, tools, *, tool_turn, res
     tokens, input_tokens = chat.budget.fit_request(
         cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved or Decimal(0), remaining_cny=wake_room,
         context_window=window, estimated_input_tokens=input_tokens, output_budget_divisor=2 if has_bg else 1)
-    if tokens < 1:
-        raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
+    if tokens < minimum_output_tokens(cfg.provider):
+        raise BudgetExceeded('当前预算或输出上限不足以支付本次输入及最少生成，未发送。')
     return replace(cfg, max_output_tokens=tokens), input_tokens
 
 
@@ -131,6 +132,6 @@ def prepare_request(cfg, budget, role, history, tools, *, is_default, budget_pre
         available, _ = budget.fit_request(
             cfg, ceiling or cfg.max_output_tokens, messages=outbound, tools=tools,
             context_window=window, estimated_input_tokens=tokens, reserved=budget.matching_hold(hold) or Decimal(0))
-        if available < 1:
+        if available < minimum_output_tokens(cfg.provider):
             return 'budget_insufficient', None
     return '', (cfg, history, outbound, tokens, voice_listens)

@@ -7,7 +7,10 @@ import threading
 from types import SimpleNamespace
 
 from veil.core.agent_types import RequestNotSent, UserError
-from veil.core.facts import CacheUsage, is_deepseek_official, is_openai_official, parse_cache_usage
+from veil.core.facts import (
+    CacheUsage, is_deepseek_official, is_openai_official, minimum_output_tokens, parse_cache_usage,
+    response_declared_tools, response_tool_definitions, uses_official_responses,
+)
 from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL, output_capacity, read_request_key, request_options_for
 
 MODEL_TIMEOUT_SECONDS = 180
@@ -49,7 +52,7 @@ class _ModelMessage(SimpleNamespace):
             # A private note stripped before execution must not reappear through native replay.
             cleaned = self.content != response.output_text
             remaining = self.content
-            items = []
+            items = list(getattr(self, 'response_declarations', ()))
             for item in response.output:
                 if item.type == 'message' and cleaned:
                     if remaining:
@@ -366,12 +369,15 @@ def _call_responses(client, model, messages, tools, options, *, want_message, de
     # Subscription requests declare tools in the input and do not accept an output cap.
     plan = max_output_tokens is None
     req = {'model': model, 'input': _responses_input(messages), 'store': False, 'stream': True}
-    if tools:
-        definitions = [{'type': 'function', **t['function'], 'strict': False} for t in tools]
-        if plan:
-            req['input'].insert(0, {'type': 'additional_tools', 'role': 'developer', 'tools': definitions})
-        else:
-            req['tools'] = definitions
+    definitions = response_tool_definitions(tools)
+    declared = response_declared_tools(messages)
+    added = [tool for tool in definitions if declared.get(tool['name']) != tool]
+    declarations = [{'type': 'additional_tools', 'role': 'developer', 'tools': added}] if added else []
+    req['input'].extend(declarations)
+    if declared.keys() - {tool['name'] for tool in definitions}:
+        req['tool_choice'] = ({'type': 'allowed_tools', 'mode': 'auto',
+                               'tools': [{'type': 'function', 'name': tool['name']} for tool in definitions]}
+                              if definitions else 'none')
     extra = dict(options.get('extra_body') or {})
     effort = extra.pop('reasoning_effort', None)
     effort = options.get('reasoning_effort') or effort
@@ -410,7 +416,7 @@ def _call_responses(client, model, messages, tools, options, *, want_message, de
     usage = final.usage
     prompt = getattr(usage, 'input_tokens', None)
     completion = getattr(usage, 'output_tokens', None)
-    body = _ModelMessage(content=content, tool_calls=calls, response=final) if want_message else (content or '')
+    body = _ModelMessage(content=content, tool_calls=calls, response=final, response_declarations=declarations) if want_message else (content or '')
     result = (body, prompt, completion, parse_cache_usage(usage, prompt, final))
     finish = 'length' if event.type == 'response.incomplete' else 'tool_calls' if calls else 'stop'
     return result + (finish,) if detail else result
@@ -563,7 +569,9 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
         if duration != timeout:
             client = client.with_options(timeout=duration)
         try:
-            if is_openai_official(p) and p['model'].startswith(('gpt-5', 'gpt-6')):
+            if uses_official_responses(p):
+                if req_tokens < minimum_output_tokens(p):
+                    raise RequestNotSent('Responses 至少需要 16 个输出 tokens，未发送。')
                 return _call_responses(client, p['model'], messages, tools, options, max_output_tokens=req_tokens,
                                        disabled=disabled, want_message=tools is not None or message_output, detail=detail)
             request = _chat_completion_payload(p, messages, tools, options, req_tokens, disabled)

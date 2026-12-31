@@ -295,6 +295,8 @@ class ToolTurn:
     def _request_step(self, step):
         if step:
             self.context.sync_response_directive(self.chat)
+        if not self.turn.autonomy and step and step == self.max_steps - 1 and self.offered is None:
+            self.messages.append({'role': 'system', 'content': 'Tool steps are finished. No more tools are available this turn.'})
         if step and not self.turn.autonomy and (update := self.chat.user_notices.chat_context(jobs_only=True)):
             self.messages.append({'role': 'system', 'content': update})
         self.context.fit_decoration(self.offered)
@@ -600,11 +602,6 @@ class ToolTurn:
 
     def _stage_tool_batch(self, step, message, next_offered):
         assistant_record = assistant_tool_turn(message, self.context.cfg.provider)
-        if not self.turn.autonomy and step + 1 == self.max_steps - 1:
-            self.messages.append({
-                'role': 'system',
-                'content': 'Tool steps are finished. No more tools are available this turn.',
-            })
         if self.turn.dream:
             # Only earlier complete tool exchanges may leave the window; keep system + source packet.
             base = self.context.dream_base

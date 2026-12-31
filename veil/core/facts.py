@@ -130,12 +130,24 @@ def message_request_bytes(message):
     return len(json.dumps(sized, ensure_ascii=False).encode('utf-8')) + MESSAGE_FRAMING_BYTES
 
 
-def request_schema_bytes(tools):
+def response_declared_tools(messages):
+    return {tool['name']: tool for message in messages for item in message.get('response_items', ())
+            if item.get('type') == 'additional_tools' for tool in item['tools']}
+
+
+def response_tool_definitions(tools):
+    return [{'type': 'function', **tool['function'], 'strict': False} for tool in tools or ()]
+
+
+def request_schema_bytes(tools, messages=()):
+    declared = response_declared_tools(messages)
+    if declared:
+        tools = [tool for tool, native in zip(tools or (), response_tool_definitions(tools)) if declared.get(native['name']) != native]
     return len(json.dumps(tools or [], ensure_ascii=False).encode('utf-8')) + 256
 
 
 def request_byte_size(messages, tools=None):
-    return sum(message_request_bytes(m) for m in messages) + request_schema_bytes(tools)
+    return sum(message_request_bytes(m) for m in messages) + request_schema_bytes(tools, messages)
 
 
 def is_deepseek_v4(provider):
@@ -144,6 +156,15 @@ def is_deepseek_v4(provider):
 
 def is_openai_official(provider):
     return urlsplit(provider.get('base_url') or '').hostname == 'api.openai.com'
+
+
+def uses_official_responses(provider):
+    return (provider.get('protocol', 'openai') == 'openai' and is_openai_official(provider)
+            and provider.get('model', '').startswith(('gpt-5', 'gpt-6')))
+
+
+def minimum_output_tokens(provider):
+    return 16 if uses_official_responses(provider) else 1
 
 
 def is_deepseek_official(provider):
@@ -217,7 +238,7 @@ def estimate_message_tokens(messages, calibration, image_tokens=DEFAULT_IMAGE_TO
 
 def estimate_request_tokens(messages, tools=None, calibration=0.4, image_tokens=DEFAULT_IMAGE_TOKENS):
     ratio = max(0.15, min(1.0, calibration))
-    return estimate_message_tokens(messages, ratio, image_tokens=image_tokens) + math.ceil(request_schema_bytes(tools) * ratio)
+    return estimate_message_tokens(messages, ratio, image_tokens=image_tokens) + math.ceil(request_schema_bytes(tools, messages) * ratio)
 
 
 def stable_hash(value):
