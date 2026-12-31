@@ -1234,7 +1234,8 @@ class ChatTests(unittest.TestCase):
         from veil.tools.user_notices import calendar_due, claim_calendar_work
         self.model.side_effect = RequestFailed('offline')
         records = self.chat.life_records
-        shown = []
+        shown, diagnostics = [], []
+        self.chat.output = diagnostics.append
         with patch('veil.life.life_records.now', return_value='2026-12-30T10:00:00+08:00') as clock:
             ids = [records.write(dict(kind='event', title='Visit', time=t, remind=True), 'user')['id']
                    for t in ('10:30', '10:31')]
@@ -1245,6 +1246,7 @@ class ChatTests(unittest.TestCase):
                     calendar_due(self.chat, claim_calendar_work(self.chat, False)[1], shown.append)
             self.assertEqual([item.life_id for item in shown], ids)
             self.assertEqual(self.model.call_count, 2)
+            self.assertTrue(any(item.is_error for item in diagnostics))
             self.assertIsNone(claim_calendar_work(self.chat, False))
 
     def test_calendar_reminder_survives_a_note_edit_during_generation(self):

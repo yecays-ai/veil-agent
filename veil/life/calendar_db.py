@@ -108,8 +108,8 @@ def save_undo(db, token, before, after, at, *, check=None):
 
 
 class CalendarDB:
-    def __init__(self, store, character_id):
-        self.store = store
+    def __init__(self, store, character_id, migrate):
+        self.store, self.migrate = store, migrate
         self.path = Path(store.root) / character_id / 'calendar.sqlite3'
         self.revision = 0
         self._active = None
@@ -132,8 +132,7 @@ class CalendarDB:
                         raise ValueError('Unsupported calendar database version')
                     if not version:
                         create_schema(db)
-                        from veil.life.calendar_import import migrate_calendar
-                        migrate_calendar(self.path.parent, db)
+                        self.migrate(self.path.parent, db)
                         db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
                     self._active = db
                     try:

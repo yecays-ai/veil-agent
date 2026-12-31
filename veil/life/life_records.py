@@ -29,16 +29,15 @@ from veil.life.calendar_db import (
     save_reminder,
     save_undo,
 )
+from veil.life.calendar_import import migrate_calendar
 
 LIFE_TOOL = SimpleNamespace(
     name='life_record',
     description=(
-        'Use event for appointments (time enables reminders, date or date_from/date_to filters only events), '
-        'note for tasks (daily/weekly), plan for goals, deadline for countdowns without alerts. '
-        'List or history(id) with offset/limit. Read before editing or pass expected_revision. Delete only yours. '
-        'List sticky, reply(id,content) or withdraw with delete_reply(id,reply_id). Period read-only. Empty emoji clears mood. '
-        'Use occurrence_day for daily checks (today, yesterday before 06:00) and weekly followup '
-        '(today/yesterday, include timezone in snoozed_until).'
+        'Events: time enables reminders; date/range filters events. Notes: daily/weekly. Plans: goals. Deadlines: no alerts. '
+        'List/history(id): offset/limit. Read before edit or pass expected_revision. Delete only yours. '
+        'Sticky: reply(id,content), delete_reply(id,reply_id). Period read-only. Empty emoji clears mood. '
+        'Daily check occurrence_day=today/yesterday before 06:00; weekly followup today/yesterday, snoozed_until with timezone.'
     ),
     inputSchema={
         'type': 'object',
@@ -183,7 +182,7 @@ def _event_summary(row, *, details=False):
 
 class LifeRecords(CalendarDB):
     def __init__(self, store, character_id, cfg=None):
-        super().__init__(store, character_id)
+        super().__init__(store, character_id, migrate_calendar)
         self.cfg = cfg
         self.on_lan_record_changed = None
 
