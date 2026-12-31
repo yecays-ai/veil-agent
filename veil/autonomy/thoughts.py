@@ -7,7 +7,12 @@ from datetime import datetime, timedelta
 from veil.core.agent_types import UserError
 from veil.core.facts import stable_hash
 from veil.paths import atomic_write_bytes
-from veil.tools.job_control import DIRECTORY_PAGE_SIZE, HOST_OUTPUT_PAGE_BYTES, detail_page, directory_page
+from veil.tools.job_control import (
+    DIRECTORY_PAGE_SIZE,
+    HOST_OUTPUT_PAGE_BYTES,
+    detail_page,
+    directory_page,
+)
 
 CLOSED_FORGOTTEN_AFTER = timedelta(days=30)
 STATES = ('passing', 'kept', 'done', 'dropped')
