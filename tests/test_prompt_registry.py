@@ -206,6 +206,18 @@ class ToolRowTests(unittest.TestCase):
         self.addCleanup(chat.mcp_services.close)
         return chat
 
+    def test_hyphenated_mcp_tool_description_round_trip(self):
+        from veil.prompts.tools import ToolText
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = ToolText(Path(tmp))
+            name = 'mcp__demo__find-item'
+            tools.save(name, 'Find a saved item.')
+            self.assertEqual(ToolText(Path(tmp)).all(), {name: 'Find a saved item.'})
+            tools.reset(name)
+            self.assertEqual(tools.all(), {})
+            with self.assertRaises(UserError):
+                tools.save('../find-item', 'Invalid')
+
     def test_saved_tool_description_survives_rename_without_restoring_an_alias(self):
         from veil.prompts.tools import ToolText
         with tempfile.TemporaryDirectory() as tmp:

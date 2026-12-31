@@ -1,4 +1,4 @@
-from tests.chat_fixture import _text_message, write_character
+from tests.chat_fixture import _model_script, _text_message, _tool_message, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import json
@@ -143,7 +143,8 @@ tool_groups = ["web", "github"]
         self.assertNotIn('rabbit_hole', self.names())
         self.assertNotIn('mcp__github__get_me', self.names())
         self.assertEqual(groups(), ['web', 'github'])
-        self.assertIn('web (', group_schema()['description'])
+        self.assertIn('rabbit_hole: web search', group_schema()['description'])
+        self.assertNotIn('reason', group_schema()['parameters']['properties'])
 
         def dispatch(name, arguments, step):
             call = SimpleNamespace(id=f'c{step}', function=SimpleNamespace(
@@ -230,6 +231,29 @@ tool_groups = ["web", "github"]
         with self.assertRaises(UserError):
             load_character(root, 'test')
 
+
+    def test_last_tool_step_keeps_direct_tools_without_offering_expansion(self):
+        self.cfg.tools['max_steps'] = 2
+        self.cfg.provider['max_input_tokens'] = 32768
+        self.chat.model.return_value = (_text_message('Done'), 50, 5, 0, 'stop')
+        self.chat.send('Check my notes.')
+        offered = {s['function']['name'] for s in self.chat.model.call_args.kwargs['tools']}
+        self.assertEqual(offered, {s['function']['name'] for s in chat_tools.current_request_tool_schemas(self.chat)})
+        self.assertIn('read_notes', offered)
+        self.assertNotIn('expand_capability', offered)
+
+    def test_autonomous_batch_using_last_slots_cannot_claim_to_open_a_group(self):
+        self.cfg.provider['max_input_tokens'] = 32768
+        self.chat.model, sent = _model_script(
+            _tool_message(('a', 'expand_capability', {'groups': ['github'], 'tools': ['get_me']}),
+                          ('b', 'dig_back', {'tool': 'never_used'})),
+            _text_message('Done'))
+        with patch.object(chat_tools, '_tool_step_limits', return_value=(2, 3)):
+            self.chat.send('Check the last activity.', autonomy=True)
+        self.assertIn('expand_capability', {s['function']['name'] for s in sent[0][1]})
+        self.assertIsNone(sent[1][1])
+        reply = next(m for m in sent[1][0] if m.get('tool_call_id') == 'a')
+        self.assertIn('No tool step remains', reply['content'])
 
     def test_tool_selection_belongs_to_one_turn_only(self):
 

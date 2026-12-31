@@ -92,7 +92,8 @@ def windows_path(path):
 def file_tool_for_role(tool, *, gifts, folder_reads):
     if folder_reads and tool.name in {'case_the_lab', 'read_notes'}:
         return SimpleNamespace(name=tool.name, inputSchema=tool.inputSchema,
-                               description=tool.description + ' You can use @desktop/, @documents/, @pictures/ and @downloads/ to read allowed Windows folders. For those folders, sizes includes visible descendants.')
+                               description=tool.description + ' You can use @desktop/, @documents/, @pictures/ and @downloads/ to read allowed Windows folders.'
+                               + (' For those folders, sizes includes visible descendants.' if tool.name == 'case_the_lab' else ''))
     if tool.name != 'scribble' or not gifts:
         return tool
     schema = tool.inputSchema

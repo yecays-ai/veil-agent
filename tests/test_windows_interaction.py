@@ -1104,6 +1104,8 @@ idle_seconds = 3
             ('click', {}),
             ('invalid_action', {}),
             ('save_to_lab', {'lab_path': '../../system32/evil.png'}),
+            ('save_to_lab', {'save_path': 'unrequested.png'}),
+            ('save_to_lab', {'path': 'unrequested.png'}),
         ):
             with self.subTest(action=action):
                 self.assertEqual(perform(action, **args)[1], '被拒绝')

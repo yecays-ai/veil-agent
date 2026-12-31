@@ -113,7 +113,7 @@ def shorten_tool_results(messages, hints=None, protected=None, *, preview=600):
         if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str):
             continue
         # Always cut from the original page to keep its ID boundaries.
-        hint, source = (hints or {}).get(id(msg), ('', content))
+        hint, source = (hints or {}).get(id(msg), (getattr(content, 'retry_hint', ''), content))
         notice = '\n[这条较早的工具结果已缩短。' + (' ' + hint if hint else '') + ']'
         if not preview and not (hint or getattr(source, 'file_page', None)):
             continue
@@ -624,7 +624,20 @@ class TurnContext:
         self.fit_history(offered)
         if not self.turn.dream and self.request_size(offered) > self.limit:
             self._fit_private_context(self.messages, lambda: self.request_size(offered) > self.limit)
+        if self.pending_receipts:
+            self._release_previews(offered)
         return self.request_size(offered)
+
+    def _release_previews(self, offered, protected=None):
+        if self.request_size(offered) <= self.limit:
+            return
+        older = self.messages
+        if protected and getattr(protected.get('content'), 'retry_hint', None):
+            older = (m for m in self.messages if getattr(m.get('content'), 'retry_hint', None))
+        for prior in shorten_tool_results(older, self.retained_tool_results, protected, preview=0):
+            self.journal.record_truncation(prior)
+            if self.request_size(offered) <= self.limit:
+                break
 
     def refresh_quote_targets(self, rows):
         messages = self.messages
@@ -739,7 +752,9 @@ class TurnContext:
         content = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
         msg = {'role': 'tool', 'tool_call_id': call_id, 'content': content}
         self.messages.append(msg)
-        hint = retained_output_hint(execution.result) if name in ('shell', 'quest_check') and isinstance(execution.result, str) else ''
+        hint = getattr(content, 'retry_hint', '')
+        if name in ('shell', 'quest_check') and isinstance(execution.result, str):
+            hint = retained_output_hint(execution.result)
         if name == 'my_log' and execution.state == '成功' and args and args.get('view') == 'current':
             hint = f"Reread my_log(view=current, offset={args.get('offset', 0)}) with a smaller limit."
         if hint or getattr(content, 'recall_page', None) or getattr(content, 'file_page', None):
@@ -759,6 +774,11 @@ class TurnContext:
             msg['content'] = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
             if self._fits_without_history(next_offered):
                 return '已截断'
+        if getattr(content, 'retry_hint', None):
+            # Keep room for new text before clipping this page to a few characters.
+            self._release_previews(next_offered, msg)
+            if self.request_size(next_offered) <= self.limit:
+                return None
         if self.truncate_tool_result(msg, execution, name, next_offered, private_browser=private_browser):
             return '已截断'
         if execution.state == '成功' and not hint:
@@ -766,11 +786,7 @@ class TurnContext:
         else:
             msg['content'] = f'[{execution.state}，结果已省略] {hint}'.rstrip()
         # A job reference can exceed the placeholder. Release older previews, keeping their cursors.
-        if self.request_size(next_offered) > self.limit:
-            for prior in shorten_tool_results(self.messages, self.retained_tool_results, msg, preview=0):
-                self.journal.record_truncation(prior)
-                if self.request_size(next_offered) <= self.limit:
-                    break
+        self._release_previews(next_offered, msg)
         return '结果过长'
 
 

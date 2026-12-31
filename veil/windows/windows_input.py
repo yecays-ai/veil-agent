@@ -701,7 +701,7 @@ def canvas_action(tools, args, should_stop, summary):
 
 
 def save_canvas(tools, app, args, should_stop, summary):
-    lab_path = args.get('lab_path') or args.get('save_path') or (args.get('path') if isinstance(args.get('path'), str) else None)
+    lab_path = args.get('lab_path')
     if not isinstance(lab_path, str) or not lab_path.strip():
         return WindowsToolResult('save_to_lab requires a destination lab_path (e.g. drawings/sun.png).', activity_detail='参数无效。'), '被拒绝'
     cleaned = lab_path.strip().replace('\\', '/')

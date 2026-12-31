@@ -151,7 +151,10 @@ def call_effect(name, arguments):
         return action != 'inspect'
     if name == 'memory_checkup':
         return action == 'append'
-    if name in ('life_record', 'thought', 'pocket', 'ledger', 'ongoing'):
+    if name == 'life_record':
+        from veil.life.life_records import READ_ACTIONS
+        return action not in READ_ACTIONS
+    if name in ('thought', 'pocket', 'ledger', 'ongoing'):
         return action not in ('list', 'view', 'list_closed')
     if name == 'scribble' and arguments.get('dryRun') is True:
         return False

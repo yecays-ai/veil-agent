@@ -8,7 +8,7 @@ from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
 from veil.tools.recorded_tools import LEGACY_NAMES
 
-NAME = re.compile(r'^[A-Za-z0-9_]{1,80}$')
+NAME = re.compile(r'^[A-Za-z0-9_-]{1,80}$')
 MAX_BYTES = 4000
 
 
@@ -37,7 +37,7 @@ class ToolText:
                 paths = []
             for path in paths:
                 name = path.name[5:-3]
-                if not NAME.match(name):
+                if not NAME.fullmatch(name):
                     continue
                 try:
                     text = path.read_text(encoding='utf-8').rstrip('\n')

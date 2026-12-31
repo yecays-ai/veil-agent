@@ -12,6 +12,26 @@ from veil.life.life_records import LifeRecords, effective
 
 
 class LifeRecordsTest(unittest.TestCase):
+    def test_calendar_reads_can_repeat_but_edits_need_replay_protection(self):
+        from veil.tools.tool_facts import requires_replay_guard
+        from veil.life.life_records import LIFE_TOOL
+        for action in LIFE_TOOL.inputSchema['properties']['action']['enum']:
+            self.assertEqual(requires_replay_guard('life_record', dict(action=action), None),
+                             action not in ('history', 'list'), action)
+
+    def test_event_time_does_not_opt_into_alerts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
+            args = dict(action='create', kind='event', date='2099-03-05', time='10:00')
+            self.assertIn('title', records.invoke(args)[0])
+            for remind in (False, True):
+                args['title'] = str(remind)
+                if remind:
+                    args['remind'] = True
+                text, state, _ = records.invoke(args)
+                self.assertEqual(state, '成功', text)
+                self.assertIs(json.loads(text)['remind'], remind)
+
     def test_import_retains_latest_valid_check_and_reopens_without_legacy_reads(self):
         with tempfile.TemporaryDirectory() as folder:
             records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')

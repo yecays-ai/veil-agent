@@ -57,7 +57,7 @@ def subagent_schema():
     }}
 
 
-def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jobs, mcp_visibility=((), ())):
+def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jobs, mcp_visibility=((), ()), can_expand=True):
     from veil.tools.tool_access import function_schema, permitted_tools
     allow_host = bool(host_access and mode != 'readonly')
     allowed = SUBAGENT_READONLY_NAMES if mode == 'readonly' else SUBAGENT_FULL_TOOL_NAMES
@@ -75,7 +75,7 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
     configured, selected = mcp_visibility
     native, groups, directories = _subagent_mcp_tools(mcp_services, configured, allow_host, mode)
     expanded = set(selected) | (groups.keys() - directories)
-    return schemas + offer_groups(native, groups, directories, expanded)
+    return schemas + offer_groups(native, groups, directories, expanded, can_expand=can_expand)
 
 
 def _subagent_mcp_tools(mcp_services, configured, host_access, mode):
@@ -291,7 +291,8 @@ class Subagents(JobRecords):
             step_tools = None
             if step < max_steps - 1:
                 step_tools = _build_subagent_tools(deps['tools'], deps['mcp_services'], host_access=host_access, mode=data['mode'],
-                                                   has_host_jobs=self.host_jobs is not None, mcp_visibility=(configured, selected))
+                                                   has_host_jobs=self.host_jobs is not None, mcp_visibility=(configured, selected),
+                                                   can_expand=step + 2 < max_steps)
             if router and router.candidate_health(route, step_cfg.provider)['in_cooldown']:
                 return 'failed', '', 'Selected model is cooling down.'
             models = getattr(step_cfg, 'models', None)
@@ -422,7 +423,7 @@ class Subagents(JobRecords):
             state, meta = tool_activity_facts(name, args, result, state, private=private_browser)
             delivered = None
             if state != '进行中':
-                raw = result if getattr(result, 'file_page', None) else str(result)
+                raw = result if isinstance(result, str) else str(result)
                 text = model_tool_result(name, raw, state, private_browser=private_browser)
                 delivered = truncate_utf8_middle(text, SUBAGENT_RESULT_BYTES)
                 if delivered is not result and getattr(result, 'result_state', None) == '已截断':
@@ -516,7 +517,7 @@ class Subagents(JobRecords):
 
     def control(self, args, *, owner, task_control=False, should_stop=None):
         action, task_id, sub_id = args.get('action'), current_execution_task(), args.get('job_id')
-        allowed_keys = {'action', 'job_id'} | ({'wait_seconds'} if action == 'status' else {'offset', 'limit'} if action == 'detail' else set())
+        allowed_keys = {'action', 'job_id'} | ({'wait_seconds'} if action == 'status' else {'offset', 'limit', 'version'} if action == 'detail' else set())
         if action not in ('status', 'stop', 'detail') or not isinstance(sub_id, str) or not re.fullmatch(r'sub-[0-9a-f]{16}', sub_id) or set(args) - allowed_keys:
             return 'Use a valid job_id with status, detail or stop.', '被拒绝', 'quest_check'
         with self.lock:

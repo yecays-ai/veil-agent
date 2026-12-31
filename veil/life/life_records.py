@@ -31,10 +31,12 @@ from veil.life.calendar_db import (
 )
 from veil.life.calendar_import import migrate_calendar
 
+READ_ACTIONS = ('list', 'history')
 LIFE_TOOL = SimpleNamespace(
     name='life_record',
     description=(
-        'Events: time enables reminders; date/range filters events. Notes: daily/weekly. Plans: goals. Deadlines: no alerts. '
+        'Create events, notes, plans or deadlines with kind + title. Event alerts need time (HH:MM) and remind=true. '
+        'Filter events by date/range. Notes: daily/weekly. Plans: goals. Deadlines: no alerts. '
         'List/history(id): offset/limit. Read before edit or pass expected_revision. Delete only yours. '
         'Sticky: reply(id,content), delete_reply(id,reply_id). Period read-only. Empty emoji clears mood. '
         'Daily check occurrence_day=today/yesterday before 06:00; weekly followup today/yesterday, snoozed_until with timezone.'
@@ -43,7 +45,7 @@ LIFE_TOOL = SimpleNamespace(
         'type': 'object',
         'additionalProperties': False,
         'properties': {
-            'action': {'type': 'string', 'enum': ['list', 'history', 'create', 'update', 'delete', 'mood', 'reply', 'delete_reply', 'followup']},
+            'action': {'type': 'string', 'enum': [*READ_ACTIONS, 'create', 'update', 'delete', 'mood', 'reply', 'delete_reply', 'followup']},
             'id': {'type': 'string'},
             'expected_revision': {'type': 'integer'},
             'occurrence_day': {'type': 'string'},
@@ -349,22 +351,22 @@ class LifeRecords(CalendarDB):
             title = '便签'
 
         if kind not in ('event', 'note', 'plan', 'sticky', 'deadline'):
-            raise ValueError('invalid record')
+            raise ValueError('Use kind event, note, plan or deadline to create a record.')
         if repeat not in ('none', 'daily', 'weekly') or (repeat != 'none' and kind != 'note'):
-            raise ValueError('invalid record')
+            raise ValueError('Only notes can repeat daily or weekly.')
         if not isinstance(title, str) or not title.strip() or len(title) > 240:
-            raise ValueError('invalid record')
+            raise ValueError('title must contain 1 to 240 characters.')
         if not isinstance(content, str) or len(content) > 12000:
-            raise ValueError('invalid record')
+            raise ValueError('content must be text up to 12000 characters.')
         if not isinstance(time, str) or (time and (kind != 'event' or not TIME_RE.fullmatch(time))):
-            raise ValueError('invalid record')
+            raise ValueError('Use HH:MM time only for events.')
         if not _ok_date(date):
             raise ValueError('invalid record date')
         if state not in ('active', 'completed', 'paused', 'cancelled') or (state == 'cancelled' and kind != 'event'):
-            raise ValueError('invalid record')
+            raise ValueError('Use active, completed or paused. Only events can be cancelled.')
         if (not isinstance(remind, bool) or type(remind_before) is not int
                 or remind_before not in (0, 15, 30) or (remind and (kind != 'event' or not time))):
-            raise ValueError('invalid record')
+            raise ValueError('remind must be boolean. Alerts need an event time and remind_before of 0, 15 or 30 minutes.')
 
         if repeat == 'daily' and state == 'completed' and date > today:
             raise ValueError('This daily to-do has not started.')
@@ -714,7 +716,7 @@ class LifeRecords(CalendarDB):
                     raise ValueError('Read the record by id first or supply its expected_revision.')
                 if expected is None:
                     expected = revisions[key]
-            if action in ('list', 'history'):
+            if action in READ_ACTIONS:
                 offset = args.get('offset', 0)
                 limit = args.get('limit', 1 if action == 'history' else 20)
                 if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 200:

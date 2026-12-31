@@ -4,7 +4,7 @@ from copy import deepcopy
 from veil import prompts
 from veil.chat.turn import activity_status
 from veil.core.agent_types import identity_text
-from veil.core.budget import ActivityState
+from veil.core.budget import MAX_RUN_BUDGET_REQUEST, ActivityState
 from veil.core.facts import decode_tool_arguments
 from veil.core.model_routing import MODEL_ROUTING_TOOL
 from veil.interaction import MESSAGE_INTERACT_TOOL
@@ -47,13 +47,13 @@ AUTONOMY_SET_NEXT_WAKE = _fn(
     'set_my_alarm',
     description='One-time future local alarm. Too soon returns the earliest allowed time. Survives restarts and silent rhythm. Respects night quiet hours and daily wake quota.',
     props={'at': _p('string', description='Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.', maxLength=64),
-           'reason': _p('string', description='Note to your future self.', maxLength=300),
-           'cancel': _p('string', description='Only with an empty at: the alarm id to cancel, or "all".', maxLength=32)}, req=('at', 'reason'))
+           'reason': _p('string', description='Required when scheduling. Note to your future self.', maxLength=300),
+           'cancel': _p('string', description='Only with an empty at: the alarm id to cancel, or "all".', maxLength=32)}, req=('at',))
 REQUEST_APPROVAL = _fn(
     'beg_lan',
     description='Ask {user_name} once. Action records intent only. Never duplicate a tool’s approval card.',
     props={'kind': _p('string', enum=['budget', 'action', 'extra_wake', 'enable']),
-           'amount_cny': _p('number', description='Required for budget.', minimum=0, maximum=50),
+           'amount_cny': _p('number', description='Required for budget.', exclusiveMinimum=0, maximum=int(MAX_RUN_BUDGET_REQUEST)),
            'setting': _p('string', description='Enable: glance, autonomy, or mcp:<id>.'),
            'summary': _p('string', maxLength=200),
            'reason': _p('string', maxLength=200),
@@ -263,7 +263,7 @@ DREAM_TOOLS = frozenset({
 })
 
 
-def tool_schemas(chat, *, full=False):
+def tool_schemas(chat, *, full=False, can_expand=True):
     from veil.tools.tool_groups import grouped_schemas, offer_groups
 
     schemas = _render_schemas(chat, _available_schemas(chat, full))
@@ -281,7 +281,7 @@ def tool_schemas(chat, *, full=False):
                 schemas[i] = schema
     elif chat.tool_groups:
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
-        return offer_groups(schemas, groups, directories, chat.turn.expanded_groups)
+        return offer_groups(schemas, groups, directories, chat.turn.expanded_groups, can_expand=can_expand)
     return schemas
 
 
@@ -308,10 +308,12 @@ def expand_capability(chat, arguments):
 
 
 def current_request_tool_schemas(chat):
-    # A one-step foreground response has no follow-up for a tool receipt.
-    if not chat.turn_tool_mode or (not chat.turn.autonomy and (chat.cfg.tools or {}).get('max_steps', 1) == 1):
+    if not chat.turn_tool_mode:
         return []
-    return tool_schemas(chat)
+    if chat.turn.autonomy:
+        return tool_schemas(chat, can_expand=not (chat.bg and chat.bg.glance_steps == 1))
+    steps = (chat.cfg.tools or {}).get('max_steps', 1)
+    return tool_schemas(chat, can_expand=steps != 2) if steps != 1 else []
 
 
 def current_capability_snapshot(chat, schemas):

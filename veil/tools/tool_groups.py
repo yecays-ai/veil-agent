@@ -127,13 +127,20 @@ def grouped_schemas(schemas, configured, services, *, autonomy=False):
     return groups, directories
 
 
+_LABELS = {
+    'minime': ': delegate to a subagent', 'patch_notes': ': ability changes',
+    'pocket': ': virtual allowance', 'ledger': ': shared accounts',
+    'rabbit_hole': ': web search', 'skim_page': ': read URL',
+}
+
+
 def expand_schema(hidden, *, directories, can_clear):
     def label(group):
         names = hidden[group]
         if group in directories and len(names) == 1:
             return f'{group} (select with tools: {next(iter(names))})'
         description = f'{len(names)} selectable tools' if group in directories else ', '.join(
-            'minime: delegate to a subagent' if name == 'minime' else name for name in sorted(names))
+            name + _LABELS.get(name, '') for name in sorted(names))
         return f'{group} ({description})'
     listing = '; '.join([*(label(group) for group in hidden),
                          *(f'{g} (fully selected)' for g in can_clear if g not in hidden)])
@@ -145,11 +152,10 @@ def expand_schema(hidden, *, directories, can_clear):
             **({'tools': {'type': 'array', 'items': {'type': 'string'},
                           'description': 'Directory tools: omit to list, name tools to add, or pass [] to release choices from these directories.'}}
                if directories.intersection(hidden) or can_clear else {}),
-            'reason': {'type': 'string'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
 
 
-def offer_groups(schemas, groups, directories, expanded):
+def offer_groups(schemas, groups, directories, expanded, *, can_expand=True):
     hidden = {group: names for group, entries in groups.items()
               if group and (group in directories or group not in expanded)
               and (names := entries.keys() - expanded)}
@@ -157,8 +163,10 @@ def offer_groups(schemas, groups, directories, expanded):
     if not hidden and not can_clear:
         return schemas
     omitted = set().union(*hidden.values())
-    return [s for s in schemas if s['function']['name'] not in omitted] + [
-        expand_schema(hidden, directories=directories, can_clear=can_clear)]
+    offered = [s for s in schemas if s['function']['name'] not in omitted]
+    if can_expand:
+        offered.append(expand_schema(hidden, directories=directories, can_clear=can_clear))
+    return offered
 
 
 def open_groups(args, groups, directories, expanded):
