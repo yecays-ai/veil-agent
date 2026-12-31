@@ -2084,7 +2084,7 @@ daily_budget_cny = "2"
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8},
                       provider={**self.cfg.provider, 'max_input_tokens': 60000})
         files = FilesystemTools(self.root, cfg, self.store)
-        chat = Chat(cfg, self.store, self.budget, self.model, **file_tool_options(files))
+        chat = Chat(cfg, self.store, self.budget, self.model, output=self.hub.output, **file_tool_options(files))
         steps = []
         for title, path in [('Atlas A', 'a.txt'), ('Birch B', 'b.txt')]:
             steps.extend([(title, 'quest_update', dict(action='create', title=title, goal=title)),
