@@ -16,7 +16,7 @@ class QQReplyRoutingTest(QQFixture):
         return [params for op, params in self.endpoint.calls if op == 'send_private_msg']
 
     def delay(self, text='/fictional'):
-        self.script = lambda *_: _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'circle back'}))
+        self.script = lambda *_: _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'circle back'}), ('wait', 'stay_silent', {}))
         if text == '/fictional':
             self.endpoint.emit(1200, 130, 'Reply later on this conversation.')
         else:

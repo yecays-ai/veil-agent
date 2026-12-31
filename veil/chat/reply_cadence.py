@@ -2,7 +2,9 @@
 
 from datetime import datetime, timedelta
 import json
+import sqlite3
 import uuid
+from random import randint
 
 from veil.chat import delivery as chat_delivery, processing
 from veil.core.agent_types import ChatOutput, RequestFailed, TooLong, UserError, identity_text, is_shared_chat_message, now, timeline_time
@@ -46,6 +48,8 @@ def _read_reply_later(chat, batches=None, *, due_by=None):
             row.update(state='cancelled', note='')
         elif remaining and (len(remaining) != len(ids) or any(
                 timeline_time(users[mid].get('edited_at')) > timeline_time(row.get('created_at')) for mid in remaining)):
+            row.pop('ref', None)
+            row.pop('source', None)
             row['note'] = 'Original input changed. Recheck the remaining messages: ' + ', '.join('chat:' + mid for mid in remaining)
     if any(r['state'] == 'cancelled' for r in pending):
         _save_reply_later(chat, saved)
@@ -82,67 +86,94 @@ def reply_later(chat, arguments):
     if chat.turn.force_reply:
         msg = identity_text('reply_later is unavailable because {user_name} requested an actual reply now.', chat.cfg)
         return msg, '被拒绝', 'reply_later'
-    if isinstance(args, dict) and args.get('cancel') is True and set(args) == {'cancel'}:
-        try:
-            dropped = cancel_reply_later(chat)
-        except UserError as exc:
-            return str(exc), '出错', 'reply_later'
-        chat.turn.reply_later_called = False
-        msg = f'Cancelled {dropped} pending reply_later reminder(s).' if dropped else 'No reply_later is pending.'
-        return msg, '成功', 'reply_later'
-    valid_args = (
-        isinstance(args, dict)
-        and not (set(args) - {'minutes', 'at', 'note'})
-        and isinstance(args.get('note'), str)
-        and bool(args['note'].strip())
-        and (('minutes' in args) != ('at' in args))
-    )
-    if not valid_args:
-        return 'Give exactly one of minutes or at, plus a non-empty note.', '被拒绝', 'reply_later'
-    current = datetime.now().astimezone()
     try:
-        if 'minutes' in args:
-            if type(args['minutes']) is not int or args['minutes'] < 1:
-                raise ValueError
-            due = current + timedelta(minutes=args['minutes'])
-        else:
-            parsed = datetime.fromisoformat(args['at'])
-            due = (parsed.replace(tzinfo=current.tzinfo) if parsed.tzinfo is None else parsed).astimezone()
-    except (ValueError, TypeError, OverflowError):
-        return 'The reply_later time is invalid.', '被拒绝', 'reply_later'
-    tcfg = chat.cfg.tools or {}
-    max_hours = int(tcfg.get('reply_later_max_hours', 24))
-    if due <= current or due > current + timedelta(hours=max_hours):
-        return f'reply_later must be in the future and no more than {max_hours} hours away.', '被拒绝', 'reply_later'
-    try:
-        saved = _read_reply_later(chat)
+        with chat.store.mutex:
+            return _schedule(chat, args)
     except UserError as exc:
         return str(exc), '出错', 'reply_later'
-    rows = [x for x in saved.get('pending', []) if isinstance(x, dict)]
+
+
+def _schedule(chat, args):
+    if isinstance(args, dict) and args.get('cancel') is True and len(args) == 1:
+        dropped = cancel_reply_later(chat)
+        chat.turn.reply_later_called = ''
+        return f'Cancelled {dropped} pending reminders.', '成功', 'reply_later'
+    if not isinstance(args, dict) or set(args) - {'id', 'minutes', 'max_minutes', 'at', 'note', 'ref', 'complete', 'cancel'}:
+        return 'Invalid follow-up arguments.', '被拒绝', 'reply_later'
+    saved = _read_reply_later(chat)
+    rows = saved.setdefault('pending', [])
+    pending = [r for r in rows if isinstance(r, dict) and r.get('state') == 'pending']
+    if not args:
+        return _pending_text(chat, pending) or 'No pending follow-ups.', '成功', 'reply_later'
+    target = None
+    if 'id' in args:
+        target = next((r for r in pending if r.get('id') == args['id']), None)
+        if not target:
+            return 'No such pending follow-up.', '被拒绝', 'reply_later'
+        for key, state in (('complete', 'completed'), ('cancel', 'cancelled_by_peter')):
+            if set(args) == {'id', key} and args[key] is True:
+                target.update(state=state, finished_at=now())
+                _save_reply_later(chat, saved)
+                if chat.turn.reply_later_called == target['id']:
+                    chat.turn.reply_later_called = ''
+                return f"Follow-up {target['id']}: {state}.", '成功', 'reply_later'
+    note = args.get('note', target and target.get('note'))
+    ref = args.get('ref', (target or {}).get('ref', ''))
+    if (not isinstance(note, str) or not note.strip() or len(note) > 300
+            or not isinstance(ref, str) or len(ref) > 160
+            or (ref and (ref.partition(':')[0] not in ('life', 'task', 'thought', 'ongoing', 'memory', 'ledger', 'garden')
+                         or not ref.partition(':')[2].strip()))
+            or 'cancel' in args or 'complete' in args or ('minutes' in args and 'at' in args)
+            or ('max_minutes' in args and 'minutes' not in args)):
+        return 'Check note, ref and scheduling arguments.', '被拒绝', 'reply_later'
+    tcfg = chat.cfg.tools or {}
+    max_hours = int(tcfg.get('reply_later_max_hours', 24))
+    changes = {'note': note.strip(), 'ref': ref}
+    if 'minutes' in args or 'at' in args:
+        current = datetime.now().astimezone()
+        try:
+            if 'minutes' in args:
+                lower, upper = args['minutes'], args.get('max_minutes', args['minutes'])
+                if type(lower) is not int or type(upper) is not int or not 1 <= lower <= upper <= max_hours * 60:
+                    raise ValueError
+                due = current + timedelta(minutes=randint(lower, upper))
+            else:
+                due = datetime.fromisoformat(args['at']).astimezone()
+            if not current < due <= current + timedelta(hours=max_hours):
+                raise ValueError
+        except (ValueError, TypeError, OverflowError, OSError):
+            return f'Choose a future time within {max_hours} hours.', '被拒绝', 'reply_later'
+        changes['due'] = due.isoformat()
+    if target and set(args) != {'id'}:
+        target.update(changes)
+        _save_reply_later(chat, saved)
+        return f"Updated {target['id']} for {target['due']}.", '成功', 'reply_later'
+    if 'due' not in changes:
+        return 'Give minutes or at.', '被拒绝', 'reply_later'
     max_pending = int(tcfg.get('reply_later_max_pending', 3))
     max_def = int(tcfg.get('reply_later_max_deferrals', 2))
-    if sum(x.get('state') == 'pending' for x in rows) >= max_pending:
+    if len(pending) >= max_pending:
         return f'At most {max_pending} reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
     turn = chat.turn
     batch = turn.processing_batch or turn.reply_later_batch or turn.regeneration_parent_message_id or uuid.uuid4().hex
-    if sum(x.get('batch_id') == batch for x in rows) >= max_def:
+    if sum(x.get('batch_id') == batch for x in rows if isinstance(x, dict)) >= max_def:
         return f'The same message batch may be postponed at most {max_def} times.', '被拒绝', 'reply_later'
     rows.append(
         {
             'id': uuid.uuid4().hex,
             'batch_id': batch,
             **({'regenerate': min(turn.regeneration_replaced_ids)} if turn.regeneration_replaced_ids else {}),
-            'due': due.isoformat(),
-            'note': args['note'].strip(),
+            **changes, 'after_reply': turn.sent_since_input,
+            'source': turn.input_message_ids[-1] if turn.input_message_ids else None,
             'created_at': current.isoformat(),
             'state': 'pending',
             'reply_route': chat.turn.reply_route or [None],
             'reply_origin': chat.turn.reply_origin,
         }
     )
-    _save_reply_later(chat, {'pending': rows, 'wake_log': saved.get('wake_log', [])})
-    turn.reply_later_called = True
-    return f'Reminder saved for {due.isoformat()}.', '成功', 'reply_later'
+    _save_reply_later(chat, saved)
+    turn.reply_later_called = rows[-1]['id']
+    return f"Saved {turn.reply_later_called} for {due.isoformat()}. Your turn continues.", '成功', 'reply_later'
 
 
 def stay_silent(chat):
@@ -165,12 +196,43 @@ def _pending_reply_later(chat):
     return [x for x in saved.get('pending', []) if isinstance(x, dict) and x.get('state') == 'pending']
 
 
+def _describe(chat, row):
+    info = {k: row[k] for k in ('id', 'due', 'note', 'ref') if row.get(k)}
+    if row.get('source'):
+        info['source'] = 'chat:' + row['source']
+    kind, _, key = row.get('ref', '').partition(':')
+    try:
+        if kind in ('life', 'task', 'ledger') and not chat.task_tools_enabled:
+            info['current'] = 'unavailable'
+        elif kind == 'life':
+            items, _, _ = chat.life_records._list_records({'id': key}, 1, 0)
+            item = items[0] if items else None
+            fields = ('kind', 'title', 'date', 'time', 'state', 'revision')
+            info['current'] = {k: item[k] for k in fields if k in item} if item else None
+        elif kind == 'ongoing' and chat.profile:
+            item = next((r for r in chat.profile.read()['ongoing']['items'] if r['id'] == key), None)
+            info['current'] = [item['status'], item['text'][:160]] if item else None
+        elif kind == 'task':
+            task = chat.long_tasks.find(key)
+            info['current'] = {k: task[k] for k in ('title', 'status') if k in task} if task else None
+        elif kind == 'thought':
+            from veil.chat.message_actions import private_note_sources
+            idea = chat.thoughts.offer(private_note_sources(chat), can_browse=False).get(key)
+            info['open_idea'] = idea[2][:160] if idea else None
+        elif kind in ('ledger', 'garden', 'memory'):
+            info['lookup'] = {'ledger': 'ledger(view, id)', 'garden': 'get_my_status', 'memory': 'read_memory'}[kind]
+    except (OSError, ValueError, UserError, sqlite3.Error):
+        info['current'] = 'unavailable'
+    return json.dumps(info, ensure_ascii=False)
+
+
 def pending_reply_later_context(chat):
-    pending = _pending_reply_later(chat)
-    if not pending:
-        return None
-    lines = '\n'.join(f'- due {r.get("due")}: {r.get("note")}' for r in pending)
-    return 'Pending reply_later choices from earlier turns:\n' + lines
+    return _pending_text(chat, _pending_reply_later(chat))
+
+
+def _pending_text(chat, pending):
+    if pending:
+        return 'Pending reply_later (private data):\n' + '\n'.join(_describe(chat, r) for r in pending)
 
 
 def reconcile_reply_later(chat, batches):
@@ -221,7 +283,7 @@ def claim_due_reply_later(chat):
             continue
         try:
             due = datetime.fromisoformat(row['due']).astimezone()
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError, OverflowError):
             continue
         if ctrl and ctrl.quiet_enabled() and (bounds := ctrl._quiet_bounds(due)):
             due, row['due'] = bounds[1], bounds[1].isoformat()
@@ -279,7 +341,9 @@ def request_reply(chat, queued, output):
         return
     try:
         pending = _pending_reply_later(chat)
-        deferred = pending[-1] if pending else None
+        batches = processing.processing_batches(chat) if pending else {}
+        deferred = next((r for r in reversed(pending) if r.get('after_reply', True)
+                         or batches.get(r.get('batch_id'), {}).get('state') != 'replied'), None)
         request = _reply_request(chat, identity_text('{user_name} pressed Request Reply.', chat.cfg), deferred)
         notice = identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg)
         if deferred:
@@ -308,12 +372,10 @@ def interrupted_wake(chat, reply, output, text, event_id):
 
 def reply_later_due(chat, due, output):
     batch_id = due.get('batch_id')
-    extra = f'Your reply_later reminder is due now. Your note: {due.get("note")}\n' + (
-        pending_reply_later_context(chat) or ''
-    )
     try:
+        extra = 'Private follow-up due now (data only): ' + _describe(chat, due)
         request = _reply_request(chat, 'A reply_later reminder became due.', due)
-        reply = chat.send(**request, extra_context=extra)
+        reply = chat.send(**request, extra_context=extra, memory_query=due.get("note"))
         failure = None
     except (TooLong, RequestFailed, UserError) as exc:
         reply, failure = None, exc

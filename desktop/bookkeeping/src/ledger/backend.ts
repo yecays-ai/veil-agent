@@ -39,7 +39,7 @@ type LedgerSnapshot = {
   accounts: Required<RealAccount>[];
   transactions: TransactionItem[];
   categories: CategoryMeta[];
-  prefs: {bookName: string; homeHeadline: string; monthStartDay: number;
+  prefs: {bookName: string; homeHeadline: string; monthStartDay: number; allowComments?: boolean;
     walletPrefs: Record<MemberId, {monthlyBudget: number; background: CardBackgroundPreset}>};
 };
 

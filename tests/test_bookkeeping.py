@@ -32,6 +32,27 @@ class BookkeepingTests(unittest.TestCase):
         call = _call(name, args, call_id or name)
         return _execute_tool_call(chat, call, 'request', call.id, autonomy, offered=tool_schemas(chat, full=True))
 
+    def test_autonomous_comment_is_separate_from_money_and_owner_note(self):
+        tx = dict(title='Tea', category='daily', type='expense', amount_cents=900, memberId='lan',
+                  dateKey='2026-12-24', timeLabel='12:00', note='my note')
+        before = self.api('add_transaction', tx)
+        view = json.loads(self.tool('ledger', {'action': 'view'}, 'read', autonomy=True).result)
+        key = view['transactions'][0]['id']
+        args = dict(action='comment', id=key, comment='How was it?')
+        receipt = self.tool('ledger', args, 'write', autonomy=True)
+        row = self.api()['transactions'][0]
+        self.assertEqual(json.loads(receipt.result)['transaction'], row)
+        self.assertEqual((row['comment'], row['note']), ('How was it?', 'my note'))
+        self.assertEqual(before['accounts'], self.api()['accounts'])
+        self.assertEqual(self.tool('ledger', args, 'again').state, '被拒绝')
+        self.api('edit_transaction', before['transactions'][0], expected=before['transactions'][0], status=400)
+        edited = self.api('edit_transaction', dict(row, note='edited'), expected=row)['transactions'][0]
+        self.assertEqual(edited['comment'], row['comment'])
+        self.api('edit_transaction', dict(edited, comment=''), expected=edited)
+        self.assertNotIn('comment', json.loads(self.tool('ledger', dict(action='view', id=key), 'verify').result)['transaction'])
+        self.api('save_prefs', {'allowComments': False})
+        self.assertEqual(self.tool('ledger', args, 'disabled', autonomy=True).state, '被拒绝')
+
     def test_edits_compare_the_opened_row_and_only_calibrate_an_explicit_balance(self):
         account = self.api('save_account', dict(id='alipay', name='Pay', kind='alipay', balance_cents=10000))['accounts'][0]
         tx = dict(id='lunch', title='Lunch', category='daily', type='expense', amount_cents=2300,

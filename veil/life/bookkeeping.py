@@ -27,7 +27,7 @@ DEFAULT_CATEGORIES = [
     ]
 ]
 DEFAULT_PREFS = dict(bookName='我们的账本', homeHeadline='柴米油盐，外加一只蜘蛛',
-                     monthStartDay=1, walletPrefs={m: {'monthlyBudget_cents': 0} for m in ('lan','peter')})
+                     monthStartDay=1, allowComments=True, walletPrefs={m: {'monthlyBudget_cents': 0} for m in ('lan','peter')})
 TABLES = ('accounts','categories','transactions')
 ACTION_TABLE = {
     'save_account': 'accounts', 'delete_account': 'accounts',
@@ -71,6 +71,7 @@ def get_state(db, wallet):
         order = '' if table == 'transactions' else ' ORDER BY id'
         rows[table] = [json.loads(data) for data, in db.execute(f'SELECT data FROM {table}' + order)]
     rows['prefs'] = json.loads(db.execute('SELECT data FROM prefs').fetchone()[0])
+    rows['prefs'].setdefault('allowComments', True)
     rows['wallet'] = wallet
     alipay = next(a for a in rows['accounts'] if a['id'] == DEFAULT_ACCOUNT['id'])
     # Project settled transfers once from their wallet receipts, before deriving account balances.
@@ -161,6 +162,9 @@ def validate_entity(table, data, state, current, *, importing=False):
                 item['accountName'] = account['name']
         else:
             item['accountName'] = string(data.get('accountName',''))
+        comment = (data if importing else current or {}).get('comment')
+        if comment is not None and (importing or data.get('comment') != ''):
+            item['comment'] = string(comment)
         matching = [c['id'] for c in state['categories'] if c['type'] == item['type']]
         require(item['category'] in matching,
                 'Choose a matching category. Valid IDs: ' + ', '.join(matching))
@@ -173,6 +177,9 @@ def merge_prefs(existing, data, *, expected):
     for key in ('bookName','homeHeadline'):
         if key in data:
             result[key] = string(data[key])
+    if 'allowComments' in data:
+        require(type(data['allowComments']) is bool)
+        result['allowComments'] = data['allowComments']
     if 'monthStartDay' in data:
         require(type(data['monthStartDay']) is int and 1 <= data['monthStartDay'] <= 28)
         result['monthStartDay'] = data['monthStartDay']
@@ -227,7 +234,7 @@ def import_data(data, state):
                         and item['opening_cents'] != old['opening_cents'] and data.get('linkedAllowance')):
                     calibration = cents(row.get('balance_cents'))
                     item['opening_cents'] = old['opening_cents']
-                require({k: old[k] for k in item} == item, 'Import conflicts with existing entry.')
+                require(all(old.get(k) == value for k, value in item.items()), 'Import conflicts with existing entry.')
             else:
                 if table == 'accounts':
                     item['balance_cents'] = item['opening_cents']
@@ -276,10 +283,20 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             raise UserError('Stored bookkeeping balances are invalid; keep the data folder intact.') from exc
         data = body.get('data', {}) if body else {}
         if actor != 'user':
-            require(action in ('add_transaction','view'), 'Only the owner may edit bookkeeping settings or history.')
+            require(action in ('add_transaction','view','comment'), 'Only the owner may edit bookkeeping settings or history.')
         if action == 'view':
             return receipt(state)
-        if action in ('import_preview','import_commit'):
+        if action == 'comment':
+            require(actor == 'character' and state['prefs']['allowComments'], 'Ledger comments are off.')
+            ident = string(body.get('id'), 120)
+            item = next((t for t in state['transactions'] if t['id'] == ident), None)
+            require(item and not item.get('linkedReceiptId'), 'Choose an existing real transaction.')
+            require(not item.get('comment'), 'Already commented.')
+            text = string(body.get('comment')).strip()
+            require(text, 'Give a non-empty comment.')
+            item['comment'] = text
+            save(db, 'transactions', item)
+        elif action in ('import_preview','import_commit'):
             state['transactions'].sort(key=transaction_order, reverse=True)
             merged, restore = import_data(data, state)
             token = hashlib.sha256(dump([state,data]).encode()).hexdigest()
@@ -363,7 +380,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
     if notice:
         from veil.interaction import _append_event
         try:
-            _append_event(chat, {'kind': 'bookkeeping', 'actor': actor, 'action': action,
+            _append_event(chat, {'kind': 'bookkeeping', 'actor': actor, 'action': action, 'transaction_id': notice['id'],
                                  **{key: notice[key] for key in ('memberId', 'type', 'amount_cents', 'title')}})
         except Exception as exc:  # The ledger has already committed.
             logging.getLogger(__name__).warning('Bookkeeping saved but its notice failed (%s)', type(exc).__name__)
@@ -372,17 +389,18 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
 
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'ledger','description':'Shared ledger: filtered history/totals, balances, current budgets regardless of filter. Record known real amounts only (lan=user, peter=character). Exclude virtual allowance and API usage.',
+    'name':'ledger','description':'Real ledger. Known amounts only. View or comment once by id. Budgets always current. lan=user, peter=role.',
     'parameters':{'type':'object','properties':{
-        'action':{'type':'string','enum':['view','add_transaction']},
+        'action':{'type':'string','enum':['view','add_transaction','comment']},
         'memberId':{'type':'string','enum':['lan','peter']},
-        'month':{'type':'string','description':'Cycle YYYY-MM or current; omit for all.'},
+        'id':{'type':'string','maxLength':120}, 'comment':{'type':'string','maxLength':240},
+        'month':{'type':'string','description':'YYYY-MM or current.'},
         'offset':{'type':'integer','minimum':0},
         'data':{'type':'object','properties':{
             'title':{'type':'string'},'memberId':{'type':'string','enum':['lan','peter']},
             'type':{'type':'string','enum':['expense','income']},'category':{'type':'string'},
             'amount_cents':{'type':'integer'},'dateKey':{'type':'string'},'timeLabel':{'type':'string'},
-            'note':{'type':'string'},'accountId':{'type':'string','description':'Payment account ID; default Alipay.'},
+            'note':{'type':'string'},'accountId':{'type':'string','description':'Default Alipay.'},
             'isShared':{'type':'boolean'},
         },'required':['title','memberId','type','amount_cents','dateKey','timeLabel','category'],
         'additionalProperties':False},
@@ -409,6 +427,10 @@ def invoke(chat, args, record_id):
         record_id = uuid4().hex
     result = execute(chat, args, actor='character', record_id=record_id)
     result.pop('wallet')
+    if args['action'] == 'comment' or (args['action'] == 'view' and 'id' in args):
+        tx = next((t for t in result['transactions'] if t['id'] == args['id']), None)
+        require(tx, 'Transaction no longer exists.')
+        return dump({'transaction': tx}), '成功', 'ledger'
     if args['action'] == 'add_transaction':
         receipt = next((row for row in result['transactions'] if row['id'] == record_id), None)
         if receipt is None:
@@ -420,6 +442,7 @@ def invoke(chat, args, record_id):
     member, month, offset = args.get('memberId'), args.get('month'), args.get('offset', 0)
     require(member in (None, 'lan', 'peter') and type(offset) is int and offset >= 0)
     prefs = result.pop('prefs')
+    result['allowComments'] = prefs['allowComments']
     start_day = prefs['monthStartDay']
 
     current = period_key(date.today().isoformat(), start_day)

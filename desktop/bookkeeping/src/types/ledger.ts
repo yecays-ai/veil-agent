@@ -77,6 +77,7 @@ export interface TransactionDraft {
   timeLabel: string;
   isShared: boolean;
   note: string;
+  comment?: string;
   accountId?: string | null;
   accountName?: string;
   linkedReceiptId?: string;

@@ -97,7 +97,7 @@ def _run_text_input(chat, raw_text, text, media, message_id, output, drop):
                 if notice := calendar_read_error(chat):
                     output(notice)
             ctxs = (
-                pending_deletion_context(chat), chat_cadence.pending_reply_later_context(chat),
+                pending_deletion_context(chat),
                 hint and hint['text'],
             )
             chat.send(text, extra_context='\n\n'.join(filter(None, ctxs)), media=media,

@@ -27,7 +27,7 @@ class TurnState:
     persisted: bool = False
     delivery_rejected: bool = False
     ending: Literal["bubble", "silent"] | None = None
-    reply_later_called: bool = False
+    reply_later_called: str = ''
     sent_before_input: int = 0
     sent_messages: list = field(default_factory=list)
     pending_bubbles: list = field(default_factory=list)
@@ -63,7 +63,7 @@ class TurnState:
 
     @property
     def turn_done(self):
-        return self.ending is not None or (self.reply_later_called and not self.autonomy)
+        return self.ending is not None
 
     @property
     def steered_message_ids(self):
@@ -134,7 +134,7 @@ class TurnState:
                         or self.tool_summaries or self.tool_stop_reason or self.autonomy_limit)
         # Reacting to an older message can end this step without marking the new input read.
         return self.sent_since_input or (not self.force_reply and bool(
-            self.reply_later_called or self.ending == 'silent' or self.interaction_reply_ids))
+            self.ending == 'silent' or self.interaction_reply_ids))
 
     @property
     def answered(self):

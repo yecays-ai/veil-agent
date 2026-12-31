@@ -252,7 +252,7 @@ class WebTests(unittest.TestCase):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8})
         chat = Chat(cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self._attach_chat(chat)
-        self.model.return_value = _tool_message(('wait', 'reply_later', {'minutes': 1, 'note': 'later'})), 10, 2, 0
+        self.model.return_value = _tool_message(('wait', 'reply_later', {'minutes': 1, 'note': 'later'}), ('silent', 'stay_silent', {})), 10, 2, 0
         chat.send('question', message_id='source')
         self.assertEqual(self.call('/api/message/action', {'action': 'block', 'blocked': True})[0], 200)
         for reply in (_text_message('plain'), _tool_message(('send', 'bubble_up', {'text': 'tool', 'done': True}))):

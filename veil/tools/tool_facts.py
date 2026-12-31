@@ -132,6 +132,8 @@ def append_tool_receipt(store, character, row):
 
 
 def call_effect(name, arguments):
+    if name == 'stay_silent' or (name == 'reply_later' and arguments == {}):
+        return False  # Neither persists an action that a later wake must avoid repeating.
     if name == 'stickers':
         return sticker_write_requested(arguments)
     if name in ('set_my_alarm', 'adjust_my_clock', 'generate_image'):

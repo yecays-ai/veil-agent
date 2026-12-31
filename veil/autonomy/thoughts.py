@@ -19,7 +19,7 @@ STATES = ('passing', 'kept', 'done', 'dropped')
 
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
-    'description': 'Private ideas. Touch edits or reopens. Search open or recently closed ideas with query. Continue with next_offset and version. Detail by thought_id returns full text and links.',
+    'description': 'Private ideas. Touch edits/reopens. Query open or recently closed. Page via next_offset + version. Detail includes links.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list', 'list_closed', 'detail']},
         'text': {'type': 'string'},

@@ -1649,6 +1649,7 @@ daily_budget_cny = "2"
                 return (helper.message([
                     helper.tool_call('scribble', json.dumps({'operation': 'append', 'path': 'lab/chat.md', 'content': 'for this chat'}), 'chat'),
                     helper.tool_call(choice, json.dumps(args), 'choice'),
+                    *([helper.tool_call('stay_silent', '{}', 'wait')] if choice == 'reply_later' else []),
                 ]), 100, 20, 0)
             if n == 3:
                 return tool('scribble', {'operation': 'append', 'path': 'lab/after.md', 'content': 'after'}, 'after')

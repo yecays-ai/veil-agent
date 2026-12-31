@@ -405,6 +405,8 @@ def recent_interaction_activity(chat, *, after='', exclude=None, interaction_eve
             if not readable or is_replaced_reply(chat, event):
                 continue
         if item := interaction_activity(chat, event, row):
+            if for_model and event.get('transaction_id') and event.get('action') != 'delete_transaction':
+                item['text'] += f" [ledger:{event['transaction_id']}]"
             items.append(item)
     return items
 

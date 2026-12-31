@@ -158,10 +158,11 @@ class ToolTurn:
             self.journal.trace_started = time.monotonic()
             if not self.turn.reply_later_batch:
                 self.messages.append({'role': 'system', 'content': identity_text(prompts.text('autonomy.incoming_chat'), self.context.cfg)})
-            self.turn.reply_later_batch, self.turn.reply_later_called = steered.message_id, False
+            self.turn.reply_later_batch = steered.message_id
         else:
             self.messages.extend(self.context.pending_image_messages)
             self.context.pending_image_messages.clear()
+        self.turn.reply_later_called = ''
         self.seen_results.clear()
         self.repeats = 0
         incoming, rows = accept_steer(self.chat, steered, self.turn.request_id)
@@ -537,7 +538,7 @@ class ToolTurn:
         # A queued final bubble ends the conversation segment before delivery.
         if self.turn.steered_message_ids and (execution.state == '成功' or
                                               (execution.state == '已暂缓' and execution.queued_ids)):
-            if attempt.name in ('stay_silent', 'reply_later') or (attempt.name == 'bubble_up' and attempt.args.get('done') is True):
+            if attempt.name == 'stay_silent' or (attempt.name == 'bubble_up' and attempt.args.get('done') is True):
                 processing.finish_steer(self.chat)
         return receipt
 
@@ -657,7 +658,7 @@ class ToolTurn:
         for idx, attempt in enumerate(attempts):
             self.context.pending_receipts.pop(0)
             if idx and not budget_refusal and self._lan_wrote_meanwhile(step):
-                if overflow or self.turn.reply_later_called:
+                if overflow:
                     break
                 if (steered := self._claim_steer()) is not None:
                     self.messages.extend({**slot, 'content': 'Not run: a new user message arrived.'}
@@ -716,7 +717,7 @@ class ToolTurn:
         if self.turn.autonomy_interrupted:
             self.context.pending_image_messages.clear()
             return False
-        if (not self.turn.autonomy and not self.turn.reply_later_called and step + 1 < self.max_steps
+        if (not self.turn.autonomy and step + 1 < self.max_steps
                 and (steered := self._claim_steer()) is not None):
             self._take_steer(steered)
             return True

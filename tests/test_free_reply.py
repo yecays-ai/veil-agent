@@ -298,8 +298,8 @@ class FreeReplyTests(ChatTestCase):
         from datetime import datetime, timedelta
 
         model, _ = _model_script(
-            _tool_message(('one', 'reply_later', {'minutes': 1, 'note': 'first'})),
-            _tool_message(('two', 'reply_later', {'minutes': 2, 'note': 'second'})),
+            _tool_message(('one', 'reply_later', {'minutes': 1, 'note': 'first'}), ('wait', 'stay_silent', {})),
+            _tool_message(('two', 'reply_later', {'minutes': 2, 'note': 'second'}), ('wait', 'stay_silent', {})),
             _text_message('second answer'), _text_message('first answer'),
         )
         chat = Chat(self.cfg, self.store, Budget(self.store), model)
@@ -370,7 +370,7 @@ class FreeReplyTests(ChatTestCase):
     def test_deferred_reply_does_not_follow_a_removed_message(self):
         from veil.chat.message_actions import delete_messages
 
-        model = Mock(return_value=(_tool_message(('defer', 'reply_later', {'minutes': 1, 'note': 'old note'})), 10, 2, 0))
+        model = Mock(return_value=(_tool_message(('defer', 'reply_later', {'minutes': 1, 'note': 'old note'}), ('wait', 'stay_silent', {})), 10, 2, 0))
         chat = Chat(self.cfg, self.store, Budget(self.store), model)
         chat.send('Later please', message_id='deferred')
         self.assertIn('old note', chat_cadence.pending_reply_later_context(chat))
@@ -385,7 +385,7 @@ class FreeReplyTests(ChatTestCase):
         from veil.chat.message_actions import delete_messages, edit_message
 
         model, requests = _model_script(
-            _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'old clue'})), _text_message('Got it'))
+            _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'old clue'}), ('wait', 'stay_silent', {})), _text_message('Got it'))
         chat = Chat(self.cfg, self.store, Budget(self.store), model)
         chat.send('old clue\nmore', user_events=[{'content': 'old clue', 'message_id': 'a'},
                                                 {'content': 'more', 'message_id': 'b'}])
@@ -401,7 +401,7 @@ class FreeReplyTests(ChatTestCase):
     def test_deferred_regeneration_replaces_only_after_delivery_across_restart(self):
         from datetime import datetime, timedelta
         model, prompts = _model_script(_text_message('initial wording'),
-                                       _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'finish later'})),
+                                       _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'finish later'}), ('wait', 'stay_silent', {})),
                                        _text_message('revised wording'))
         chat = Chat(self.cfg, self.store, Budget(self.store), model)
         chat.send('question', message_id='source')
@@ -426,7 +426,7 @@ class FreeReplyTests(ChatTestCase):
         for remove_answer in (True, False):
             source = 'question-' + str(remove_answer)
             model, _ = _model_script(_text_message('initial'),
-                                     _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'discard this'})))
+                                     _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'discard this'}), ('wait', 'stay_silent', {})))
             chat = Chat(self.cfg, self.store, Budget(self.store), model)
             chat.send('question', message_id=source)
             original = processing.latest_reply_message_id(chat)
@@ -436,10 +436,78 @@ class FreeReplyTests(ChatTestCase):
             reopened = Chat(self.cfg, self.store, Budget(self.store), model)
             self.assertIsNone(chat_cadence.pending_reply_later_context(reopened))
 
+    def test_followup_continues_chat_and_is_manageable_during_autonomy(self):
+        from datetime import datetime, timedelta
+
+        model, seen = _model_script(
+            _tool_message(('food', 'reply_later', {'minutes': 5, 'max_minutes': 8, 'note': 'check lunch'})),
+            _text_message('Which restaurant?'),
+            _tool_message(('game', 'reply_later', {'minutes': 9, 'note': 'check move', 'ref': 'garden:table'})),
+            _text_message('Good luck.'),
+            _text_message('Looking around.'),
+            _text_message('Did lunch arrive?'))
+        cfg = self.cfg
+        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 16000}}})
+        chat = Chat(cfg, self.store, Budget(self.store), model, output=Mock())
+        self.assertEqual(chat.send('Lunch is on its way', message_id='meal'), 'Which restaurant?')
+        self.assertEqual(processing.processing_batches(chat)['meal']['state'], 'replied')
+        self.assertIn('Saved', str(seen[1][0]))
+        chat.send('Also playing a game', message_id='game')
+        chat = Chat(cfg, self.store, Budget(self.store), model, output=Mock())
+        chat.send('free time', autonomy=True, persist_user=False)
+        prompt = str(seen[-1][0])
+        self.assertIn('check lunch', prompt)
+        self.assertIn('garden:table', prompt)
+        block = next(m['content'] for m in seen[-1][0] if 'Pending reply_later' in str(m['content']))
+        food, game = [json.loads(line) for line in block.splitlines()[1:]]
+        self.assertEqual(food['source'], 'chat:meal')
+        chat.model, actions = _model_script(
+            _tool_message(('finish', 'reply_later', {'id': game['id'], 'complete': True}),
+                          ('move', 'reply_later', {'id': food['id'], 'minutes': 2, 'note': 'check delivery'})),
+            _tool_message(('read', 'reply_later', {})), _text_message('Done.'))
+        chat.send('game turn', autonomy=True, persist_user=False)
+        receipts = {m['tool_call_id']: m['content'] for m in actions[-1][0] if m['role'] == 'tool'}
+        self.assertIn('completed', receipts['finish'])
+        self.assertIn('check delivery', receipts['read'])
+        self.assertNotIn(game['id'], receipts['read'])
+        chat.model = model
+        self.assertNotIn('check move', chat_cadence.pending_reply_later_context(chat))
+        with patch.object(chat_cadence, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=3)
+            due = chat.claim_due_reply_later()
+        self.assertEqual(due['id'], food['id'])
+        with patch('veil.chat.request_context.TurnContext._recall', return_value=[]) as recall:
+            chat_cadence.reply_later_due(chat, due, Mock())
+            self.assertEqual(recall.call_args.args[0], 'check delivery')
+        self.assertIn('check delivery', str(seen[-1][0]))
+        self.assertIsNone(chat_cadence.pending_reply_later_context(chat))
+
+    def test_followup_shows_rescheduled_event_and_cancels_only_that_id(self):
+        cfg = self.cfg
+        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 16000}}})
+        model, seen = _model_script(_text_message('Checking.'), _text_message('Moved.'))
+        chat = Chat(cfg, self.store, Budget(self.store), model, output=Mock())
+        event = chat.life_records.write(dict(kind='event', title='Interview', date='2027-01-04', time='10:30'), 'user')
+        for note, ref in [('interview', 'life:' + event['id']), ('lunch', '')]:
+            self.assertEqual(chat_cadence.reply_later(chat, json.dumps(dict(minutes=5, note=note, ref=ref)))[1], '成功')
+        chat.send('My plans?', message_id='plans')
+        def visible():
+            block = next(m['content'] for m in seen[-1][0] if 'Pending reply_later' in str(m['content']))
+            return [json.loads(line) for line in block.splitlines()[1:]]
+        first, second = visible()
+        self.assertEqual(first['current']['time'], '10:30')
+        chat.life_records.write(dict(id=event['id'], time='12:30'), 'user')
+        chat.send('free time', autonomy=True, persist_user=False)
+        self.assertEqual(visible()[0]['current']['time'], '12:30')
+        cancel = json.dumps(dict(id=first['id'], cancel=True))
+        self.assertEqual(chat_cadence.reply_later(chat, cancel)[1], '成功')
+        self.assertEqual(chat_cadence.reply_later(chat, cancel)[1], '被拒绝')
+        self.assertEqual([r['id'] for r in chat_cadence._pending_reply_later(chat)], [second['id']])
+
     def test_second_postponement_succeeds_without_chat_error(self):
         model = Mock(side_effect=[
-            (_tool_message(('first', 'reply_later', {'minutes': 5, 'note': 'first'})), 10, 2, 0),
-            (_tool_message(('second', 'reply_later', {'minutes': 5, 'note': 'second'})), 10, 2, 0),
+            (_tool_message(('first', 'reply_later', {'minutes': 5, 'note': 'first'}), ('wait', 'stay_silent', {})), 10, 2, 0),
+            (_tool_message(('second', 'reply_later', {'minutes': 5, 'note': 'second'}), ('wait2', 'stay_silent', {})), 10, 2, 0),
             (_text_message('Ready now'), 10, 2, 0),
         ])
         output = []
