@@ -6,7 +6,7 @@ import { WalletProfile } from '../types/ledger';
 interface BudgetEditSheetProps {
   wallet: WalletProfile;
   onClose: () => void;
-  onSaveBudget: (newBudget: number) => Promise<boolean>;
+  onSaveBudget: (cents: number, previousCents: number) => Promise<boolean>;
 }
 
 export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
@@ -14,15 +14,15 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
   onClose,
   onSaveBudget,
 }) => {
-  const [draft, setInputValue] = useState<string>();
-  const inputValue = draft ?? String(wallet.monthlyBudget);
+  const [draft, setDraft] = useState<{value: string; previousCents: number}>();
+  const inputValue = draft?.value ?? String(wallet.monthlyBudget);
 
   const handleInputChange = (raw: string) => {
     const cleaned = raw.replace(/[^\d.]/g, '');
     const parts = cleaned.split('.');
     if (parts.length > 2) return;
     if (parts[1] && parts[1].length > 2) return;
-    setInputValue(cleaned);
+    setDraft({value: cleaned, previousCents: draft?.previousCents ?? Math.round(wallet.monthlyBudget * 100)});
   };
 
   const parsedValue = Number(inputValue);
@@ -37,7 +37,7 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isValid) return;
-    if(draft === undefined || await onSaveBudget(Math.round(parsedValue * 100) / 100))onClose();
+    if (!draft || await onSaveBudget(Math.round(parsedValue * 100), draft.previousCents)) onClose();
   };
 
   return (
@@ -69,7 +69,7 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
             <button
               key={amount}
               type="button"
-              onClick={() => setInputValue(String(amount))}
+              onClick={() => handleInputChange(String(amount))}
               className={`flex-1 h-9 rounded-[10px] text-[11.5px] font-medium transition-colors whitespace-nowrap ${
                 Number(inputValue) === amount
                   ? 'bg-ledger-ink text-ledger-surface-strong'

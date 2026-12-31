@@ -80,6 +80,19 @@ class BookkeepingTests(unittest.TestCase):
             self.assertEqual(restored['transactions'], backup['transactions'])
             self.assertFalse(restored['wallet']['transactions'])
 
+    def test_monthly_budget_conflicts_only_with_the_same_member_and_keeps_tool_view_current(self):
+        def budget(member, amount):
+            return {'walletPrefs': {member: {'monthlyBudget_cents': amount}}}
+
+        self.api('save_prefs', budget('lan', 35000), expected={'lan': 0})
+        self.api('save_prefs', budget('peter', 12000), expected={'peter': 0})
+        self.api('save_prefs', budget('lan', 32150), expected={'lan': 0}, status=400)
+        self.api('save_prefs', budget('lan', 32150), status=400)
+        view = self.tool('ledger', {'action': 'view', 'month': 'current'})
+        budgets = json.loads(view.result)['summary']['current_month_budgets']
+        self.assertEqual(budgets['lan']['remaining_cents'], 35000)
+        self.assertEqual(budgets['peter']['remaining_cents'], 12000)
+
     def test_shared_ledger(self):
         initial = self.api()
         self.assertFalse(initial['transactions'])
@@ -97,7 +110,7 @@ class BookkeepingTests(unittest.TestCase):
         self.api('add_transaction',dict(tx,id='transfer',type='transfer'),status=400)
         self.assertEqual({a['id']:a['balance_cents'] for a in self.api()['accounts']}, {'alipay':0,'cash':700,'bank':1000})
         self.api('save_account',dict(id='cash',name='Cash',kind='cash',balance_cents=800))
-        result = self.api('save_prefs',dict(walletPrefs={'lan':{'monthlyBudget_cents':1234}}))
+        result = self.api('save_prefs', dict(walletPrefs={'lan': {'monthlyBudget_cents': 1234}}), expected={'lan': 0})
         self.assertEqual(result['prefs']['walletPrefs']['lan']['monthlyBudget_cents'],1234)
         token=self.api('import_preview',result)['token']
         self.assertEqual(self.api('import_commit',result,token=token),result)
@@ -122,7 +135,7 @@ class BookkeepingTests(unittest.TestCase):
     def test_import_preserves_local_settings_even_without_transactions(self):
         backup = self.api()
         local = self.api('save_prefs', dict(bookName='Home', monthStartDay=15,
-                                           walletPrefs={'lan': {'monthlyBudget_cents': 30000}}))
+                                           walletPrefs={'lan': {'monthlyBudget_cents': 30000}}), expected={'lan': 0})
         preview = self.api('import_preview', backup)
         self.assertFalse(preview['restore'])
         self.assertFalse(any(preview['counts'].values()))
@@ -400,7 +413,7 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual((row['memberId'],row['type'],row['amount_cents'],row['accountId']),('lan','expense',100,'alipay'))
         self.assertEqual(result['accounts'][0]['balance_cents'],900)
         from veil.life.bookkeeping import invoke
-        self.api('save_prefs',dict(walletPrefs={'lan':{'monthlyBudget_cents':1000}}))
+        self.api('save_prefs', dict(walletPrefs={'lan': {'monthlyBudget_cents': 1000}}), expected={'lan': 0})
         summary=json.loads(invoke(chat,{'action':'view','month':'current','memberId':'lan'},'budget-view')[0])['summary']
         self.assertEqual(summary['current_month_budgets']['lan']['remaining_cents'],900)
         self.assertEqual(summary['expense_cents'],100) # ordinary reward is not a real-account transfer
@@ -536,7 +549,8 @@ class BookkeepingTests(unittest.TestCase):
     def test_character_view_totals_use_the_full_billing_cycle_not_page(self):
         from datetime import date
         self.api('save_account',dict(id='cash',name='Cash',kind='cash',balance_cents=10000))
-        self.api('save_prefs',dict(monthStartDay=15,walletPrefs={'lan':{'monthlyBudget_cents':2000}}))
+        self.api('save_prefs', dict(monthStartDay=15, walletPrefs={'lan': {'monthlyBudget_cents': 2000}}),
+                 expected={'lan': 0})
         tx = dict(title='Known expense',category='daily',memberId='lan',type='expense',
                   amount_cents=100,dateKey='2026-11-15',timeLabel='05:30',note='',accountId='cash')
         for i in range(21):

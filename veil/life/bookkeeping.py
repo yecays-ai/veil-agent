@@ -293,7 +293,14 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             if restore:
                 db.execute('UPDATE prefs SET data=?', (dump(merged['prefs']),))
         elif action == 'save_prefs':
-            db.execute('UPDATE prefs SET data=?',(dump(merge_prefs(state['prefs'],data)),))
+            prefs = merge_prefs(state['prefs'], data)
+            expected = body.get('expected')
+            for member, fields in data.get('walletPrefs', {}).items():
+                if 'monthlyBudget_cents' in fields:
+                    current = state['prefs']['walletPrefs'][member]['monthlyBudget_cents']
+                    require(isinstance(expected, dict) and type(expected.get(member)) is int
+                            and expected[member] == current, '本月预算已变更，请重新打开后再操作。')
+            db.execute('UPDATE prefs SET data=?', (dump(prefs),))
         else:
             table = ACTION_TABLE.get(action)
             require(table is not None, 'Unknown bookkeeping action.')

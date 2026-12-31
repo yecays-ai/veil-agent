@@ -121,7 +121,8 @@ export default function App() {
 
   const savePrefs=(data:any)=>mutate('save_prefs',data);
   const handleUpdateBackground=(side:MemberId,bg:CardBackgroundPreset)=>savePrefs({walletPrefs:{[side]:{background:bg.kind==='custom'?bg:{id:bg.id}}}});
-  const handleSaveBudget=(side:MemberId,monthlyBudget:number)=>savePrefs({walletPrefs:{[side]:{monthlyBudget_cents:Math.round(monthlyBudget*100)}}});
+  const handleSaveBudget = (side: MemberId, cents: number, previousCents: number) =>
+    mutate('save_prefs', {walletPrefs: {[side]: {monthlyBudget_cents: cents}}}, {expected: {[side]: previousCents}});
   const handleSaveCategory = (cat: CategoryMeta, expected: CategoryMeta | null) =>
     mutate('save_category', cat, {expected});
   const handleDeleteCategory = (cat: CategoryMeta) =>
@@ -225,7 +226,7 @@ export default function App() {
         key={budgetEditorTarget}
         wallet={wallets[budgetEditorTarget]}
         onClose={() => setBudgetEditorTarget(null)}
-        onSaveBudget={(amount)=>handleSaveBudget(budgetEditorTarget,amount)}
+        onSaveBudget={(cents, previous) => handleSaveBudget(budgetEditorTarget, cents, previous)}
       />}
 
       {editingReceipt && <PeterReceiptEditSheet
