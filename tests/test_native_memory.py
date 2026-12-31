@@ -270,7 +270,7 @@ class NativeMemoryTests(Fixture):
         self.assertEqual(state, '成功', result)
         for args in ({'title': 'x', 'content': '  '}, {'title': '', 'content': 'a'},
                      {'title': 'x', 'content': 'a' * (limit + 1)}, {'content': 'no title'}):
-            result, state, _ = self.tools.invoke('trace_mem', args)
+            result, state, _ = self.tools.invoke('hold', args)
             self.assertEqual(state, '被拒绝', args)
         self.assertEqual(self.memory_count(), before + 1)
 

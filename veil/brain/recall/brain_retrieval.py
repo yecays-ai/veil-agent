@@ -329,7 +329,10 @@ class BrainIndex:
                 prior = self._keyword_scores(bm25, all_rows, match_terms(previous), allowed)
                 if prior:
                     diag['previous_candidate'] = max(prior, key=prior.get)
-                    followup = not clues and (terms or query.rstrip().endswith(('?', '？')))
+                    followup = not clues and (
+                        terms or re.search(r"\b(?:why|how|what|when|where|who|which|then|next)\b", query, re.I)
+                        or query.rstrip().endswith(('?', '？'))
+                    )
                     diag['previous_kind'] = 'followup' if followup else 'suggestion'
 
         diag.update(

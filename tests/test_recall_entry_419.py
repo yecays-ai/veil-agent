@@ -501,7 +501,7 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
     def test_vague_bilingual_followup_phrases_stay_full_followup(self):
         self.rows = {'whale': {'title': 'Ceramic blue whale', 'content': '陶瓷蓝鲸和 ceramic blue whale 的后续进展。'}}
         chat, model, memory = self.build(10000)
-        for query in ('Is it getting better?', 'Any update on that?', '那件事后来结果怎么样了？', '现在情况如何？'):
+        for query in ('and then', 'why', 'Is it getting better?', 'Any update on that?', '那件事后来结果怎么样了？', '现在情况如何？'):
             with self.subTest(query=query):
                 chat.send('ceramic blue whale')
                 chat.send(query)
