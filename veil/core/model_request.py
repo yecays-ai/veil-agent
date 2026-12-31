@@ -86,10 +86,7 @@ def fit_attempt_output(chat, cfg, role, model_messages, tools, *, tool_turn, res
 
 
 def prepare_request(cfg, budget, role, history, tools, *, is_default, budget_preflight=False,
-                    switched_tool_route=False, precomputed_tokens=None, media_dir=None, transcribe=None, hold=None):
-    if switched_tool_route:
-        history = _portable_history(history)
-        precomputed_tokens = None
+                    precomputed_tokens=None, media_dir=None, transcribe=None, hold=None):
     proto = cfg.provider.get('protocol', 'openai')
     mod = cfg.provider.get('input_modalities')
     has_mod = isinstance(mod, list) and bool(mod)

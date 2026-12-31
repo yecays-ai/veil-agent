@@ -15,7 +15,7 @@ from veil.core.budget import token_calibration_key
 from veil.core.facts import is_deepseek_official, minimum_output_tokens, requires_user_wake_after_system
 from veil.core.model_client import SubscriptionLimit, complete_reserved_request, invalid_payload
 from veil.core.model_request import (
-    fit_attempt_output, is_image_input_rejection, messages_have_images, planning_output, prepare_request, remaining_wake_budget,
+    _portable_history, fit_attempt_output, is_image_input_rejection, messages_have_images, planning_output, prepare_request, remaining_wake_budget,
 )
 from veil.core.model_settings import BUILTIN_PREFIX, PLAN_LOGIN, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError, billing_route_key
 from veil.paths import atomic_write_bytes
@@ -405,7 +405,7 @@ class ModelRouter:
                 f"({cand['provider'].get('model')}, channel {cand['name']}) for this turn. Long-term default is unchanged."), '成功', 'swap_brain'
 
     def _prepare_candidate(self, base_cfg, budget, model, candidate, role, messages, tools, *, autonomy=False, budget_preflight=False,
-                           select_only=False, switched_tool_route=False, precomputed_tokens=None, ignore_cooldown=False,
+                           select_only=False, precomputed_tokens=None, ignore_cooldown=False,
                            media_dir=None, transcribe=None, hold=None):
         cfg, mid = self._candidate_cfg(base_cfg, candidate, role, tools, autonomy=autonomy), candidate['id']
         budget.require_verified()
@@ -416,9 +416,9 @@ class ModelRouter:
                 return ('plan_login' if cfg.provider.get('protocol') == PLAN_PROTOCOL else 'missing_key'), None
         if (health := self.candidate_health(mid, cfg.provider))['in_cooldown'] and not ignore_cooldown:
             return f"in_cooldown:{health['cooldown_until']}", None
-        history = messages if select_only else self._candidate_messages(cfg.provider, messages)
+        history = self._candidate_messages(cfg.provider, messages)
         return prepare_request(cfg, budget, role, history, tools, is_default=candidate.get('is_default'),
-                               budget_preflight=budget_preflight or select_only, switched_tool_route=switched_tool_route,
+                               budget_preflight=budget_preflight or select_only,
                                precomputed_tokens=precomputed_tokens if history is messages else None,
                                media_dir=None if select_only else media_dir, transcribe=transcribe, hold=hold)
 
@@ -431,8 +431,11 @@ class ModelRouter:
                     yield prep[0], prep[3]
 
     def _candidate_messages(self, provider, messages):
+        previous = getattr(self.turn, 'route_key', None)
+        if messages and previous and billing_route_key(provider) != previous:
+            messages = _portable_history(messages)
         boundary = getattr(self.turn, 'system_notice_boundary', None)
-        if not boundary or (idx := next((i for i, r in enumerate(messages) if r is boundary[0]), None)) is None:
+        if not messages or not boundary or (idx := next((i for i, r in enumerate(messages) if r is boundary[0]), None)) is None:
             return messages
         _, wake = boundary
         following = messages[idx + 1] if idx + 1 < len(messages) else None
@@ -447,7 +450,8 @@ class ModelRouter:
         first = self._candidate_cfg(chat.cfg, candidates[0], role, tools, autonomy=chat.turn.autonomy)
         cfg = planning_output(first, role, tool_turn=tool_turn)
         try:
-            return chat.budget.reserve(cfg, messages=messages, tools=tools)[0]
+            history = self._candidate_messages(cfg.provider, messages)
+            return chat.budget.reserve(cfg, messages=history, tools=tools)[0]
         except BudgetExceeded:
             for alt_cfg, tokens in self.alternatives(chat, role, messages, tools):
                 try:
@@ -509,7 +513,7 @@ class ModelRouter:
                     continue
                 try:
                     reason, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, cand, role, messages, tools, autonomy=chat.turn.autonomy,
-                                                           switched_tool_route=tool_turn and not same, precomputed_tokens=precomputed_tokens if same else None,
+                                                           precomputed_tokens=precomputed_tokens if same else None,
                                                            ignore_cooldown=not autonomy and cand is ordered[0],
                                                            media_dir=self.store.root / chat.cfg.id / 'media', transcribe=getattr(chat, 'voice_info', None))
                 except RequestNotSent as exc:
@@ -541,7 +545,7 @@ class ModelRouter:
                     budget_err = exc
                     continue
                 try:
-                    sent_bytes = prepare_step(attempt_msgs, model_msgs) if prepare_step else 0
+                    sent_bytes = prepare_step(attempt_msgs, model_msgs, p) if prepare_step else 0
                 except BaseException:
                     chat.budget.release_not_sent(attempt_res)
                     raise

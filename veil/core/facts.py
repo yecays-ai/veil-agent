@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from veil.brain.content_safety import contains_secret
 from veil.core.agent_types import UserError
+from veil.core.chatgpt_plan import PLAN_PROTOCOL
 from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 MESSAGE_FRAMING_BYTES = 16
@@ -130,24 +131,31 @@ def message_request_bytes(message):
     return len(json.dumps(sized, ensure_ascii=False).encode('utf-8')) + MESSAGE_FRAMING_BYTES
 
 
-def response_declared_tools(messages):
-    return {tool['name']: tool for message in messages for item in message.get('response_items', ())
-            if item.get('type') == 'additional_tools' for tool in item['tools']}
+def response_tools(messages, tools):
+    declared = {tool['name']: tool for message in messages for item in message.get('response_items', ())
+                if item.get('type') == 'additional_tools' for tool in item['tools']}
+    definitions = [{'type': 'function', **tool['function'], 'strict': False} for tool in tools or ()]
+    added = [tool for tool in definitions if declared.get(tool['name']) != tool]
+    declarations = [{'type': 'additional_tools', 'role': 'developer', 'tools': added}] if added else []
+    choice = None
+    if declared.keys() - {tool['name'] for tool in definitions}:
+        choice = ({'type': 'allowed_tools', 'mode': 'auto',
+                   'tools': [{'type': 'function', 'name': tool['name']} for tool in definitions]}
+                  if definitions else 'none')
+    return declarations, choice
 
 
-def response_tool_definitions(tools):
-    return [{'type': 'function', **tool['function'], 'strict': False} for tool in tools or ()]
-
-
-def request_schema_bytes(tools, messages=()):
-    declared = response_declared_tools(messages)
-    if declared:
-        tools = [tool for tool, native in zip(tools or (), response_tool_definitions(tools)) if declared.get(native['name']) != native]
+def request_schema_bytes(tools, messages=(), provider=None):
+    if provider and (uses_official_responses(provider) or provider.get('protocol') == PLAN_PROTOCOL):
+        declarations, choice = response_tools(messages, tools)
+        tools = declarations
+        if choice:
+            tools.append({'tool_choice': choice})
     return len(json.dumps(tools or [], ensure_ascii=False).encode('utf-8')) + 256
 
 
-def request_byte_size(messages, tools=None):
-    return sum(message_request_bytes(m) for m in messages) + request_schema_bytes(tools, messages)
+def request_byte_size(messages, tools=None, *, provider=None):
+    return sum(message_request_bytes(m) for m in messages) + request_schema_bytes(tools, messages, provider)
 
 
 def is_deepseek_v4(provider):
@@ -159,8 +167,7 @@ def is_openai_official(provider):
 
 
 def uses_official_responses(provider):
-    return (provider.get('protocol', 'openai') == 'openai' and is_openai_official(provider)
-            and provider.get('model', '').startswith(('gpt-5', 'gpt-6')))
+    return provider.get('protocol', 'openai') == 'openai' and is_openai_official(provider)
 
 
 def minimum_output_tokens(provider):
@@ -236,9 +243,10 @@ def estimate_message_tokens(messages, calibration, image_tokens=DEFAULT_IMAGE_TO
     return math.ceil(text_bytes * ratio + image_count * per_image + explicit_media_tokens)
 
 
-def estimate_request_tokens(messages, tools=None, calibration=0.4, image_tokens=DEFAULT_IMAGE_TOKENS):
+def estimate_request_tokens(messages, tools=None, calibration=0.4, image_tokens=DEFAULT_IMAGE_TOKENS, *, provider=None):
     ratio = max(0.15, min(1.0, calibration))
-    return estimate_message_tokens(messages, ratio, image_tokens=image_tokens) + math.ceil(request_schema_bytes(tools, messages) * ratio)
+    schema = request_schema_bytes(tools, messages, provider)
+    return estimate_message_tokens(messages, ratio, image_tokens=image_tokens) + math.ceil(schema * ratio)
 
 
 def stable_hash(value):

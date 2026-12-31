@@ -243,7 +243,7 @@ class ModelSettingsTests(unittest.TestCase):
         from veil.system.request_snapshots import for_request
 
         path = self.root / 'characters/test/character.toml'
-        path.write_text(TOML.replace('fake-model', 'gpt-5.6-sol').replace('example.invalid', 'api.openai.com')
+        path.write_text(TOML.replace('fake-model', 'future-model').replace('example.invalid', 'api.openai.com')
                         .replace('6000', '32000') + '\n[tools]\nenabled = true\nmax_steps = 2\n', encoding='utf-8')
         cfg = load_character(self.root, 'test')
         store = Store(self.root / 'data')
@@ -356,7 +356,7 @@ class ModelSettingsTests(unittest.TestCase):
         from veil.core.model_client import call_model
 
         path = self.root / 'characters/test/character.toml'
-        path.write_text(TOML.replace('fake-model', 'gpt-5.6-sol').replace('example.invalid', 'api.openai.com')
+        path.write_text(TOML.replace('fake-model', 'future-model').replace('example.invalid', 'api.openai.com')
                         .replace('max_output_tokens = 50', 'max_output_tokens = 10').replace('6000', '32000')
                         + '\n[tools]\nenabled = true\nmax_steps = 4\n', encoding='utf-8')
         cfg = load_character(self.root, 'test')

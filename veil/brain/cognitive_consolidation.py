@@ -42,6 +42,7 @@ from veil.core.facts import (
     activity_evidence,
     short_activity_text,
     estimate_request_tokens,
+    minimum_output_tokens,
     native_token_limits,
     request_byte_size,
     visible_activity,
@@ -241,7 +242,7 @@ class CognitiveConsolidator:
             entry['last_at'] = stamp
         return list(groups.values())
 
-    def _build_messages(self, materials, limit, calibration, tools):
+    def _build_messages(self, materials, limit, calibration, tools, provider):
         head = []
         if persona := getattr(self.cfg, 'persona', None):
             head.append({'role': 'system', 'content': persona})
@@ -263,7 +264,7 @@ class CognitiveConsolidator:
         msg = lambda content: [*head, {'role': 'user', 'content': json.dumps(content, ensure_ascii=False, allow_nan=False)}]
         messages = msg({**payload, **directory})
         if (len(json.dumps(directory, ensure_ascii=False).encode('utf-8')) > (self.cfg.tools or {}).get('max_result_bytes', 8192)
-                or estimate_request_tokens(messages, tools, calibration=calibration) > limit):
+                or estimate_request_tokens(messages, tools, calibration=calibration, provider=provider) > limit):
             messages = msg({**payload, 'directory': 'Use mem_shelf, my_log, or dig_back with pending_only=true to find pending material; omit it to browse older material.'})
         return messages
 
@@ -279,7 +280,7 @@ class CognitiveConsolidator:
                 context_window=window,
                 estimated_input_tokens=size,
             )
-            if tokens < 1:
+            if tokens < minimum_output_tokens(cfg.provider):
                 raise BudgetExceeded('共享预算不足')
             step = replace(cfg, max_output_tokens=tokens)
             rid, _ = self.budget.reserve(
@@ -293,7 +294,7 @@ class CognitiveConsolidator:
         try:
             response, settled = self.budget.dispatch_reserved_model(
                 rid, step, self.model, outbound, role='dream', stopped=stopped, tools=tools,
-                accounting=COST_CATEGORY, category=COST_CATEGORY, input_bytes=request_byte_size(outbound, tools),
+                accounting=COST_CATEGORY, category=COST_CATEGORY, input_bytes=request_byte_size(outbound, tools, provider=cfg.provider),
                 accept_unknown_usage=False, message_output=True, detail=True,
             )
         except RequestNotSent:
@@ -356,7 +357,7 @@ class CognitiveConsolidator:
                 return {**usage, 'status': 'skipped', 'reason': 'stopped'}
             tools = turn.offered
             if messages is None:
-                messages = self._build_messages(materials, limit, turn.context.calibration, tools)
+                messages = self._build_messages(materials, limit, turn.context.calibration, tools, cfg.provider)
                 turn.messages = turn.context.messages = messages
                 turn.context.limit = limit
                 turn.context.dream_base = len(messages)

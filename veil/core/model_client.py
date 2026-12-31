@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from veil.core.agent_types import RequestNotSent, UserError
 from veil.core.facts import (
     CacheUsage, is_deepseek_official, is_openai_official, minimum_output_tokens, parse_cache_usage,
-    response_declared_tools, response_tool_definitions, uses_official_responses,
+    response_tools, uses_official_responses,
 )
 from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL, output_capacity, read_request_key, request_options_for
 
@@ -50,19 +50,21 @@ class _ModelMessage(SimpleNamespace):
             ]
         if self.tool_calls and (response := getattr(self, 'response', None)):
             # A private note stripped before execution must not reappear through native replay.
-            cleaned = (self.content or '') != response.output_text
-            if cleaned:
-                visible_parts = iter(self.response_parts)
-            items = list(getattr(self, 'response_declarations', ()))
+            visible_parts = zip(self.original_parts, self.response_parts, strict=True)
+            items = list(self.response_declarations)
             for item in response.output:
-                if item.type == 'message' and cleaned:
-                    if content := next(visible_parts):
-                        visible = {'role': 'assistant', 'content': content}
-                        if item.phase:
-                            visible['phase'] = item.phase
-                        items.append(visible)
-                elif item.type in ('message', 'function_call') or (item.type == 'reasoning' and item.encrypted_content):
-                    items.append(item.model_dump(exclude_none=True))
+                if item.type == 'reasoning' and not item.encrypted_content:
+                    continue
+                if item.type == 'message':
+                    original, content = next(visible_parts)
+                    if content != original:
+                        if content:
+                            visible = {'role': 'assistant', 'content': content}
+                            if item.phase:
+                                visible['phase'] = item.phase
+                            items.append(visible)
+                        continue
+                items.append(item.model_dump(exclude_none=True))
             out['response_items'] = items
         if getattr(self, 'reasoning_content', None):
             out['reasoning_content'] = self.reasoning_content
@@ -369,15 +371,10 @@ def _call_responses(client, model, messages, tools, options, *, want_message, de
     # Subscription requests declare tools in the input and do not accept an output cap.
     plan = max_output_tokens is None
     req = {'model': model, 'input': _responses_input(messages), 'store': False, 'stream': True}
-    definitions = response_tool_definitions(tools)
-    declared = response_declared_tools(messages)
-    added = [tool for tool in definitions if declared.get(tool['name']) != tool]
-    declarations = [{'type': 'additional_tools', 'role': 'developer', 'tools': added}] if added else []
+    declarations, choice = response_tools(messages, tools)
     req['input'].extend(declarations)
-    if declared.keys() - {tool['name'] for tool in definitions}:
-        req['tool_choice'] = ({'type': 'allowed_tools', 'mode': 'auto',
-                               'tools': [{'type': 'function', 'name': tool['name']} for tool in definitions]}
-                              if definitions else 'none')
+    if choice:
+        req['tool_choice'] = choice
     extra = dict(options.get('extra_body') or {})
     effort = extra.pop('reasoning_effort', None)
     effort = options.get('reasoning_effort') or effort
@@ -409,17 +406,16 @@ def _call_responses(client, model, messages, tools, options, *, want_message, de
                              function=SimpleNamespace(name=item.name, arguments=item.arguments))
              for item in final.output if item.type == 'function_call']
     # The SDK's output_text concatenates progress updates and the final reply.
-    answers = [item for item in final.output if item.type == 'message' and item.phase == 'final_answer']
-    if answers and not calls:
-        final = final.model_copy(update={'output': answers})
-    content = final.output_text or None
+    messages = [item for item in final.output if item.type == 'message']
+    if not calls:
+        messages = [item for item in messages if item.phase == 'final_answer'] or messages
+    parts = [''.join(p.text for p in item.content if p.type == 'output_text') for item in messages]
+    content = ''.join(parts) or None
     usage = final.usage
     prompt = getattr(usage, 'input_tokens', None)
     completion = getattr(usage, 'output_tokens', None)
-    body = _ModelMessage(content=content, tool_calls=calls, response=final, response_declarations=declarations) if want_message else (content or '')
-    if want_message and calls and content:
-        body.response_parts = [''.join(p.text for p in item.content if p.type == 'output_text')
-                               for item in final.output if item.type == 'message']
+    body = (_ModelMessage(content=content, tool_calls=calls, response=final, response_declarations=declarations,
+                          response_parts=parts, original_parts=parts) if want_message else (content or ''))
     result = (body, prompt, completion, parse_cache_usage(usage, prompt, final))
     finish = 'length' if event.type == 'response.incomplete' else 'tool_calls' if calls else 'stop'
     return result + (finish,) if detail else result

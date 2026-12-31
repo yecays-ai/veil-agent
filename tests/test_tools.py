@@ -1175,6 +1175,20 @@ max_result_bytes = 200
         self.assertEqual(forwarded[1], 'hash')
         self.assertEqual([r.get('result_state') for r in chat.turn.tool_summaries], ['已截断', None, None])
 
+    def test_closing_instruction_does_not_shorten_the_just_fitted_receipt_again(self):
+        self.cfg.tools.update(max_steps=2, max_result_bytes=30000)
+        first = self.message([self.tool_call('read_notes', '{"path":"large.txt"}', 'read')])
+        model = Mock(side_effect=[(first, 1000, 20, 0), (self.message(content='Done.'), 5900, 20, 0)])
+        tools = stub_tools('read_notes')
+        tools.invoke.return_value = ('x' * 30000, '成功', 'large.txt')
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        self.assertEqual(chat.send('read it'), 'Done.')
+        receipt, closing = model.call_args.args[0][-2:]
+        self.assertEqual(receipt['tool_call_id'], 'read')
+        self.assertIn('结果已截断', receipt['content'])
+        self.assertGreater(len(receipt['content']), 1000)
+        self.assertTrue(closing['content'].startswith('Tool steps are finished.'))
+
     def test_real_result_over_limit_is_truncated_to_fit(self):
         from veil.tools.host_files import read_text_page
         self.cfg.provider['max_input_tokens'] = 8000
@@ -1267,10 +1281,25 @@ max_result_bytes = 200
         self.assertEqual(len(masked_call_ids), 1)
         self.assertTrue(next(iter(masked_call_ids)))
 
+    def test_complete_long_reasoning_keeps_tool_and_receipt_when_it_fits(self):
+        first = self.message([self.tool_call('read_notes', '{"path":"x"}', 'read')],
+                             reasoning='r' * 12000)
+        model = Mock(side_effect=[(first, 100, 20, 0, 'tool_calls'),
+                                  (self.message(content='Done.'), 5100, 20, 0, 'stop')])
+        tools = stub_tools('read_notes')
+        tools.invoke.return_value = ('fixture result', '成功', 'x')
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        self.assertEqual(chat.send('read it'), 'Done.')
+        tools.invoke.assert_called_once()
+        self.assertEqual(model.call_count, 2)
+        messages = model.call_args.args[0]
+        self.assertEqual(messages[-2]['reasoning_content'], first.reasoning_content)
+        self.assertEqual(messages[-1], {'role': 'tool', 'tool_call_id': 'read', 'content': 'fixture result'})
+
     def test_length_stop_raises_request_failed_without_peter_reply(self):
         first = self.message([self.tool_call('read_notes', '{"path":"x"}', 'read')],
                              reasoning='r' * 12000)
-        model = Mock(return_value=(first, 100, 20, 0))
+        model = Mock(return_value=(first, 100, 20, 0, 'length'))
         tools = stub_tools('read_notes')
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
@@ -1283,7 +1312,7 @@ max_result_bytes = 200
                               if row.get('role') == 'assistant']), 0)
         tools.invoke.assert_not_called()
 
-    def test_length_stop_returns_already_sent_message_without_raising(self):
+    def test_context_overflow_returns_already_sent_message_without_raising(self):
         first = self.message([self.tool_call('bubble_up', '{"text":"Found one source.","done":false}', 'send')])
         second = self.message([self.tool_call('read_notes', '{"path":"x"}', 'read')],
                               reasoning='r' * 30000)
@@ -1393,7 +1422,7 @@ max_result_bytes = 200
         error = self.store.read('test/provider-errors.jsonl')[-1]
         self.assertTrue(error['input_context_limit'])
 
-    def test_length_stop_still_executes_send_message_from_same_tool_batch(self):
+    def test_context_overflow_keeps_final_bubble_and_its_resume_guard(self):
         response = self.message([
             self.tool_call('read_notes', '{"path":"x"}', 'read'),
             self.tool_call('bubble_up', '{"text":"The result is ready."}', 'send')],

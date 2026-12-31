@@ -409,7 +409,7 @@ class TurnContext:
             self.recall_mode['defer'] = True
         self.recalled_memories = self._recall(memory_query if wake else text, history)
         self.labels, self.head, self.history, self.auxiliary_context, self.runtime_required = {}, [], [], [], []
-        self.messages, self.pending_image_messages = [], []
+        self.messages, self.pending_image_messages, self.pending_receipts = [], [], []
         self.retained_tool_results = {}
         self.history_start = self.history_count = 0
         self.trim_note = None
@@ -470,8 +470,8 @@ class TurnContext:
         return [*self.head, *self.history, *self.auxiliary_context, *self.recalled_memories, *self.runtime_required, self.user]
 
     def bound(self, *, required=False):
-        return estimate_request_tokens([*self.head, *self.runtime_required, self.user] if required else self.payload(),
-                                       self.tool_schema, self.calibration, image_tokens=self.image_tokens)
+        messages = [*self.head, *self.runtime_required, self.user] if required else self.payload()
+        return self._estimate(messages, self.tool_schema)
 
     @property
     def can_browse_thoughts(self):
@@ -531,7 +531,7 @@ class TurnContext:
         def fmt_usage(comps, pos):
             parts = [f'{n}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
                      for n, items in comps]
-            parts.insert(pos, f'工具定义≈{math.ceil(request_schema_bytes(self.tool_schema) * self.calibration)}')
+            parts.insert(pos, f'工具定义≈{math.ceil(request_schema_bytes(self.tool_schema, provider=self.cfg.provider) * self.calibration)}')
             return '、'.join(parts)
         if (total_est := self.bound()) > self.limit and not wider_route(self.payload()):
             usage = fmt_usage([('系统人设与身份', self.head), ('状态与权限', self.runtime_required), ('当前消息（含图片）', [self.user])], 1)
@@ -651,7 +651,7 @@ class TurnContext:
                     [m for m in sent_messages if m is not self.experience_message]
                     + ([self.experience_original] if self.experience_original else [])
                 )
-                space = max(0, self.limit - estimate_request_tokens(reserved, self.tool_schema, self.calibration, image_tokens=self.image_tokens))
+                space = max(0, self.limit - self._estimate(reserved, self.tool_schema))
                 self.recalled_memories = self.memory.finish_recall(space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
                                                                    calibration=self.calibration, request_id=self.turn.request_id, read_tools=self.read_tools)
                 self.dedup_experience(sent_messages, insert_at=len(sent_messages) - 1)
@@ -669,14 +669,15 @@ class TurnContext:
                 self.calibration = max(self.calibration, 0.5)
             elif self.calibrated or sent_bytes >= MIN_TOKEN_CALIBRATION_BYTES:
                 self.calibration, self.calibrated = conservative_token_ratio(prompt / sent_bytes), True
-            self.measured_tokens, self.measured_bytes, self.measured_estimate = prompt, sent_bytes, self._estimate(offered)
+            self.measured_tokens, self.measured_bytes, self.measured_estimate = prompt, sent_bytes, self._estimate(self.messages, offered)
         return status
 
-    def _estimate(self, offered):
-        return estimate_request_tokens([*self.messages, *self.pending_image_messages], offered, self.calibration, image_tokens=self.image_tokens)
+    def _estimate(self, messages, offered):
+        return estimate_request_tokens(messages, offered, self.calibration,
+                                       image_tokens=self.image_tokens, provider=self.cfg.provider)
 
     def request_size(self, offered):
-        est = self._estimate(offered)
+        est = self._estimate([*self.messages, *self.pending_receipts, *self.pending_image_messages], offered)
         if not self.measured_estimate:
             return est
         if est < self.measured_estimate:

@@ -77,7 +77,11 @@ export function ProtocolOptions<T extends ModelDraft>({ value, onChange }: { val
   return (
     <>
       <div className="grid grid-cols-2 gap-2">
-        {selectField("协议", value, onChange, "protocol", [["openai", "OpenAI 兼容"], ["gemini_native", "Gemini 原生"]])}
+        {selectField("协议", value, onChange, "protocol", [
+          ["openai", "OpenAI 官方 Responses / 兼容接口"],
+          ["chat_completions", "Chat Completions"],
+          ["gemini_native", "Gemini 原生"],
+        ])}
         {selectField("思考字段", value, onChange, "reasoning_field", [
           ["", "自动"],
           ["reasoning_content", "reasoning_content"],

@@ -48,6 +48,7 @@ from veil.tools.host_turn import execution_task
 from veil.tools.tool_access import valid_call_ids
 
 MAX_THOUGHT_CHARS = 8000
+TOOL_CLOSING = {'role': 'system', 'content': 'Tool steps are finished. No more tools are available this turn.'}
 LIMIT_MESSAGE = '本轮工具调用已达到步数上限。'
 LENGTH_STOP_MESSAGE = '模型回复达到输出上限，结果不完整。'
 BUDGET_REFUSAL = 'Continuing would exceed the spending limit.'
@@ -188,12 +189,12 @@ class ToolTurn:
         self.context.sync_response_directive(self.chat, incoming)
         _bind_voice_delivery([incoming], rows)
 
-    def _prepare_model_step(self, messages, model_messages):
+    def _prepare_model_step(self, messages, model_messages, provider):
         if callable(stage := getattr(self.context.memory, 'stage_recall_attempt', None)):
             stage(messages, self.turn.request_id, getattr(self.context, 'experience_message', None),
                   getattr(self.context, 'experience_entries', ()))
         self.snapshot_step_no += 1
-        return request_byte_size(model_messages, self.offered)
+        return request_byte_size(model_messages, self.offered, provider=provider)
 
     def _record_attempt(self, model_messages, cfg, sent, estimate):
         steered_ids = self.pending_steer[2] if self.pending_steer else self.turn.steered_message_ids
@@ -236,7 +237,7 @@ class ToolTurn:
 
     def _reserve_next_step(self, tools):
         self.turn.next_reservation = self.chat.model_router.reserve_for_turn(
-            self.chat, self.context.role, self.messages, tools, tool_turn=self.tools_enabled,
+            self.chat, self.context.role, [*self.messages, *self.context.pending_receipts], tools, tool_turn=self.tools_enabled,
         )
 
     def _try_reserve(self, step):
@@ -296,7 +297,7 @@ class ToolTurn:
         if step:
             self.context.sync_response_directive(self.chat)
         if not self.turn.autonomy and step and step == self.max_steps - 1 and self.offered is None:
-            self.messages.append({'role': 'system', 'content': 'Tool steps are finished. No more tools are available this turn.'})
+            self.messages.append(TOOL_CLOSING)
         if step and not self.turn.autonomy and (update := self.chat.user_notices.chat_context(jobs_only=True)):
             self.messages.append({'role': 'system', 'content': update})
         self.context.fit_decoration(self.offered)
@@ -604,7 +605,7 @@ class ToolTurn:
             'result': redact_text(str(execution.result or ''))[:240],
         })
 
-    def _stage_tool_batch(self, step, message, next_offered):
+    def _stage_tool_batch(self, message, next_offered, *, reserve):
         assistant_record = assistant_tool_turn(message, self.context.cfg.provider)
         if self.turn.dream:
             # Only earlier complete tool exchanges may leave the window; keep system + source packet.
@@ -612,10 +613,15 @@ class ToolTurn:
             self.context.history_start, self.context.history_count = base, len(self.messages) - base
         self.messages.append(assistant_record)
         placeholders = [{'role': 'tool', 'tool_call_id': c.id, 'content': OMITTED_RESULT} for c in message.tool_calls]
-        self.messages.extend(placeholders)
-        can_report = self.context.fit_step(next_offered) <= self.context.limit
-        del self.messages[-len(placeholders):]
-        return placeholders if can_report else None
+        # Leave room for every remaining receipt and the closing instruction while fitting real results.
+        self.context.pending_receipts = placeholders.copy()
+        if not self.turn.autonomy and next_offered is None:
+            self.context.pending_receipts.append(TOOL_CLOSING)
+        if self.context.fit_step(next_offered) > self.context.limit:
+            return None
+        if reserve:
+            self._reserve_next_step(next_offered)
+        return placeholders
 
     def execute_tool_calls(self, step, message):
         if self.offered is None:
@@ -635,26 +641,27 @@ class ToolTurn:
         closing = self.turn.autonomy and self.autonomy_tool_steps + len(attempts) >= self.autonomy_tool_limit
         next_offered = None if closing else self._next_step_tools(step)
         try:
-            if not self.turn.dream and not text_only and not route_change:
-                self._reserve_next_step(next_offered)
+            placeholders = self._stage_tool_batch(
+                message, next_offered, reserve=not (self.turn.dream or text_only or route_change))
         except BudgetExceeded as exc:
             if self.turn.autonomy:
                 self.turn.autonomy_budget_reason = str(exc)
             budget_refusal = BUDGET_REFUSAL
         else:
-            placeholders = self._stage_tool_batch(step, message, next_offered)
             if placeholders is None:
                 overflow = '本轮工具结果仍超过输入长度上限；未执行的工具已停止。'
                 next_offered = None
         batch = []
         batch_start = len(self.turn.tool_summaries)
         for idx, attempt in enumerate(attempts):
+            self.context.pending_receipts.pop(0)
             if idx and not budget_refusal and self._lan_wrote_meanwhile(step):
                 if overflow or self.turn.reply_later_called:
                     break
                 if (steered := self._claim_steer()) is not None:
                     self.messages.extend({**slot, 'content': 'Not run: a new user message arrived.'}
                                          for slot in placeholders[idx:])
+                    self.context.pending_receipts.clear()
                     self._take_steer(steered)
                     return True
             if self._stopped_by_user():
@@ -685,6 +692,7 @@ class ToolTurn:
                     self.background.write_goal = None
             if self._yielded('Autonomous activity yielded after this step to let chat or a control action proceed.'):
                 break
+        self.context.pending_receipts.clear()
         if budget_refusal:
             return self._stop_tools('budget_limit', BUDGET_STOP)
         if overflow:

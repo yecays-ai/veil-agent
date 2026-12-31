@@ -23,7 +23,7 @@ BUILTIN_PREFIX = 'builtin:'
 OPTIONAL_ROLES = ('delegate', 'image_gen', 'translation')
 ROLES = ('peter', 'autonomy', 'dream', 'glance', *OPTIONAL_ROLES)
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
-PROTOCOLS = ('openai', 'gemini_native')
+PROTOCOLS = ('openai', 'chat_completions', 'gemini_native')
 INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
 PROTOCOL_FIELDS = ('requires_user_wake',)
 MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', *PROTOCOL_FIELDS)
@@ -441,7 +441,7 @@ class ModelSettings:
             if merged.get('reasoning_field', '') not in ('', 'reasoning_content', 'reasoning'):
                 raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
             if 'protocol' in value and value['protocol'] not in PROTOCOLS:
-                raise SettingsError('模型协议只能是 openai 或 gemini_native。')
+                raise SettingsError('不支持该模型协议。')
             if 'input_modalities' in merged:
                 merged['input_modalities'] = _check_modalities(merged['input_modalities'], unique=True)
             merged.update(_token_prices(merged, builtin=True))
@@ -585,7 +585,7 @@ class ModelSettings:
             model['reasoning_field'] = rf
         proto = PLAN_PROTOCOL if plan else item.get('protocol') or 'openai'
         if not plan and proto not in PROTOCOLS:
-            raise SettingsError('模型协议只能是 openai 或 gemini_native。')
+            raise SettingsError('不支持该模型协议。')
         if proto != 'openai':
             model['protocol'] = proto
         if plan:
