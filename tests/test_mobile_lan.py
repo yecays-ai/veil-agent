@@ -899,6 +899,11 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, '/api/chat/translate', translation)[0], 200)
             self.assertEqual(calls[-1], ('POST', '/api/chat/translate', translation))
             self.assertEqual(self.request(port, '/api/life')[0], 200)
+            window = '/api/life?month=2026-12&selected=2026-11-03'
+            self.assertEqual(self.request(port, window)[0], 200)
+            self.assertEqual(calls[-1][1], window)
+            self.assertEqual(self.request(port, '/api/life?month=2026-13')[0], 400)
+            self.assertEqual(self.request(port, '/api/life?month=2026-01&extra=x')[0], 400)
 
     def test_phone_pages_work_with_same_persona_and_no_host_control(self):
         reads = ('/api/peter-page?view=cognition', '/api/instructions', '/api/diagnostics/overview',

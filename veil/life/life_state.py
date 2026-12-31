@@ -9,12 +9,11 @@ from veil.core.agent_types import (
     is_shared_chat_message,
     semantic_role,
 )
-from veil.life.life_records import occurrence
+from veil.life.life_records import EVENT_DAYS, occurrence
 
 TIME_SEPARATOR_MINUTES = 15
 MAX_OPEN_TODOS = 3
 MAX_EVENTS = 6
-EVENT_DAYS = 3
 MAX_PLANS = 4
 MAX_FINISHED = 3
 

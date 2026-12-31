@@ -6,6 +6,7 @@ from hashlib import sha256
 
 from veil.core.agent_types import identity_fields, semantic_role
 from veil.life.calendar_db import (
+    create_schema,
     record,
     save_check,
     save_record,
@@ -44,7 +45,13 @@ def _normalize(row):
 
 
 def migrate_calendar(root, db, version):
-    if not version:
+    if version:
+        db.execute('DROP INDEX IF EXISTS active_reminders')
+        db.execute('ALTER TABLE records RENAME TO old_records')
+        create_schema(db, records_only=True)
+        db.execute('INSERT INTO records(id,body) SELECT id,body FROM old_records ORDER BY rowid')
+        db.execute('DROP TABLE old_records')
+    else:
         _import_legacy(root, db)
     source = 'life-records.json'
     try:
@@ -65,7 +72,7 @@ def migrate_calendar(root, db, version):
                 continue
             if version in (1, 2):
                 # Pre-release SQLite snapshots omitted fields already in the following edit.
-                current = record(db, key)
+                current = record(db, key, history=True)
                 if not current or current['revision'] != revision:
                     continue  # Stale receipts cannot be applied.
                 history = current.get('history', [])
@@ -125,7 +132,7 @@ def _import_legacy(root, db):
         doc = json.loads(sources['life-records.json']) if 'life-records.json' in sources else {'records': []}
         rows = doc['records']
         for row in rows:
-            save_record(db, row)
+            db.execute('INSERT OR IGNORE INTO records(id,body) VALUES (?,?)', (row['id'], json.dumps(row, ensure_ascii=False)))
         if db.execute('SELECT count(*) FROM records').fetchone()[0] != len(rows):
             raise ValueError('Duplicate calendar record')
         for period in doc.get('periods', []):

@@ -1,5 +1,6 @@
 """Single-delivery notices for settings and background work."""
 import json
+import logging
 import threading
 import uuid
 from contextlib import nullcontext
@@ -464,11 +465,18 @@ def calendar_due(chat, due, output):
 def _deliver_calendar_reminder(chat, due, output, ref):
     def notify(text):
         notice = LifeNotice(text, due['id'])
-        if chat.user_notices.record_timeline(notice, kind='calendar_' + due['outcome'], event_id=f'calendar:{ref}'):
-            output(notice)
+        try:
+            if not chat.user_notices.record_timeline(notice, kind='calendar_' + due['outcome'], event_id=f'calendar:{ref}'):
+                return
+        except (OSError, UserError):
+            logging.warning('Calendar notice history unavailable. Delivering directly.')
+        output(notice)
 
     if due['outcome'] == 'missed':
         notify(f"错过的提醒：{due['time']} {due['title']}")
+    elif due.get('retry'):
+        # A claimed wake may already have incurred a charge. Recover only the notice.
+        notify(f"⏰ {due['time']} {due['title']}（日历提醒）")
     else:
         def still_current():
             current = chat.life_records.current_due_reminder(due)
@@ -487,13 +495,17 @@ def _deliver_calendar_reminder(chat, due, output, ref):
             return
         label = f"{due['time']} {due['title']}"
         event_id = f'interrupted:calendar:{ref}'
-        if not reply_cadence.interrupted_wake(
-            chat, reply, output, f'系统通知：定时/待办唤醒被用户打断（{label}），未发出回复。', event_id
-        ):
-            if str(reply or '').strip():
-                delivery.emit_reply_bubbles(chat, output)
-            else:
-                notify('⏰ ' + label + '（日历提醒）')
+        if str(reply or '').strip():
+            delivery.emit_reply_bubbles(chat, output)
+        else:
+            try:
+                if reply_cadence.interrupted_wake(
+                    chat, reply, output, f'系统通知：定时/待办唤醒被用户打断（{label}），未发出回复。', event_id
+                ):
+                    return due
+            except (OSError, UserError):
+                logging.warning('Interrupted calendar wake could not be recorded.')
+            notify('⏰ ' + label + '（日历提醒）')
     return due
 
 

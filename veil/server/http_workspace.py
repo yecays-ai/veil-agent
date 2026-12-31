@@ -184,13 +184,17 @@ class WorkspaceRoutes:
         except (UserError, ValueError, KeyError, TypeError) as exc:
             return http_response(400, {'error': str(exc)})
 
-    def _get_life(self, _query):
+    def _get_life(self, query):
+        try:
+            window = life_desktop.calendar_window(query)
+        except ValueError:
+            return http_response(400, {'error': 'invalid calendar window'})
         if self.hub.chat is None:
             return http_response(503, {'error': '服务尚未就绪，请稍后重试。'})
         try:
             chat = self.hub.chat
             revision = chat.life_records.revision + chat.long_tasks.revision
-            return http_response(200, {**life_desktop.desktop_records(chat), 'life_revision': revision})
+            return http_response(200, {**life_desktop.desktop_records(chat, *window), 'life_revision': revision})
         except (OSError, ValueError, UnicodeError, UserError):
             return http_response(500, {'error': '生活记录无法安全读取。'})
 

@@ -257,6 +257,10 @@ class MobileGateway(MobileAssets, HTTPTransport):
             self._forward, path, query, body, file_request, preview, memory_message)
 
     def _check_query(self, path, query):
+        if path == '/api/life' and self.request.method == 'GET' and query:
+            from veil.life.life_desktop import calendar_window
+            calendar_window(query)
+            return None
         if path in {'/api/life', '/api/wallet', '/api/bookkeeping'} and self.request.url.query:
             raise ValueError('invalid life request')
         if path not in STRICT_QUERIES:

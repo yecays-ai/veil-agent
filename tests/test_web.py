@@ -804,6 +804,19 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('/api/life', {'find': 'nope'})[1]['found'], False)
         self.assertEqual(self.call('/api/life', {'find': hers['id'], 'id': 'x'})[0], 400)
 
+    def test_calendar_check_window_keeps_selected_day_and_adjacent_cells(self):
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        records = self.hub.chat.life_records
+        with patch('veil.life.life_records.now', return_value='2026-02-20T10:00:00+08:00'):
+            row = records.write(dict(title='Walk', kind='note', repeat='daily'), 'user')
+        for day in ('2026-02-20', '2026-03-11', '2026-06-30', '2026-07-22'):
+            with patch('veil.life.life_records.now', return_value=day + 'T10:00:00+08:00'):
+                records.write(dict(id=row['id'], state='completed', occurrence_day=day), 'user')
+        with patch('veil.life.life_records.now', return_value='2026-12-31T10:00:00+08:00'):
+            page = self.call('/api/life?month=2026-07&selected=2026-02-20')[1]
+            self.assertEqual(set(page['daily_checks']['days']), {'2026-02-20', '2026-06-30', '2026-07-22'})
+            self.assertEqual(set(self.call('/api/life?month=2026-03')[1]['daily_checks']['days']), {'2026-03-11'})
+
     def test_daily_dates_survive_restart_and_do_not_borrow_todays_tick(self):
         day, tomorrow = '2026-07-31', '2026-08-01'
         with patch('veil.life.life_records.now', return_value=day + 'T23:40:00+08:00') as clock:

@@ -29,10 +29,12 @@ class CalendarReceiptUndoTests(unittest.TestCase):
         manual = self.records.write({'id': original['id'], 'title': 'Manual'}, 'user')
         with self.assertRaisesRegex(ValueError, 'record changed'):
             self.records.undo_auto('a' * 24)
+        manual = self.records.read()[0]
         changed = self.records.write({'id': original['id'], 'title': 'Automatic'}, 'character')
         self.receipt(manual, changed, 'b' * 24)
         reopened = LifeRecords(Store(self.root), 'peter')
         restored = reopened.undo_auto('b' * 24)
+        self.assertEqual([v['title'] for v in restored['history']], ['Original', 'Automatic'])
         self.assertEqual(restored, {**manual, 'revision': changed['revision'] + 1})
         self.assertEqual(reopened.read(), [restored])
         with self.assertRaises(ValueError):
@@ -70,6 +72,7 @@ class CalendarReceiptUndoTests(unittest.TestCase):
         key = row['id']
         for i in range(50):
             row = self.records.write(dict(id=key, title=str(i)), 'user')
+        row = self.records.read()[0]
         args = dict(action='update', id=key, title='Changed', expected_revision=row['revision'])
         result, state, _ = self.records.invoke(args, revisions={})
         self.assertEqual(state, '成功')
@@ -78,7 +81,12 @@ class CalendarReceiptUndoTests(unittest.TestCase):
         self.assertNotIn('history', latest)
         page = json.loads(self.records.invoke(dict(action='history', id=key, limit=1))[0])
         self.assertEqual((page['total'], page['items'][0]['title']), (50, '49'))
+        with self.records.transaction(read=True) as db:
+            previous, = db.execute('SELECT previous FROM undo WHERE token=?', (notices[-1][2],)).fetchone()
+            self.assertNotIn('history', json.loads(previous))
+            self.assertEqual(db.execute('SELECT count(*) FROM edits WHERE id=?', (key,)).fetchone()[0], 51)
         restored = LifeRecords(self.store, 'peter').undo_auto(notices[-1][2])
+        self.assertEqual([h['title'] for h in restored['history']], ['Initial', *map(str, range(49))])
         self.assertEqual(restored, dict(row, revision=row['revision'] + 2))
 
     def test_trial_database_keeps_a_pending_undo_after_upgrade(self):
@@ -89,9 +97,14 @@ class CalendarReceiptUndoTests(unittest.TestCase):
         compact = {k: v for k, v in before.items() if k not in ('history', 'title', 'date', 'time', 'content', 'state')}
         with self.records.transaction() as db:
             db.execute('UPDATE undo SET previous=? WHERE token=?', (json.dumps(compact), token))
+            after = self.records.read()[0]
+            db.execute('DROP TABLE edits')
+            db.execute('DROP TABLE records')
+            db.execute('CREATE TABLE records(id TEXT PRIMARY KEY, body TEXT NOT NULL)')
+            db.execute('INSERT INTO records VALUES (?,?)', (after['id'], json.dumps(after)))
             db.execute('PRAGMA user_version=2')
         reopened = LifeRecords(self.store, 'peter')
-        self.assertEqual(reopened.undo_auto(token), dict(before, revision=after['revision'] + 1))
+        self.assertEqual(reopened.undo_auto(token), dict(before, history=[], revision=after['revision'] + 1))
 
     def test_failed_import_never_publishes_partial_calendar(self):
         root = self.records.path.parent

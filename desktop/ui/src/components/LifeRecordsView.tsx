@@ -60,11 +60,14 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
   const [loadError, setLoadError] = useState("");
   const [mobileTab, setMobileTab] = useState<"sheet" | "board" | "notes">("sheet");
 
+  const monthKey = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}`;
+  const scope = `month=${monthKey}` + (selected.startsWith(monthKey) ? "" : `&selected=${selected}`);
+  const view = useRef({ epoch, scope });
   const reloadVersion = useRef(0);
   async function reload() {
     const version = ++reloadVersion.current;
     try {
-      const incoming = await api<Life>("/api/life");
+      const incoming = await api<Life>(`/api/life?${view.current.scope}`);
       if (version !== reloadVersion.current) return;
       setData(incoming);
       setLoadError("");
@@ -72,11 +75,11 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
       if (version === reloadVersion.current) setLoadError(errorMessage(e));
     }
   }
-  const lastEpoch = useRef(epoch);
   useEffect(() => {
-    if (!data || lastEpoch.current !== epoch || data.life_revision !== revision) void reload();
-    lastEpoch.current = epoch;
-  }, [revision, epoch]);
+    const switched = view.current.epoch !== epoch || view.current.scope !== scope;
+    view.current = { epoch, scope };
+    if (switched || !data || data.life_revision !== revision) void reload();
+  }, [revision, epoch, scope]);
   useEffect(() => {
     let day = today();
     const checkDay = () => {

@@ -1,4 +1,6 @@
 """Shared desktop and phone calendar projection and edits."""
+from datetime import date, timedelta
+
 from veil.core.agent_types import UserError, semantic_role
 from veil.life import life_records
 from veil.life.calendar_db import record
@@ -17,14 +19,32 @@ def _desktop_record(row, today, checks, missed):
     return row
 
 
-def desktop_records(chat):
+def calendar_window(query):
+    if not query:
+        return None, None
+    if set(query) - {'month', 'selected'} or any(len(values) != 1 for values in query.values()):
+        raise ValueError('invalid calendar window')
+    month = query.get('month', [''])[0]
+    selected = query.get('selected', [None])[0]
+    if not life_records._ok_date(month + '-01') or (selected is not None and not life_records._ok_date(selected)):
+        raise ValueError('invalid calendar window')
+    return month, selected
+
+
+def desktop_records(chat, month=None, selected=None):
     """Project shared records and long tasks for the desktop life view."""
     records = chat.life_records
     with records.transaction(read=True):
         stored, folded = records.desktop_rows()
-        missed, checks, moods = records.missed_reminders(), records.daily_checks(), records.moods()
-        periods = records.periods()
         today = life_records.now()[:10]
+        first = date.fromisoformat((month or today[:7]) + '-01').toordinal()
+        # Include the adjacent cells in a six-week calendar, plus the focused day and carryover.
+        checks = records.daily_checks(
+            since=date.fromordinal(max(1, first - 6)).isoformat(),
+            through=date.fromordinal(min(date.max.toordinal(), first + 41)).isoformat(),
+            extra=(selected, today, (date.fromisoformat(today) - timedelta(days=1)).isoformat()),
+        )
+        missed, moods, periods = records.missed_reminders(), records.moods(), records.periods()
         rows = [_desktop_record(row, today, checks, missed) for row in stored]
     tasks = chat.long_tasks.read_all()
     rows.extend(_desktop_active_task(task, read_only=True) for task in tasks.values())
@@ -71,11 +91,12 @@ def edit_desktop_record(chat, body):
                 task = chat.long_tasks.desktop_detail(key.removeprefix('long-task:'))
                 return 200, {'found': bool(task), 'record': _desktop_active_task(task, read_only=True) if task else None}
             with chat.life_records.transaction(read=True) as db:
-                row = record(db, key)
+                row = record(db, key, history=True)
                 if row:
-                    checks = chat.life_records.daily_checks(record_id=key) if row.get('repeat') in ('daily', 'weekly') else None
-                    missed = chat.life_records.missed_reminders() if row['kind'] == 'event' else {}
-                    row = _desktop_record(row, life_records.now()[:10], checks, missed)
+                    today = life_records.now()[:10]
+                    checks = chat.life_records.daily_checks(record_id=key, since=today, through=today) if row['repeat'] != 'none' else None
+                    missed = chat.life_records.missed_reminders(key) if row['kind'] == 'event' else {}
+                    row = _desktop_record(row, today, checks, missed)
         except (OSError, ValueError):
             return 500, {'error': '生活记录无法安全读取。'}
         return 200, {'found': row is not None, 'record': row}

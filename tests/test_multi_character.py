@@ -70,7 +70,8 @@ class MultiCharacterTests(unittest.TestCase):
         self.assertEqual(new['created_by'], 'character')
         with records.transaction() as db:
             stored = json.loads(db.execute("SELECT body FROM records WHERE id='old'").fetchone()[0])
-            self.assertEqual(stored, records.read()[0])
+            self.assertNotIn('history', stored)
+            self.assertEqual(dict(stored, history=[]), records.read()[0])
             self.assertEqual(stored['title'], old['title'])
             self.assertEqual((stored['created_by'], stored['updated_by']), ('user', 'character'))
         records.set_mood('2026-01-02', 'character', '👻')

@@ -16,7 +16,9 @@ from veil.core.agent_types import (
 )
 from veil.life.calendar_db import (
     CalendarDB,
+    append_edit,
     archive_record,
+    effective_state,
     can_claim_day,
     mark_claimed,
     record,
@@ -67,6 +69,9 @@ LIFE_TOOL = SimpleNamespace(
         'required': ['action'],
     },
 )
+
+
+EVENT_DAYS = 3
 
 
 def weekly_due(start, day):
@@ -136,13 +141,14 @@ def effective(row, today=None, checks=None):
     if isinstance(row, dict) and row.get('kind') == 'sticky':
         return {**row, 'replies': LifeRecords.visible_sticky_replies(row)}
     today = today or now()[:10]
-    if not isinstance(row, dict) or row.get('repeat') not in ('daily', 'weekly') or row.get('state') == 'paused':
+    if not isinstance(row, dict):
         return row
     entry = check_on(row, today, checks)
-    if entry['state'] == 'completed':
-        return {**row, 'state': 'completed', 'completed_at': entry['at']}
-    if row.get('state') == 'completed':
-        return {**row, 'state': 'active', 'completed_at': None}
+    state = effective_state(row.get('repeat'), row.get('state'), entry['state'])
+    if state == 'completed' and row.get('repeat') in ('daily', 'weekly'):
+        return {**row, 'state': state, 'completed_at': entry['at']}
+    if state != row.get('state'):
+        return {**row, 'state': state, 'completed_at': None}
     return row
 
 
@@ -182,10 +188,10 @@ class LifeRecords(CalendarDB):
         self.on_lan_record_changed = None
 
     def context(self, today):
-        since = (calendar_date.fromisoformat(today) - timedelta(days=1)).isoformat()
+        day = calendar_date.fromisoformat(today)
         with self.transaction(read=True):
-            rows = self.read(history=False)
-            checks = self.daily_checks(since=since)
+            rows = self.context_rows(today, (day + timedelta(days=EVENT_DAYS)).isoformat())
+            checks = self.daily_checks(since=(day - timedelta(days=1)).isoformat(), through=today)
             try:
                 moods = self.moods(today)
             except (OSError, ValueError, AttributeError, TypeError) as exc:
@@ -208,19 +214,17 @@ class LifeRecords(CalendarDB):
                     or end is not None and (not _ok_date(end) or not start <= end <= today)):
                 raise ValueError('请填写有效的起止日期，不能晚于今天')
         with self.transaction() as db:
-            existing = self.periods()
-            if previous is not None and not any(
-                    row['start'] == previous and (expected is ... or expected == row['end']) for row in existing):
-                raise ValueError('经期记录已更新，请重新打开后再操作')
-            periods = [row for row in existing if row['start'] != previous]
-            if not deleting:
-                if any((end is None or row['start'] <= end)
-                       and (row['end'] is None or row['end'] >= start) for row in periods):
-                    raise ValueError('日期和另一条经期记录重叠')
-                periods.append({'start': start, 'end': end})
-                periods.sort(key=lambda row: row['start'])
+            if previous is not None:
+                found = db.execute('SELECT end FROM periods WHERE start=?', (previous,)).fetchone()
+                if not found or (expected is not ... and found[0] != expected):
+                    raise ValueError('经期记录已更新，请重新打开后再操作')
+            if not deleting and db.execute("""
+                SELECT 1 FROM periods WHERE start IS NOT ? AND (? IS NULL OR start<=?)
+                AND (end IS NULL OR end>=?) LIMIT 1
+            """, (previous, end, end, start)).fetchone():
+                raise ValueError('日期和另一条经期记录重叠')
             replace_period(db, previous, None if deleting else {'start': start, 'end': end})
-            return periods
+            return self.periods()
 
     def write(self, body, actor, *, expected_revision=None, calendar_receipt=False):
         actor = semantic_role(actor)
@@ -244,7 +248,7 @@ class LifeRecords(CalendarDB):
             current = datetime.fromisoformat(now())
             today = current.date().isoformat()
             repeating = prior and prior.get('repeat') in ('daily', 'weekly')
-            checks = (self.daily_checks(record_id=key, since=(current.date() - timedelta(days=1)).isoformat())
+            checks = (self.daily_checks(record_id=key, since=(current.date() - timedelta(days=1)).isoformat(), through=today)
                       if repeating else {'days': {}})
             if prior:
                 prior = effective(prior, today, checks)
@@ -260,12 +264,14 @@ class LifeRecords(CalendarDB):
             if day != today:
                 row, previous = self._check_yesterday(db, prior, body['state'], actor, current.isoformat(), day, checks)
             else:
-                row = self._build_validated_row(body, prior, original, actor, current)
+                row = self._build_validated_row(body, prior, actor, current)
                 event_change = row['kind'] == 'event' or (prior and prior['kind'] == 'event')
                 if calendar_receipt and actor == 'character' and event_change and (
                         not prior or any(prior.get(k) != row[k] for k in RECORD_FIELDS)):
                     undo_id = secrets.token_hex(12)
                     save_undo(db, undo_id, original, row, row['updated_at'])
+                if original:
+                    append_edit(db, original)
                 save_record(db, row)
                 if row['repeat'] in ('daily', 'weekly'):
                     checked = checks['days'].get(today, {}).get(row['id'], {})
@@ -317,7 +323,7 @@ class LifeRecords(CalendarDB):
         previous = {**prior, 'state': before, 'date': day} if changed and prior['repeat'] == 'weekly' else None
         return result, previous
 
-    def _build_validated_row(self, body, prior, original, actor, current):
+    def _build_validated_row(self, body, prior, actor, current):
         today = current.date().isoformat()
         previous = prior or {'date': today, 'state': 'active'}
         fields = {**previous, **body}
@@ -370,17 +376,6 @@ class LifeRecords(CalendarDB):
                 if starts > current:
                     raise ValueError('提前提醒的时间已过，请改为准时提醒或调整提前量。')
                 raise ValueError('提醒时间已过，请调整时间或关闭提醒。')
-        history = []
-        if original:
-            history = original.get('history', []) + [{
-                'at': original['updated_at'],
-                'by': original['updated_by'],
-                'title': original['title'],
-                'content': original['content'],
-                'state': original['state'],
-                'date': original.get('date'),
-                'time': original.get('time', ''),
-            }]
         completed_at = None
         if state == 'completed':
             completed_at = previous.get('completed_at') if previous.get('state') == 'completed' else stamp
@@ -401,7 +396,6 @@ class LifeRecords(CalendarDB):
             'created_by': previous.get('created_by', actor),
             'updated_at': stamp,
             'updated_by': actor,
-            'history': history[-50:],
             'completed_at': completed_at,
         }
         if kind == 'sticky':
@@ -618,7 +612,8 @@ class LifeRecords(CalendarDB):
                 raise ValueError('followup requires an active weekly note')
             current = datetime.fromisoformat(now())
             today = current.date().isoformat()
-            entry = occurrence(row, today, self.daily_checks(record_id=key), current)
+            checks = self.daily_checks(record_id=key, since=(current.date() - timedelta(days=1)).isoformat(), through=today)
+            entry = occurrence(row, today, checks, current)
             day = args.get('occurrence_day') or (entry and entry['day'])
             if not entry or day != entry['day']:
                 raise ValueError('followup requires a weekly occurrence due today or yesterday')
@@ -675,7 +670,7 @@ class LifeRecords(CalendarDB):
                                            today=today, limit=limit, offset=offset)
             checks = {}
             if any(row.get('repeat') in ('daily', 'weekly') for row in rows):
-                checks = self.daily_checks(record_id=key, since=(current.date() - timedelta(days=1)).isoformat())
+                checks = self.daily_checks(record_id=key, since=(current.date() - timedelta(days=1)).isoformat(), through=today)
         if kind == 'sticky':
             return [{k: row[k] for k in ('id', 'date', 'content')} | {'replies': self.visible_sticky_replies(row)}
                     for row in rows], total, 'sticky notes'
@@ -764,8 +759,6 @@ class LifeRecords(CalendarDB):
                 raise ValueError('invalid action')
             if revisions is not None and action in ('create', 'update', 'followup'):
                 revisions[result['id']] = result['revision']
-            if isinstance(result, dict):
-                result.pop('history', None)
             return json.dumps(result, ensure_ascii=False), '成功', summary
         except OSError:
             return 'The life record operation did not confirm a result. Read the record before trying again.', '出错', 'life record'

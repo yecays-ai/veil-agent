@@ -1229,6 +1229,23 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual([m['content'] for m in reopened.history_events if m.get('life_id') == row['id']],
                                  [str(shown[0])])
 
+    def test_calendar_broken_notice_history_does_not_repeat_model_or_block_next_event(self):
+        from veil.tools.user_notices import calendar_due, claim_calendar_work
+        self.model.side_effect = RequestFailed('offline')
+        records = self.chat.life_records
+        shown = []
+        with patch('veil.life.life_records.now', return_value='2026-12-30T10:00:00+08:00') as clock:
+            ids = [records.write(dict(kind='event', title='Visit', time=t, remind=True), 'user')['id']
+                   for t in ('10:30', '10:31')]
+            self.chat.user_notices.path.write_text('{')
+            clock.return_value = '2026-12-30T10:31:00+08:00'
+            with self.assertLogs(level='WARNING'):
+                for _ in range(2):
+                    calendar_due(self.chat, claim_calendar_work(self.chat, False)[1], shown.append)
+            self.assertEqual([item.life_id for item in shown], ids)
+            self.assertEqual(self.model.call_count, 2)
+            self.assertIsNone(claim_calendar_work(self.chat, False))
+
     def test_calendar_reminder_survives_a_note_edit_during_generation(self):
         from veil.tools.user_notices import calendar_due
 

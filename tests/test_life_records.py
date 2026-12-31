@@ -210,7 +210,7 @@ class LifeRecordsTest(unittest.TestCase):
             migrated.path.with_name('life-records.json').write_text(json.dumps({
                 'records': records.read(), 'periods': records.periods()}))
             chat = SimpleNamespace(life_records=migrated, long_tasks=SimpleNamespace(read_all=dict, history=lambda: []))
-            page = desktop_records(chat)
+            page = desktop_records(chat, '2026-11')
             self.assertEqual(page['records'][0]['id'],todo['id'])
             self.assertEqual(page['periods'][0]['start'],'2026-11-24')
             self.assertTrue(page['daily_checks']['days']['2026-11-24'][todo['id']]['reconstructed'])
@@ -254,7 +254,8 @@ class LifeRecordsTest(unittest.TestCase):
             private=records.write({'kind':'note','title':'Lan diary','owner':'Lan'},'Lan')
             # Ticket 385: the calendar is shared; Peter may edit what Lan wrote (she is told) but not delete it.
             edited = records.write({'id':private['id'],'title':'Lan diary','date':'2026-11-23'},'Peter')
-            self.assertEqual((edited['created_by'], edited['history'][-1]['date'], edited['history'][-1]['title']),
+            history = json.loads(records.invoke(dict(action='history', id=edited['id']))[0])
+            self.assertEqual((edited['created_by'], history[0]['date'], history[0]['title']),
                              ('user', private['date'], 'Lan diary'))
             with self.assertRaises(ValueError): records.delete(private['id'],'Peter')
             # Ticket 427: plans are calendar records now; Peter creates and converts them here.

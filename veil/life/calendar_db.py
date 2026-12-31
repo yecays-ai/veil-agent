@@ -5,11 +5,9 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+HISTORY_LIMIT = 50
 SCHEMA = """
-CREATE TABLE records(id TEXT PRIMARY KEY, body TEXT NOT NULL);
-CREATE INDEX active_reminders ON records(json_extract(body,'$.date'))
-    WHERE json_extract(body,'$.remind') = 1 AND json_extract(body,'$.state') = 'active';
 CREATE TABLE checks(day TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(day,id));
 CREATE INDEX by_record ON checks(id,day);
 CREATE TABLE periods(start TEXT PRIMARY KEY, end TEXT);
@@ -22,16 +20,71 @@ CREATE TABLE tracking(start TEXT NOT NULL);
 """
 
 
+RECORD_SCHEMA = """
+CREATE TABLE records(
+    id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL,
+    kind TEXT AS (body->>'kind') STORED,
+    day TEXT AS (body->>'date') STORED,
+    slot TEXT AS (coalesce(nullif(body->>'time',''),'99:99')) STORED,
+    state TEXT AS (body->>'state') STORED,
+    repeat TEXT AS (body->>'repeat') STORED
+);
+CREATE INDEX calendar_date ON records(kind,day,slot);
+CREATE INDEX active_reminders ON records(day) WHERE body->>'remind'=1 AND state='active';
+CREATE TABLE edits(seq INTEGER PRIMARY KEY, id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE, body TEXT NOT NULL);
+CREATE INDEX edit_order ON edits(id,seq);
+"""
+
+
+def create_schema(db, *, records_only=False):
+    for sql in (RECORD_SCHEMA if records_only else SCHEMA + RECORD_SCHEMA).split(';'):
+        if sql.strip():
+            db.execute(sql)
+
+
+def effective_state(repeat, state, checked):
+    if repeat in ('daily', 'weekly') and state != 'paused':
+        return 'completed' if checked == 'completed' else 'active'
+    return state
+
+
 def save_record(db, row):
-    db.execute('INSERT INTO records VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',
-               (row['id'], json.dumps(row, ensure_ascii=False)))
+    body = row.copy()
+    history = body.pop('history', None)
+    db.execute('INSERT INTO records(id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',
+               (row['id'], json.dumps(body, ensure_ascii=False)))
+    if history is not None:
+        db.execute('DELETE FROM edits WHERE id=?', (row['id'],))
+        db.executemany('INSERT INTO edits(id,body) VALUES (?,?)',
+                       ((row['id'], json.dumps(entry, ensure_ascii=False)) for entry in history))
 
 
-def record(db, key):
+def append_edit(db, original):
+    entry = {k: original.get(k) for k in ('title', 'content', 'date', 'time', 'state')}
+    entry.update(at=original['updated_at'], by=original['updated_by'])
+    key = original['id']
+    db.execute('INSERT INTO edits(id,body) VALUES (?,?)', (key, json.dumps(entry, ensure_ascii=False)))
+    # Keep one extra predecessor so undo at the 50-entry boundary is lossless.
+    db.execute('''DELETE FROM edits WHERE id=? AND seq <= (
+        SELECT seq FROM edits WHERE id=? ORDER BY seq DESC LIMIT 1 OFFSET ?
+    )''', (key, key, HISTORY_LIMIT + 1))
+
+
+def edit_history(db, key):
+    rows = db.execute('SELECT body FROM edits WHERE id=? ORDER BY seq DESC LIMIT ?', (key, HISTORY_LIMIT))
+    return list(reversed([json.loads(body) for body, in rows]))
+
+
+def record(db, key, *, history=False):
     if not isinstance(key, str):
         raise ValueError('invalid record id')
     found = db.execute('SELECT body FROM records WHERE id=?', (key,)).fetchone()
-    return json.loads(found[0]) if found else None
+    if not found:
+        return None
+    row = json.loads(found[0])
+    if history:
+        row['history'] = edit_history(db, key)
+    return row
 
 
 def save_check(db, entry):
@@ -69,16 +122,16 @@ class CalendarDB:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 with closing(sqlite3.connect(self.path)) as db, db:
+                    db.execute('PRAGMA foreign_keys=ON')
+                    db.create_function('effective_state', 3, effective_state, deterministic=True)
                     ready = read and db.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION
                     db.execute('BEGIN' if ready else 'BEGIN IMMEDIATE')
                     version = db.execute('PRAGMA user_version').fetchone()[0]
                     if version > SCHEMA_VERSION or version < 0:
                         raise ValueError('Unsupported calendar database version')
-                    if not version:
-                        for sql in SCHEMA.strip().split(';'):
-                            if sql.strip():
-                                db.execute(sql)
                     if version < SCHEMA_VERSION:
+                        if not version:
+                            create_schema(db)
                         from veil.life.calendar_import import migrate_calendar
                         migrate_calendar(self.path.parent, db, version)
                         db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
@@ -93,69 +146,77 @@ class CalendarDB:
             except sqlite3.Error as exc:
                 raise OSError('Calendar database unavailable') from exc
 
-    def read(self, *, history=True):
-        sql = 'SELECT body FROM records ORDER BY rowid' if history else (
-            "SELECT json_remove(body, '$.history') FROM records ORDER BY rowid")
+    def read(self):
         with self.transaction(read=True) as db:
-            return [json.loads(body) for body, in db.execute(sql)]
+            rows = {key: dict(json.loads(body), history=[]) for key, body in
+                    db.execute('SELECT id,body FROM records ORDER BY rowid')}
+            for key, body in db.execute('SELECT id,body FROM edits ORDER BY seq'):
+                rows[key]['history'].append(json.loads(body))
+            for row in rows.values():
+                row['history'] = row['history'][-HISTORY_LIMIT:]
+            return list(rows.values())
+
+    def context_rows(self, today, through):
+        with self.transaction(read=True) as db:
+            return [json.loads(body) for body, in db.execute("""
+                SELECT body FROM records WHERE kind IN ('note','plan')
+                    OR (kind='event' AND state='active' AND day BETWEEN ? AND ?)
+                ORDER BY rowid
+            """, (today, through))]
 
     def history_page(self, key, limit, offset):
         if not isinstance(key, str):
             raise ValueError('Provide a record id.')
         with self.transaction(read=True) as db:
             found = db.execute("""
-                SELECT json_array_length(body,'$.history') FROM records
-                WHERE id=? AND body->>'kind'!='sticky'
+                SELECT (SELECT count(*) FROM edits WHERE id=records.id)
+                FROM records WHERE id=? AND kind!='sticky'
             """, (key,)).fetchone()
             if not found:
                 raise ValueError('Provide a record id.')
-            page = db.execute("""
-                SELECT h.value FROM records r, json_each(r.body,'$.history') h
-                WHERE r.id=? ORDER BY h.key DESC LIMIT ? OFFSET ?
-            """, (key, limit, offset))
-            return [json.loads(value) for value, in page], found[0] or 0
+            total = min(found[0], HISTORY_LIMIT)
+            page = db.execute('SELECT body FROM edits WHERE id=? ORDER BY seq DESC LIMIT ? OFFSET ?',
+                              (key, max(0, min(limit, total - offset)), offset))
+            return [json.loads(body) for body, in page], total
 
     def record_page(self, *, key, kind, state, start, end, today, limit, offset):
-        filters = ["body->>'kind' = :kind" if kind else "body->>'kind' != 'sticky'"]
+        filters = ["kind = :kind" if kind else "kind != 'sticky'"]
         params = dict(key=key, kind=kind, state=state, start=start, end=end, today=today, limit=limit, offset=offset)
         if key is not None:
             filters.append('id = :key')
         if start:
-            filters.append("body->>'date' >= :start")
+            filters.append("day >= :start")
         if end:
-            filters.append("body->>'date' <= :end")
+            filters.append("day <= :end")
         if state is not None and kind != 'sticky':
-            # A repeating note's saved state may describe yesterday. Filter before paging.
-            filters.append("""CASE WHEN body->>'repeat' IN ('daily','weekly') AND body->>'state'!='paused'
-                THEN CASE WHEN EXISTS (SELECT 1 FROM checks c WHERE c.day=:today AND c.id=records.id
-                                       AND c.body->>'state'='completed') THEN 'completed' ELSE 'active' END
-                ELSE body->>'state' END = :state""")
+            filters.append("""effective_state(repeat,state,
+                (SELECT c.body->>'state' FROM checks c WHERE c.day=:today AND c.id=records.id)) = :state""")
         order = 'rowid'
         if kind == 'deadline':
-            order = "body->>'date', rowid"
+            order = "day, rowid"
         elif kind == 'event':
-            stamp = "body->>'date' || coalesce(nullif(body->>'time',''),'99:99')"
             if start or end:
-                order = f"{stamp}, rowid"
+                order = 'day, slot, rowid'
             else:
-                order = f"""CASE WHEN body->>'date'>=:today THEN {stamp} END ASC NULLS LAST,
-                            {stamp} DESC, CASE WHEN body->>'date'>=:today THEN rowid ELSE -rowid END"""
+                order = """CASE WHEN day>=:today THEN day END ASC NULLS LAST,
+                           CASE WHEN day>=:today THEN slot END, day DESC, slot DESC,
+                           CASE WHEN day>=:today THEN rowid ELSE -rowid END"""
         elif not kind:
             # Today's appointments, then standing tasks, then newest archived appointments.
-            order = """CASE WHEN body->>'kind'!='event' THEN 1 WHEN body->>'date'=:today THEN 0 ELSE 2 END,
-                       CASE WHEN body->>'kind'='event' AND body->>'date'!=:today THEN -rowid ELSE rowid END"""
+            order = """CASE WHEN kind!='event' THEN 1 WHEN day=:today THEN 0 ELSE 2 END,
+                       CASE WHEN kind='event' AND day!=:today THEN -rowid ELSE rowid END"""
         source = ' FROM records WHERE ' + ' AND '.join(filters)
         with self.transaction(read=True) as db:
             total = db.execute('SELECT count(*)' + source, params).fetchone()[0]
-            sql = "SELECT json_remove(body,'$.history')" + source + f' ORDER BY {order} LIMIT :limit OFFSET :offset'
+            sql = "SELECT body" + source + f' ORDER BY {order} LIMIT :limit OFFSET :offset'
             return [json.loads(body) for body, in db.execute(sql, params)], total
 
     def daily_candidates(self, day, ids, *, allow_self_check):
         with self.transaction(read=True) as db:
             rows = db.execute("""
-                SELECT json_remove(r.body,'$.history') FROM records r
+                SELECT r.body FROM records r
                 LEFT JOIN checks c ON c.day=:day AND c.id=r.id
-                WHERE r.body->>'repeat'='daily' AND r.body->>'state'!='paused'
+                WHERE r.repeat='daily' AND r.state!='paused'
                   AND (:ids IS NULL OR r.id IN (SELECT value FROM json_each(:ids)))
                   AND (c.body->>'state' IS NOT 'completed' OR (:allow AND c.body->>'by'='character'))
                 ORDER BY r.rowid
@@ -166,13 +227,13 @@ class CalendarDB:
         with self.transaction(read=True) as db:
             total = db.execute('SELECT count(*) FROM records').fetchone()[0]
             visible = db.execute("""
-                SELECT json_remove(body,'$.history'), json_array_length(body,'$.history')
+                SELECT body, (SELECT min(count(*),?) FROM edits WHERE id=records.id)
                 FROM records WHERE id NOT IN (
-                    SELECT id FROM records WHERE body->>'kind'='note' AND body->>'state'='completed'
-                      AND body->>'repeat'='none'
+                    SELECT id FROM records WHERE kind='note' AND state='completed'
+                      AND repeat='none'
                     ORDER BY body->>'completed_at' DESC, rowid LIMIT -1 OFFSET 30
                 ) ORDER BY rowid
-            """)
+            """, (HISTORY_LIMIT,))
             rows = []
             for body, count in visible:
                 row = json.loads(body)
@@ -186,21 +247,22 @@ class CalendarDB:
             rows = db.execute('SELECT start,end FROM periods ORDER BY start LIMIT ? OFFSET ?', (limit, offset))
             return [dict(start=start, end=end) for start, end in rows]
 
-    def missed_reminders(self):
+    def missed_reminders(self, key=None):
         with self.transaction(read=True) as db:
-            return {(key, schedule): missed for key, schedule, missed in db.execute(
-                'SELECT id,schedule,missed FROM reminders WHERE missed IS NOT NULL')}
+            sql = 'SELECT id,schedule,missed FROM reminders WHERE missed IS NOT NULL'
+            rows = db.execute(sql) if key is None else db.execute(sql + ' AND id=?', (key,))
+            return {(rid, schedule): missed for rid, schedule, missed in rows}
 
     def finish_daily_reminder(self, day, *, failed, hint=False):
         with self.transaction() as db:
             db.execute('INSERT OR REPLACE INTO daily VALUES (?,?,?)',
                        (day, 'hint' if hint else 'wake', json.dumps({'failed': failed})))
 
-    def daily_checks(self, *, record_id=None, since=None):
+    def daily_checks(self, *, record_id=None, since=None, through=None, extra=()):
         with self.transaction(read=True) as db:
             started = db.execute('SELECT start FROM tracking').fetchone()
-            sql = 'SELECT day,id,body FROM checks WHERE day>=?'
-            params = [since or '']
+            sql = 'SELECT day,id,body FROM checks WHERE (day BETWEEN ? AND ? OR day IN (SELECT value FROM json_each(?)))'
+            params = [since or '', through or '9999-12-31', json.dumps(extra)]
             if record_id is not None:
                 sql += ' AND id=?'
                 params.append(record_id)
@@ -241,8 +303,10 @@ class CalendarDB:
                 raise ValueError('record changed since automatic update')
             before = json.loads(previous)
             if before:
+                db.execute('DELETE FROM edits WHERE seq=(SELECT max(seq) FROM edits WHERE id=?)', (key,))
                 before['revision'] = revision + 1
                 save_record(db, before)
+                before['history'] = edit_history(db, key)
             else:
                 db.execute('DELETE FROM records WHERE id=?', (key,))
             db.execute('DELETE FROM undo WHERE token=?', (undo_id,))
@@ -258,9 +322,9 @@ def reminder_candidates(db, through):
     candidates = db.execute("""
         SELECT r.body, m.status FROM records AS r
         LEFT JOIN reminders AS m ON m.id=r.id AND m.schedule=json_extract(r.body,'$.reminder_revision')
-        WHERE json_extract(r.body,'$.remind') = 1 AND json_extract(r.body,'$.state') = 'active'
-          AND json_extract(r.body,'$.date') <= ? AND m.status IS NOT 'processed'
-        ORDER BY json_extract(r.body,'$.date'), r.rowid
+        WHERE r.body->>'remind'=1 AND r.state='active'
+          AND r.day <= ? AND m.status IS NOT 'processed'
+        ORDER BY r.day, r.rowid
     """, (through,))
     for body, status in candidates:
         yield json.loads(body), status
@@ -274,7 +338,7 @@ def replace_period(db, previous, period):
 
 
 def archive_record(db, row, actor, stamp):
-    deleted = dict(deleted_at=stamp, deleted_by=actor, record=row)
+    deleted = dict(deleted_at=stamp, deleted_by=actor, record=dict(row, history=edit_history(db, row['id'])))
     db.execute('INSERT INTO deleted VALUES (?)', (json.dumps(deleted, ensure_ascii=False),))
     db.execute('DELETE FROM undo WHERE id=?', (row['id'],))
     db.execute('DELETE FROM records WHERE id=?', (row['id'],))

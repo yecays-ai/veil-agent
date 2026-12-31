@@ -160,7 +160,7 @@ class DailyLogTests(CalendarFixture):
         with mock.patch.object(LifeRecords, '_log_check', side_effect=OSError('disk full')), self.assertRaises(OSError):
             self.records.write({'id': todo['id'], 'state': 'completed'}, 'character')
         reopened = LifeRecords(self.records.store, 'peter')
-        self.assertEqual(reopened.read(), [todo])
+        self.assertEqual(reopened.read(), [dict(todo, history=[])])
         self.assertEqual(reopened.daily_checks()['days'], {})
 
     def test_failed_untick_preserves_last_committed_day(self):

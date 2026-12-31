@@ -807,12 +807,14 @@ daily_budget_cny = "2"
             *({'role': 'assistant', 'content': f'checking vpn status {i}'} for i in range(3)),
         ]
         life = self.chat.life_records
-        with (patch.object(life, 'read', return_value=life_rows) as read,
+        for row in life_rows:
+            life.write({k: v for k, v in row.items() if k != 'id'}, 'user')
+        with (patch.object(life, 'context_rows', wraps=life.context_rows) as read,
               patch.object(life, 'daily_checks', wraps=life.daily_checks) as checks,
               patch.object(self.chat.long_tasks, 'read_all', wraps=self.chat.long_tasks.read_all) as tasks):
             text, q = self.controller._context('9:00 PM bedtime check')
-        read.assert_called_once_with(history=False)
-        checks.assert_called_once_with(since='2026-12-25')
+        read.assert_called_once_with('2026-12-26', '2026-12-29')
+        checks.assert_called_once_with(since='2026-12-25', through='2026-12-26')
         tasks.assert_called_once_with()
         self.assertIn('快递发货', text)
         self.assertIn('Last user message: 我昨晚胃有点不舒服还没吃饭', q)
@@ -823,10 +825,9 @@ daily_budget_cny = "2"
         self.controller.rows = [{'started_at': '2026-12-26T09:00:00+08:00',
                                  'finished_at': '2026-12-26T09:01:00+08:00', 'result': '已结束',
                                  'current_focus': 'Fold paper cranes', 'next_step': 'Paint them blue'}]
-        life_rows.extend({'id': f'event-{i}', 'kind': 'event', 'title': f'Appointment {i} ' + 'x' * 65,
-                          'date': '2026-12-26', 'state': 'active'} for i in range(15))
-        with patch.object(life, 'read', return_value=life_rows):
-            _, q = self.controller._context('9:00 PM bedtime check')
+        for i in range(15):
+            life.write(dict(kind='event', title=f'Appointment {i} ' + 'x' * 65, date='2026-12-26'), 'user')
+        _, q = self.controller._context('9:00 PM bedtime check')
         for clue in ('Last user message:', 'checking vpn status 2', 'Fold paper cranes', 'Paint them blue',
                      'Due life items:', 'Appointment 0'):
             self.assertIn(clue, q)
@@ -838,13 +839,13 @@ daily_budget_cny = "2"
         life = self.chat.life_records
         life.write(dict(kind='note', title='Pack', date='2026-12-25', repeat='weekly'), 'user')
         life.write(dict(kind='note', title='Ship', date='2026-12-26', repeat='weekly'), 'user')
-        read = life.read
+        read = life.context_rows
 
-        def cross_midnight(**kwargs):
+        def cross_midnight(*args):
             clock.now.return_value = datetime(2026, 12, 26, 0, 0, 1).astimezone()
-            return read(**kwargs)
+            return read(*args)
 
-        with patch.object(life, 'read', side_effect=cross_midnight):
+        with patch.object(life, 'context_rows', side_effect=cross_midnight):
             text, query = self.controller._context()
         self.assertIn('Pack [today]', text)
         self.assertIn('Pack (today)', query)
