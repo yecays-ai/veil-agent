@@ -477,6 +477,9 @@ class Hub:
         self.emitted_error_requests.pop(request_id, None)
         self.input_coordinator.accept(request_id, digest)
         self.input_coordinator.enqueue(item)
+        # Only accepted recordings may start background transcription.
+        if media and media.get('kind') == 'voice' and not item.stopped and not media.get('transcription_error'):
+            self.media.start_voice_transcription(self.config_root, media['id'], self.voice_transcribed)
 
     def submit(self, text, request_id, media_id=None, *, source=None, received=None, after_media=None, reply_to=None,
                sticker_id=None):
@@ -532,9 +535,6 @@ class Hub:
                 if row is None:
                     self.discard_voice(media['id'], request_id)
                     return failure
-            # A wake upload can still be cancelled before this submission.
-            if source == 'voice_wake' and media and media.get('kind') == 'voice' and not media.get('transcription_error'):
-                self.media.start_voice_transcription(self.config_root, media['id'], self.voice_transcribed)
             if blocked:
                 if isinstance(media, dict) and media.get('kind') == 'voice':
                     self.media.finish_voice(media)

@@ -1086,14 +1086,15 @@ class MobileLanTest(TestCase):
                     box.fill('fixture phone message')
                     page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
-                    with page.expect_request(lambda r: r.url.endswith('/api/send') and len(sent_texts) == 3):
-                        page.get_by_role('button', name='发送', exact=True).tap()
-                    self.assertEqual(sent_texts, ['[表情包：test/tile41]', '[表情包：test/tile40]', 'fixture phone message'])
-                    expect(box).to_be_focused()
-                    expect(box).to_have_value('')
-                    # iOS can dismiss its keyboard without blurring the focused textarea.
-                    with page.expect_request(lambda r: r.url.endswith('/api/composing') and
-                                             r.post_data_json.get('composing') is False, timeout=2000):
+                    # Sending can clear composing before the keyboard resize fires.
+                    with page.expect_request(lambda r: len(sent_texts) == 3 and r.url.endswith('/api/composing')
+                                             and r.post_data_json.get('composing') is False, timeout=2000):
+                        with page.expect_request(lambda r: r.url.endswith('/api/send') and len(sent_texts) == 3):
+                            page.get_by_role('button', name='发送', exact=True).tap()
+                        self.assertEqual(sent_texts, ['[表情包：test/tile41]', '[表情包：test/tile40]', 'fixture phone message'])
+                        expect(box).to_be_focused()
+                        expect(box).to_have_value('')
+                        # iOS can dismiss its keyboard without blurring the focused textarea.
                         page.evaluate('height=>testKeyboardHeight(height)', height)
                     expect(box).to_be_focused()
                     # Empty focus/keyboard is not composing. Actual text restores the wait.

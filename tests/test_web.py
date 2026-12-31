@@ -2041,10 +2041,11 @@ class WebTests(unittest.TestCase):
             self.assertEqual(status, 202)
             self.assertEqual(uploaded['media']['transcript'], '')
             self.assertNotIn('transcript', uploaded)
-            self.assertTrue(started.wait(2), 'background transcription did not start')
+            self.assertFalse(started.is_set())
             mid = uploaded['media']['id']
             body = {'text': '[voice message]', 'request_id': 'voice-send-' + mid, 'media': {'id': mid}}
             self.assertEqual(self.call('/api/send', body), (200, {'ok': True, 'duplicate': False}))
+            self.assertTrue(started.wait(2), 'background transcription did not start')
             self.assertEqual(self.call('/api/send', body), (200, {'ok': True, 'duplicate': True}))
             self.assertTrue(self.wait(lambda: self.hub.snapshot(0)['transcribing_voice']))
             events = self.hub.snapshot(0)['events']
@@ -2099,9 +2100,10 @@ class WebTests(unittest.TestCase):
             status, uploaded = self.call('/api/voice', {'mime': 'audio/wav', 'data': base64.b64encode(raw).decode(), 'send_first': True})
             self.assertEqual(status, 202)
             media = uploaded['media']
-            self.assertTrue(started.wait(2))
+            self.assertFalse(started.is_set())
             self.assertEqual(self.call('/api/send', {'text': '[voice message]', 'request_id': 'voice-send-' + media['id'],
                                                     'media': {'id': media['id']}})[0], 200)
+            self.assertTrue(started.wait(2))
             self.assertTrue(self.wait(lambda: any(e['kind'] == 'assistant' for e in self.hub.snapshot(0)['events'])))
             self.assertFalse(self.hub.snapshot(0)['transcribing_voice'])
             release.set()

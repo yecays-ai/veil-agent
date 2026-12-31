@@ -147,6 +147,37 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
         reopened.send('Look at the picture you shared.')
         self.assertEqual(self.store.read(self.chat.path)[-1]['content'], 'Reopened the saved image.')
 
+    def test_sent_photo_pages_long_caption_even_when_file_is_gone(self):
+        from veil.chat import bubbles
+        from veil.chat.attachment_utils import MediaFiles, inspect_attachment
+        from veil.chat.chat_search import query_chat_history
+
+        files = MediaFiles(self.store.root / self.cfg.id / 'media')
+        self.chat.attachment_reader = lambda _: dict(inspect_attachment('kite.png', TINY_PNG), data=TINY_PNG)
+        self.chat.attachment_saver = files.save_attachment
+        self.chat.output = lambda _: None
+        caption = '蓝风筝' * 1100 + '末尾'
+        self.assertEqual(bubbles.send_message(self.chat, {'text': caption, 'file': 'lab/kite.png'}, 'send')[1], '成功')
+        row = self.store.read(self.chat.path)[-1]
+
+        def query(**args):
+            return query_chat_history(self.chat, {'message_id': row['message_id'], **args}, None)
+
+        first, status = query()
+        self.assertEqual(status, '成功')
+        self.assertEqual(first.image_data_uris, [TINY_DATA_URI])
+        page = json.loads(first)
+        (files.root / row['attachments'][0]['filename']).unlink()
+        tail, status = query(offset=page['next_offset'], version=page['version'])
+        self.assertEqual(status, '成功')
+        self.assertFalse(hasattr(tail, 'image_data_uris'))
+        self.assertTrue((page['text'] + json.loads(tail)['text']).endswith(caption))
+        self.assertEqual(query(offset=page['next_offset'], version='stale')[1], '被拒绝')
+        missing, status = query()
+        self.assertEqual(status, '出错')
+        self.assertIn('unavailable', json.loads(missing)['photo'])
+        self.assertEqual(json.loads(missing)['version'], page['version'])
+
     def test_older_photos_roll_out_and_exact_chat_search_delivers_original(self):
         # The recalled file must have different bytes from every other fixture.
         a1 = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC')

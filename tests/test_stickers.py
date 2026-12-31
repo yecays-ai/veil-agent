@@ -5,7 +5,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from veil.chat import stickers
-from veil.chat.stickers import StickerError, StickerLibrary, parse_sticker_text, run_tool
+from veil.chat.stickers import (
+    StickerError,
+    StickerLibrary,
+    parse_sticker_text,
+    run_tool,
+)
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'0' * 30
 GIF = b'GIF89a' + b'0' * 30
@@ -81,6 +86,11 @@ class StickerTests(unittest.TestCase):
             with self.assertRaises(StickerError):
                 stickers.check_svg(bad)
         self.assertIn(b'xmlns', stickers.check_svg(SVG))
+        with self.assertRaises(StickerError):
+            self.library.add_bytes('p', 'broken', b'<svg><circle></svg>')
+        saved = self.library.add_bytes('p', 'dot', SVG.encode())
+        (self.library.files / saved['file']).write_bytes(b'<svg>')
+        self.assertIsNone(self.library.read_file(saved['file']))
 
     def test_download_refuses_private_addresses(self):
         for url in ('http://127.0.0.1/a.png', 'http://localhost/a.png', 'ftp://a.test/a.png'):
@@ -197,6 +207,7 @@ class StickerToolTests(unittest.TestCase):
 
     def test_large_pack_lists_names_beyond_the_first_page(self):
         from unittest.mock import patch
+
         from veil.chat.stickers import MAX_NAMES_LISTED
         names = [f'贴纸{i}' for i in range(MAX_NAMES_LISTED + 1)]
         with patch.object(self.library, 'names', return_value=('丑猫', names)):
@@ -217,6 +228,7 @@ class StickerToolTests(unittest.TestCase):
         text, state = run_tool(self.library, {'pack': '丑猫', 'look': '打人'})
         self.assertEqual(state, '成功')
         self.assertTrue(text.image_data_uris[0].startswith('data:image/png;base64,'))
+        self.assertNotIn('Describe what it shows', text.image_prompt)
         _, state = run_tool(self.library, {'pack': '丑猫', 'look': '没有'})
         self.assertEqual(state, '被拒绝')
 
@@ -244,7 +256,9 @@ class StickerToolTests(unittest.TestCase):
         self.assertIn('Renamed', invoke(pack='own', rename_pack='work')[0])
         self.assertIn('Renamed', invoke(pack='work', rename_pack='own')[0])
         self.assertIn('Renamed', invoke(pack='own', rename_pack='work')[0])
+        self.assertIn('work/taken 2 (current name)', invoke(pack='own', look='dot')[0])
         self.assertIn('Removed', invoke(pack='work', delete='taken 2')[0])
+        self.assertIn('no longer sendable', invoke(pack='own', look='dot')[0])
         self.assertIn('Removed', invoke(pack='work', delete_pack=True)[0])
         self.assertEqual(self.library.names('work'), (None, []))
         reloaded = StickerLibrary(self.library.root)

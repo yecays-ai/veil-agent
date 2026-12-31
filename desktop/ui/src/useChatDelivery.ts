@@ -223,7 +223,8 @@ export function useChatDelivery({
       setError("带附件的消息不能执行命令");
       return false;
     }
-    const selected = source === "draft" ? currentQuote.current : null;
+    const stickerId = typeof input === "object" && "id" in input ? input.id : undefined;
+    const selected = source === "draft" || stickerId ? currentQuote.current : null;
     if (!beginSend(selected)) return false;
     try {
       let afterMedia: string | undefined;
@@ -243,7 +244,7 @@ export function useChatDelivery({
       // A retry can belong to an older conversation. Only its server event may put it back here.
       if (!uploads && retry?.key === key) return await sendPart(source, { ...retry, confirm: onConfirmed });
       const content = typeof input === "string" ? input : "options" in input ? draw(input) : input.sendText || "";
-      const message = { id: crypto.randomUUID(), content, key, afterMedia, stickerId: typeof input === "object" && "id" in input ? input.id : undefined, quote: selected, confirm: onConfirmed };
+      const message = { id: crypto.randomUUID(), content, key, afterMedia, stickerId, quote: selected, confirm: onConfirmed };
       if (!content.startsWith("/")) optimistic(message.id, content);
       return await sendPart(source, message);
     } finally {
@@ -326,10 +327,12 @@ export function useChatDelivery({
     let requestId: string = temporary;
     try {
       const recording = await voiceWav(file);
+      const data = await encodeFile(recording);
+      if (!localUrls.current.has(temporary)) return;
       const res = await api<{ media: ChatMedia }>("/api/voice", {
         mime: recording.type.split(";")[0],
         name: "voice-" + Date.now(),
-        data: await encodeFile(recording),
+        data,
         send_first: true,
         duration,
       });

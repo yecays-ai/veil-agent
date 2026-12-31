@@ -610,6 +610,37 @@ class ChatSendUITests(unittest.TestCase):
             expect(phone.get_by_role('heading', name='个性', exact=True)).to_be_visible()
             expect(phone.get_by_role('heading', name='Response Directive', exact=True)).to_have_count(0)
 
+    def test_quoted_sticker_consumes_the_quote_once(self):
+        from veil.chat.stickers import StickerLibrary
+
+        fixture, token, request = self.paired_chat()
+        library = fixture.hub.sticker_library = StickerLibrary(fixture.store.root / 'stickers')
+        library.add_bytes('sky', 'kite', b'<svg width="8" height="8"><circle r="4"/></svg>', create_pack=True)
+        self.assertTrue(request('/api/send', {'text': 'original source', 'request_id': 'source'})['ok'])
+        fixture._run_one_chat_input(fixture.hub.chat)
+        with chat_browser(fixture, token, mobile=False) as (browser, _, expect):
+            sent = []
+
+            def record(path, body=None):
+                if path == '/api/send':
+                    sent.append(body)
+                return request(path, body)
+
+            page = desktop_page(browser, record)
+            page.get_by_text('original source', exact=True).first.click(button='right')
+            page.get_by_text('引用', exact=True).first.click()
+            page.get_by_label('展开面板').click()
+            page.get_by_text('表情包', exact=True).click()
+            tile = page.locator('button[title="kite"]')
+            tile.click()
+            expect(page.get_by_label('取消引用')).to_have_count(0)
+            tile.click()
+            draft = page.locator('[data-chat-draft]').first
+            draft.fill('next message')
+            draft.press('Enter')
+            expect(page.get_by_text('next message', exact=True)).to_be_visible()
+            self.assertEqual([body.get('reply_to') for body in sent], ['source', None, None])
+
     def test_live_answer_and_quote_follow_edit_and_deletion(self):
         fixture, token, request = self.paired_chat(tools={'enabled': True, 'max_steps': 4})
         chat = fixture.hub.chat
@@ -1578,6 +1609,38 @@ class ChatSendUITests(unittest.TestCase):
 
         with web._mock_transcription(return_value=BytesIO(b'{"text":"fixture transcript"}')):
             fixture.run_loop(scenario)
+
+    def test_delete_while_encoding_voice_never_uploads(self):
+        fixture, token, _ = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            page = browser.new_page(viewport={'width': 430, 'height': 932}, has_touch=True, is_mobile=True)
+            page.add_init_script(SILENT_MIC)
+            page.add_init_script("""const read = FileReader.prototype.readAsDataURL;
+                FileReader.prototype.readAsDataURL = function(file) {
+                    if (!file.type.startsWith('audio/')) return read.call(this, file);
+                    window.finishAudio = () => new Promise(resolve => {
+                        this.addEventListener('loadend', () => resolve());
+                        read.call(this, file);
+                    });
+                }""")
+            uploads = []
+            page.on('request', lambda r: uploads.append(r) if r.url.endswith('/api/voice') else None)
+            open_phone_chat(page, port, token)
+            mic = page.get_by_test_id('ar_mic')
+            mic.click()
+            expect(page.locator('.audio-recorder.recording')).to_be_visible()
+            page.wait_for_timeout(500)
+            mic.click()
+            page.wait_for_function('() => !!window.finishAudio')
+            bubble = page.locator('[data-message-bubble]').last
+            bubble.click(button='right')
+            page.get_by_text('删除', exact=True).click()
+            page.get_by_role('alertdialog', name='删除消息').get_by_text('删除', exact=True).click()
+            expect(bubble).to_have_count(0)
+            page.evaluate('window.finishAudio()')
+            expect(mic).to_be_enabled()
+            self.assertEqual(uploads, [])
+            self.assertEqual(fixture.hub.media.index, {})
 
     def test_voice_upload_success_send_failure_discards_draft(self):
         fixture, token, _ = self.paired_chat()

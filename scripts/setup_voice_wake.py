@@ -26,8 +26,8 @@ ASSETS = (
 def main():
     if sys.platform != "win32":
         raise SystemExit("This first voice-wake integration uses Windows.")
-    if not hasattr(tarfile, "data_filter"):
-        raise SystemExit("请升级到提供 tarfile 安全解压过滤器的 Python 3.11 补丁版本或 3.12+。")
+    if sys.version_info < (3, 12):
+        raise SystemExit("语音唤醒依赖 NumPy 2.5.5，请使用 Python 3.12 或更高版本运行安装脚本。")
     venv.EnvBuilder(with_pip=True).create(ENV)
     subprocess.run([str(ENV / "Scripts" / "python.exe"), "-m", "pip", "install",
                     "sherpa-onnx==2.0.4", "sounddevice==0.5.6", "numpy==2.5.5",
