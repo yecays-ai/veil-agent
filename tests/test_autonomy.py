@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.calendar_fixture import stored_records
-from tests.chat_fixture import _text_message, _tool_message, write_character
+from tests.chat_fixture import TINY_PNG, _text_message, _tool_message, write_character
 from tests.file_tool_fixture import file_tool_options
 from veil.autonomy.autonomy import AutonomyController, activity_command
 from veil.chat import bubbles, message_actions
@@ -203,7 +203,13 @@ daily_budget_cny = "2"
             deliver(endpoint, 'test', {**envelope, 'reason': reason})
         self.assertEqual(self.hub.input_fn(), AUTONOMY_WAKE)
 
+        from veil.chat import followups
+        reminder = dict(minutes=10, note='check board', ref='garden:board')
+        self.assertEqual(followups.invoke(self.chat, 'reply_later', reminder)[1], '成功')
+
         def next_turn_arrives(messages, **kwargs):
+            self.assertIn('garden:board', str(messages))
+            self.assertIn('garden_events', str(messages))
             self.assertTrue(self.controller.active)
             self.assertIn('External wake hint', str(messages))
             for reason in ('game_turn_required', 'forum_notification_available', 'chat_notification_available'):
@@ -604,7 +610,7 @@ daily_budget_cny = "2"
         self.hub.chat = chat = Chat(cfg, self.store, self.budget, self.model, output=self.hub.output)
         self.hub.input_coordinator.set_composing(True)
         chat.sticker_library = StickerLibrary(self.root / 'stickers')
-        chat.sticker_library.add_bytes('dogs', 'hello', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        chat.sticker_library.add_bytes('dogs', 'hello', TINY_PNG, create_pack=True)
         chat.attachment_reader = Mock(side_effect=OSError('missing file'))
         chat.attachment_saver = self.hub.media.save_attachment
         args = {'sticker': 'dogs/hello', 'text': 'see attachment', 'file': 'missing.txt'}
@@ -662,6 +668,29 @@ daily_budget_cny = "2"
         reopened = Chat(cfg, self.store, self.budget, self.model)
         self.assertEqual(processing.processing_batches(reopened)['in1']['state'], 'replied')
         self.assertIsNone(reply_cadence._reply_request(reopened, 'now')['retry_batch'])
+
+    def test_composing_between_bubbles_reports_only_the_first_as_sent(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        self.activity.set(True)
+
+        def output(line):
+            self.hub.output(line)
+            if str(line).endswith(': first'):
+                self.hub.input_coordinator.set_composing(True)
+
+        self.hub.chat = chat = Chat(cfg, self.store, self.budget, self.model, output=output)
+        self.model.side_effect = [
+            (_tool_message(('one', 'bubble_up', {'text': 'first\nsecond'})), 100, 20, 0),
+            (_text_message('Done.'), 100, 20, 0),
+        ]
+        AutonomyController(chat, self.hub).run()
+        first, = self.store.read(chat.path)
+        receipt = self.store.read('test/tools.jsonl')[-1]
+        self.assertIn(first['message_id'], receipt['detail'])
+        self.assertIn('Queued, not delivered yet: 1', receipt['detail'])
+        self.hub.input_coordinator.set_composing(False)
+        self.hub._flush_autonomy_messages()
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['first', 'second'])
 
     def test_each_tool_receipt_tracks_only_its_own_queued_bubbles(self):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
@@ -1455,6 +1484,25 @@ daily_budget_cny = "2"
         with self.assertRaises(UserError):
             AutonomyController(self.chat, self.hub)
 
+    def test_linked_alarm_reads_current_record_after_restart(self):
+        self.activity.set(True)
+        self.controller.set_quiet_enabled(False)
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        row = self.chat.life_records.write(dict(kind='sticky', content='tea'), 'user')
+        at = datetime.now().astimezone() + timedelta(hours=2)
+        args = dict(at=at.isoformat(), reason='wall', ref='life:' + row['id'])
+        self.assertEqual(self.controller.set_my_alarm(args)[1], '成功')
+        self.chat.life_records.reply_to_sticky(row['id'], 'ok')
+        restarted = AutonomyController(self.chat, self.hub)
+        with patch('veil.autonomy.autonomy.datetime', wraps=datetime) as clock:
+            clock.now.return_value = at + timedelta(minutes=1)
+            self.assertTrue(restarted.claim_due())
+        info = json.loads(restarted.claimed_wake_reason)
+        self.assertEqual(info['current']['revision'], row['revision'] + 1)
+        self.assertEqual(info['ref'], args['ref'])
+
     def test_several_alarms_are_kept_persisted_and_the_earliest_is_shown(self):
         self.activity.set(True)
         self.controller.interval = timedelta(hours=3)
@@ -1649,6 +1697,7 @@ daily_budget_cny = "2"
                 return (helper.message([
                     helper.tool_call('scribble', json.dumps({'operation': 'append', 'path': 'lab/chat.md', 'content': 'for this chat'}), 'chat'),
                     helper.tool_call(choice, json.dumps(args), 'choice'),
+                    *([helper.tool_call('stay_silent', '{}', 'wait')] if choice == 'reply_later' else []),
                 ]), 100, 20, 0)
             if n == 3:
                 return tool('scribble', {'operation': 'append', 'path': 'lab/after.md', 'content': 'after'}, 'after')
@@ -2419,7 +2468,7 @@ daily_budget_cny = "2"
         chat = Chat(cfg, self.store, self.budget, model, tools=_directory())
         root = self.root / 'stickers'
         chat.sticker_library = StickerLibrary(root)
-        original = chat.sticker_library.add_bytes('own', 'draft', b'\x89PNG\r\n\x1a\n' + b'0' * 20,
+        original = chat.sticker_library.add_bytes('own', 'draft', TINY_PNG,
                                                    by=cfg.id, create_pack=True)
         controller = AutonomyController(chat, self.hub)
         controller.run()
@@ -2442,7 +2491,7 @@ daily_budget_cny = "2"
         self.hub.input_coordinator.set_composing(True)
         self.chat.output = self.hub.output
         self.chat.sticker_library = StickerLibrary(self.root / 'stickers')
-        self.chat.sticker_library.add_bytes('dogs', 'hello', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        self.chat.sticker_library.add_bytes('dogs', 'hello', TINY_PNG, create_pack=True)
         self.hub.media.root = self.root / 'media'
         self.hub.media.root.mkdir()
         file_bytes = b'synthetic notes'

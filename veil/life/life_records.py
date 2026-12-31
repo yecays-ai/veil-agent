@@ -570,32 +570,48 @@ class LifeRecords(CalendarDB):
     def visible_sticky_replies(row):
         return [reply for reply in row['replies'] if not reply.get('removed_at')]
 
-    def delete_sticky_reply(self, key, reply_id):
+    def delete_sticky_reply(self, key, reply_id, expected=None):
         if not isinstance(reply_id, str) or not reply_id:
             raise ValueError('Provide the reply ID from list sticky.')
         # Only the role tool writes sticky replies; the owner writes the sticky itself.
         with self.transaction() as db:
             row = record(db, key)
             if row and row.get('kind') == 'sticky':
+                _check_revision(row, expected)
                 for reply in row['replies']:
                     if reply['id'] == reply_id and not reply.get('removed_at'):
                         reply['removed_at'] = now()
                         row['revision'] += 1
                         save_record(db, row)
-                        return
+                        return row['revision']
         raise ValueError('Sticky note reply not found.')
 
-    def reply_to_sticky(self, key, content):
+    def linked_record(self, key):
+        for kind in (None, 'sticky'):
+            items, _, _ = self._list_records({'kind': kind, 'id': key}, 1, 0)
+            if items:
+                fields = ('kind', 'title', 'date', 'time', 'state', 'revision', 'occurrence')
+                return {k: items[0][k] for k in fields if k in items[0]}
+
+    def sticky_directory(self):
+        if not self.path.is_file():
+            return []
+        with self.transaction(read=True) as db:
+            return db.execute("SELECT id, body->>'revision' FROM records WHERE kind='sticky' "
+                              "ORDER BY body->>'updated_at' DESC, rowid DESC LIMIT 5").fetchall()
+
+    def reply_to_sticky(self, key, content, expected=None):
         if not isinstance(content, str) or not content.strip() or len(content) > 12000:
             raise ValueError('Provide the reply text in content.')
         with self.transaction() as db:
             row = record(db, key)
             if row and row.get('kind') == 'sticky':
+                _check_revision(row, expected)
                 reply = {'id': secrets.token_hex(12), 'content': content.strip(), 'at': now()}
                 row['replies'].append(reply)
                 row['revision'] += 1
                 save_record(db, row)
-                return reply
+                return {**reply, 'revision': row['revision']}
         raise ValueError('Sticky note not found.')
 
     def _followup(self, args, expected):
@@ -678,7 +694,7 @@ class LifeRecords(CalendarDB):
             if any(row.get('repeat') in ('daily', 'weekly') for row in rows):
                 checks = self.daily_checks(record_id=key, since=(current.date() - timedelta(days=1)).isoformat(), through=today)
         if kind == 'sticky':
-            return [{k: row[k] for k in ('id', 'date', 'content')} | {'replies': self.visible_sticky_replies(row)}
+            return [{k: row[k] for k in ('id', 'kind', 'revision', 'date', 'content')} | {'replies': self.visible_sticky_replies(row)}
                     for row in rows], total, 'sticky notes'
         if kind == 'deadline':
             return [
@@ -711,7 +727,7 @@ class LifeRecords(CalendarDB):
                 result = manage(self.path.parent, args, datetime.fromisoformat(now()))
                 return json.dumps(result, ensure_ascii=False), '成功', '睡眠约定'
             expected = args.get('expected_revision')
-            if action in ('update', 'delete', 'followup') and revisions is not None:
+            if action in ('update', 'delete', 'followup', 'reply', 'delete_reply') and revisions is not None:
                 if not isinstance(key, str) or (expected is None and key not in revisions):
                     raise ValueError('Read the record by id first or supply its expected_revision.')
                 if expected is None:
@@ -736,10 +752,14 @@ class LifeRecords(CalendarDB):
             elif action == 'followup':
                 result, summary = self._followup(args, expected)
             elif action == 'reply':
-                result = self.reply_to_sticky(key, args.get('content'))
+                result = self.reply_to_sticky(key, args.get('content'), expected)
+                if revisions is not None:
+                    revisions[key] = result['revision']
                 summary = 'sticky note reply'
             elif action == 'delete_reply':
-                self.delete_sticky_reply(key, args.get('reply_id'))
+                revision = self.delete_sticky_reply(key, args.get('reply_id'), expected)
+                if revisions is not None:
+                    revisions[key] = revision
                 return 'Withdrawn.', '成功', 'sticky note reply'
             elif action == 'mood':
                 day = args.get('date') or now()[:10]

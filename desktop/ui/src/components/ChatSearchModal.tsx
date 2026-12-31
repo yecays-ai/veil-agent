@@ -204,7 +204,7 @@ export function ChatSearchModal(props: {
                   <div className="h-28 flex items-center justify-center relative overflow-hidden bg-surface-muted">
                     <ArchiveMedia message={msg} />
                     {(msg.media?.kind === "image" || msg.sticker) && (
-                      <button className="absolute inset-0 cursor-pointer" aria-label="查看原图" onClick={() => setPreview(msg)} />
+                      <button className="absolute inset-0 cursor-pointer" aria-label="查看发送图片" onClick={() => setPreview(msg)} />
                     )}
                   </div>
                   <div className="p-2.5 flex flex-col gap-1">

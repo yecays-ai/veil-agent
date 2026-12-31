@@ -16,6 +16,23 @@ import type {
   WhisperPayload,
 } from "../types/veil";
 
+export function StickerImage({ sticker, className }: { sticker: StickerPayload; className: string }) {
+  const [src, setSrc] = useState<string | null>();
+  useEffect(() => {
+    let current = true;
+    if (sticker.file) {
+      void window.veilDesktop.stickerUrl(sticker.file).then(
+        (url) => { if (current) setSrc(url); },
+        () => { if (current) setSrc(null); },
+      );
+    }
+    return () => { current = false; };
+  }, [sticker.file]);
+  if (src) return <img src={src} alt={sticker.label} loading="lazy" className={className} onError={() => setSrc(null)} />;
+  if (sticker.file && src === undefined) return null;
+  return <span>{sticker.label}（图片不可用）</span>;
+}
+
 export function StickerBubble({
   sticker,
   compact = false,
@@ -25,15 +42,7 @@ export function StickerBubble({
   compact?: boolean;
   onContextMenu?: (e: React.MouseEvent) => void;
 }) {
-  const [historicalUrl, setHistoricalUrl] = useState("");
-  useEffect(() => {
-    let current = true;
-    if (sticker.file)
-      void window.veilDesktop.stickerUrl(sticker.file).then((v) => { if (current) setHistoricalUrl(v); }).catch(() => {});
-    return () => { current = false; };
-  }, [sticker.file]);
-  const src = historicalUrl || sticker.url;
-  const isSvg = Boolean(src && /\.svg(?:$|\?)/i.test(src));
+  const isSvg = sticker.file?.endsWith(".svg");
   const imgClass = compact
     ? "w-[104px] h-[104px] object-contain drop-shadow-sm"
     : isSvg
@@ -41,7 +50,7 @@ export function StickerBubble({
       : "max-w-[160px] max-h-[160px] min-w-[124px] min-h-[124px] w-auto h-auto object-contain drop-shadow-sm";
   return (
     <div onContextMenu={onContextMenu} className="relative p-1 select-none transition-transform duration-150 hover:scale-[1.03] cursor-pointer" title={sticker.label}>
-      {src ? <img src={src} alt={sticker.label} loading="lazy" className={imgClass} /> : <span>{sticker.label}</span>}
+      <StickerImage key={sticker.file} sticker={sticker} className={imgClass} />
     </div>
   );
 }

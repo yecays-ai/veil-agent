@@ -1,1 +1,1 @@
-Revisit this chat later: give minutes or a future local ISO time, plus a private note. cancel:true alone clears pending reminders.
+Private note + minutes or ISO at. Turn continues. {} lists. Edit/renew/complete/cancel by id. cancel alone clears all.

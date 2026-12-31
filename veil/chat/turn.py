@@ -13,6 +13,7 @@ class TurnState:
     dream: bool = False
     dream_pending: dict = field(default_factory=dict)
     force_reply: bool = False
+    followup: dict | None = None
     reply_later_batch: str | None = None
     regeneration_parent_message_id: str | None = None
     regeneration_replaced_ids: frozenset = frozenset()
@@ -27,7 +28,8 @@ class TurnState:
     persisted: bool = False
     delivery_rejected: bool = False
     ending: Literal["bubble", "silent"] | None = None
-    reply_later_called: bool = False
+    new_followups: dict[str, None] = field(default_factory=dict)  # Saved IDs in the current input.
+    renewed_followup_id: str | None = None  # The current due reminder's successor, across supplements.
     sent_before_input: int = 0
     sent_messages: list = field(default_factory=list)
     pending_bubbles: list = field(default_factory=list)
@@ -41,6 +43,7 @@ class TurnState:
     recorded_heart: str | None = None
 
     memory_kinds: dict = field(default_factory=dict)
+    ledger_seen: dict = field(default_factory=dict)
     life_revisions: dict = field(default_factory=dict)
     captures: dict = field(default_factory=dict)
     actual_model: Any = None
@@ -63,7 +66,7 @@ class TurnState:
 
     @property
     def turn_done(self):
-        return self.ending is not None or (self.reply_later_called and not self.autonomy)
+        return self.ending is not None
 
     @property
     def steered_message_ids(self):
@@ -122,6 +125,7 @@ class TurnState:
         return len(self.sent_messages) > self.sent_before_input
 
     def begin_supplement(self):
+        self.new_followups.clear()
         self.sent_before_input = len(self.sent_messages)
         self.delivery_rejected = False
         self.ending = None
@@ -134,7 +138,7 @@ class TurnState:
                         or self.tool_summaries or self.tool_stop_reason or self.autonomy_limit)
         # Reacting to an older message can end this step without marking the new input read.
         return self.sent_since_input or (not self.force_reply and bool(
-            self.reply_later_called or self.ending == 'silent' or self.interaction_reply_ids))
+            self.ending == 'silent' or self.interaction_reply_ids))
 
     @property
     def answered(self):
@@ -144,7 +148,7 @@ class TurnState:
         latest = self.input_message_ids[-1] if self.input_message_ids else None
         if self.answered:
             return 'replied', latest, ''
-        if self.reply_later_called:
+        if self.ending == 'silent' and self.new_followups:
             return 'reply_later', None, ''
         if self.delivery_rejected:
             return 'failed', None, '消息被对方拒收。'

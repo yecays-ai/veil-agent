@@ -462,10 +462,11 @@ class MobileLanTest(TestCase):
             page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
             page.get_by_role('button', name='切换到第 2 页').click()
             page.locator('[data-app-id="footprints"]').first.click()
-            with page.expect_response(lambda response: response.url.endswith('/api/mobile/activity')
-                    and (response.request.post_data_json or {}).get('view') == 'app') as paired_view:
+            # The initial unpaired page report may still be awaiting its response.
+            with page.expect_request(lambda request: request.url.endswith('/api/mobile/activity')
+                    and (request.post_data_json or {}).get('view') == 'app') as paired_view:
                 page.get_by_text('配对快捷指令', exact=True).click()
-            self.assertTrue(paired_view.value.json()['ok'])
+            self.assertTrue(paired_view.value.response().json()['ok'])
             page.get_by_text('复制配对码', exact=True).wait_for()
             page.reload()
             page.get_by_text('连接', exact=True).click()
@@ -956,11 +957,12 @@ class MobileLanTest(TestCase):
 
     def test_html_preview_stays_phone_local(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, _):
-            preview = '/mobile-preview/' + 'a' * 32 + '.html?t=' + KEY
-            status, headers, body = self.request(port, preview)
-            self.assertEqual(status, 200)
-            self.assertIn('sandbox allow-scripts', headers['Content-Security-Policy'])
-            self.assertEqual(body, b'<p>Example attachment</p>')
+            for suffix in ('.htm', '.html'):
+                preview = '/mobile-preview/' + 'a' * 32 + suffix + '?t=' + KEY
+                status, headers, body = self.request(port, preview)
+                self.assertEqual(status, 200)
+                self.assertIn('sandbox allow-scripts', headers['Content-Security-Policy'])
+                self.assertEqual(body, b'<p>Example attachment</p>')
 
 
     @skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')
@@ -1025,9 +1027,15 @@ class MobileLanTest(TestCase):
         import test_web as web
         from playwright.sync_api import expect, sync_playwright
 
+        from veil.chat.stickers import StickerLibrary
+
         fixture = web.WebTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
+        library = fixture.hub.sticker_library = StickerLibrary(fixture.store.root / 'stickers')
+        library.add_pack('test')
+        for i in range(42):
+            library.add_bytes('test', f'tile{i}', b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle r="4"/></svg>')
         (fixture.store.root / 'web_service.json').write_text(json.dumps({
             'port': fixture.port, 'token': web.TOKEN, 'gateway_token': fixture.server.gateway_token, 'role_id': 'test',
         }), encoding='utf-8')
@@ -1042,11 +1050,6 @@ class MobileLanTest(TestCase):
                     page.add_init_script("""let fakeHeight=innerHeight;
                         Object.defineProperty(visualViewport,'height',{get:()=>fakeHeight});
                         window.testKeyboardHeight=h=>{fakeHeight=h;visualViewport.dispatchEvent(new Event('resize'))}""")
-                    page.route('**/api/stickers', lambda route: route.fulfill(json={'packs': [{
-                        'id': 'pack', 'name': 'test', 'stickers': [
-                            {'id': str(i), 'name': 'tile'+str(i), 'file': f'{i:032x}.png'} for i in range(42)
-                        ],
-                    }]}))
                     page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
                     page.locator('.dock-bar .app-tile').first.tap()
                     page.locator('.imsg-pinned-card').first.tap()
@@ -1083,14 +1086,15 @@ class MobileLanTest(TestCase):
                     box.fill('fixture phone message')
                     page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
-                    with page.expect_request(lambda r: r.url.endswith('/api/send') and len(sent_texts) == 3):
-                        page.get_by_role('button', name='发送', exact=True).tap()
-                    self.assertEqual(sent_texts, ['[表情包：test/tile41]', '[表情包：test/tile40]', 'fixture phone message'])
-                    expect(box).to_be_focused()
-                    expect(box).to_have_value('')
-                    # iOS can dismiss its keyboard without blurring the focused textarea.
-                    with page.expect_request(lambda r: r.url.endswith('/api/composing') and
-                                             r.post_data_json.get('composing') is False, timeout=2000):
+                    # Sending can clear composing before the keyboard resize fires.
+                    with page.expect_request(lambda r: len(sent_texts) == 3 and r.url.endswith('/api/composing')
+                                             and r.post_data_json.get('composing') is False, timeout=2000):
+                        with page.expect_request(lambda r: r.url.endswith('/api/send') and len(sent_texts) == 3):
+                            page.get_by_role('button', name='发送', exact=True).tap()
+                        self.assertEqual(sent_texts, ['[表情包：test/tile41]', '[表情包：test/tile40]', 'fixture phone message'])
+                        expect(box).to_be_focused()
+                        expect(box).to_have_value('')
+                        # iOS can dismiss its keyboard without blurring the focused textarea.
                         page.evaluate('height=>testKeyboardHeight(height)', height)
                     expect(box).to_be_focused()
                     # Empty focus/keyboard is not composing. Actual text restores the wait.

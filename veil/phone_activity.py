@@ -382,7 +382,7 @@ def query_history(directory, args, *, autonomy=False):
     topic, app = topic.strip(), app.strip()
     now = time.time()
     stamp = datetime.fromtimestamp(now).astimezone()
-    review = autonomy and view == 'summary' and topic in ('sleep', '睡眠')
+    review = view == 'summary' and topic in ('sleep', '睡眠')
     try:
         with metrics.database(directory, write=review) as db:
             if not metrics.binding(db):

@@ -610,6 +610,37 @@ class ChatSendUITests(unittest.TestCase):
             expect(phone.get_by_role('heading', name='个性', exact=True)).to_be_visible()
             expect(phone.get_by_role('heading', name='Response Directive', exact=True)).to_have_count(0)
 
+    def test_quoted_sticker_consumes_the_quote_once(self):
+        from veil.chat.stickers import StickerLibrary
+
+        fixture, token, request = self.paired_chat()
+        library = fixture.hub.sticker_library = StickerLibrary(fixture.store.root / 'stickers')
+        library.add_bytes('sky', 'kite', b'<svg width="8" height="8"><circle r="4"/></svg>', create_pack=True)
+        self.assertTrue(request('/api/send', {'text': 'original source', 'request_id': 'source'})['ok'])
+        fixture._run_one_chat_input(fixture.hub.chat)
+        with chat_browser(fixture, token, mobile=False) as (browser, _, expect):
+            sent = []
+
+            def record(path, body=None):
+                if path == '/api/send':
+                    sent.append(body)
+                return request(path, body)
+
+            page = desktop_page(browser, record)
+            page.get_by_text('original source', exact=True).first.click(button='right')
+            page.get_by_text('引用', exact=True).first.click()
+            page.get_by_label('展开面板').click()
+            page.get_by_text('表情包', exact=True).click()
+            tile = page.locator('button[title="kite"]')
+            tile.click()
+            expect(page.get_by_label('取消引用')).to_have_count(0)
+            tile.click()
+            draft = page.locator('[data-chat-draft]').first
+            draft.fill('next message')
+            draft.press('Enter')
+            expect(page.get_by_text('next message', exact=True)).to_be_visible()
+            self.assertEqual([body.get('reply_to') for body in sent], ['source', None, None])
+
     def test_live_answer_and_quote_follow_edit_and_deletion(self):
         fixture, token, request = self.paired_chat(tools={'enabled': True, 'max_steps': 4})
         chat = fixture.hub.chat
@@ -1152,7 +1183,7 @@ class ChatSendUITests(unittest.TestCase):
                 notice.click()
                 expect(page.locator('[data-message-id="notice-source"]')).to_be_visible()
                 expect(page.get_by_text("A real archived note, not copied into the notice.", exact=True)).to_be_visible()
-                expect(page.locator('[data-message-id="voice-receipt"]').get_by_text('已完整听过 1 次')).to_be_visible()
+                expect(page.locator('[data-message-id="voice-receipt"]').get_by_text('已完整播放 1 次')).to_be_visible()
             self.assertTrue(request('/api/message/action', {'action': 'delete', 'message_id': 'notice-source'})['ok'])
             for page in (phone, desktop):
                 page.reload()
@@ -1467,7 +1498,7 @@ class ChatSendUITests(unittest.TestCase):
                     toggle.click()
                     photos = group.locator('.cps-photo')
                     photos.nth(1).click()
-                    lightbox = page.get_by_role('dialog', name='查看原图')
+                    lightbox = page.get_by_role('dialog', name='查看发送图片')
                     expect(lightbox).to_be_visible()
                     expect(lightbox.get_by_role('button', name='关闭')).to_be_focused()
                     page.keyboard.press('Escape')
@@ -1578,6 +1609,65 @@ class ChatSendUITests(unittest.TestCase):
 
         with web._mock_transcription(return_value=BytesIO(b'{"text":"fixture transcript"}')):
             fixture.run_loop(scenario)
+
+    def test_long_recording_stops_with_a_local_send_or_save_choice(self):
+        fixture, token, _ = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            page = browser.new_page(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
+            page.add_init_script(SILENT_MIC)
+            page.add_init_script("""const now = performance.now.bind(performance);
+                window.elapsed = 0; performance.now = () => now() + window.elapsed;""")
+            uploads = []
+            page.on('request', lambda r: uploads.append(r) if r.url.endswith('/api/voice') else None)
+            open_phone_chat(page, port, token)
+            page.get_by_test_id('ar_mic').click()
+            expect(page.locator('.audio-recorder.recording')).to_be_visible()
+            page.evaluate('window.elapsed = 300000')
+            expect(page.get_by_text('录到 5:25', exact=False)).to_be_visible()
+            page.evaluate('window.elapsed = 328000')
+            expect(page.get_by_text('已停录', exact=True)).to_be_visible()
+            self.assertEqual(uploads, [])
+            with page.expect_download() as saved:
+                page.get_by_text('保存录音', exact=True).click()
+            self.assertGreater(saved.value.path().stat().st_size, 0)
+            page.route('**/api/voice', lambda route: route.fulfill(status=503, json={'error': 'offline'}))
+            page.get_by_text('发送语音', exact=True).click()
+            expect(page.get_by_text('语音上传失败，录音已保留。', exact=False)).to_be_visible()
+            self.assertEqual(len(uploads), 1)
+            page.get_by_text('取消', exact=True).click()
+            expect(page.get_by_test_id('ar_mic')).to_be_visible()
+
+    def test_delete_while_encoding_voice_never_uploads(self):
+        fixture, token, _ = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            page = browser.new_page(viewport={'width': 430, 'height': 932}, has_touch=True, is_mobile=True)
+            page.add_init_script(SILENT_MIC)
+            page.add_init_script("""const read = FileReader.prototype.readAsDataURL;
+                FileReader.prototype.readAsDataURL = function(file) {
+                    if (!file.type.startsWith('audio/')) return read.call(this, file);
+                    window.finishAudio = () => new Promise(resolve => {
+                        this.addEventListener('loadend', () => resolve());
+                        read.call(this, file);
+                    });
+                }""")
+            uploads = []
+            page.on('request', lambda r: uploads.append(r) if r.url.endswith('/api/voice') else None)
+            open_phone_chat(page, port, token)
+            mic = page.get_by_test_id('ar_mic')
+            mic.click()
+            expect(page.locator('.audio-recorder.recording')).to_be_visible()
+            page.wait_for_timeout(500)
+            mic.click()
+            page.wait_for_function('() => !!window.finishAudio')
+            bubble = page.locator('[data-message-bubble]').last
+            bubble.click(button='right')
+            page.get_by_text('删除', exact=True).click()
+            page.get_by_role('alertdialog', name='删除消息').get_by_text('删除', exact=True).click()
+            expect(bubble).to_have_count(0)
+            page.evaluate('window.finishAudio()')
+            expect(mic).to_be_enabled()
+            self.assertEqual(uploads, [])
+            self.assertEqual(fixture.hub.media.index, {})
 
     def test_voice_upload_success_send_failure_discards_draft(self):
         fixture, token, _ = self.paired_chat()
@@ -1857,8 +1947,8 @@ class ChatSendUITests(unittest.TestCase):
                 expect(composer).to_have_value(sentence + '\n  next draft')
                 composer.fill('  ' + sentence + '  \n  next draft edited  ')
                 page.evaluate("() => {window.testSendMode='ok'; window.releaseReceipts()}")
-                if mobile:
-                    composer.blur()
+                # Let the chat loop commit the second message even if it saw the next draft first.
+                composer.blur()
                 expect(composer).to_have_value('  next draft edited  ')
                 expect(page.get_by_role('button', name=re.compile('storage'))).to_have_count(0)
                 _, second = sent

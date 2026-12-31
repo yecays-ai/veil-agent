@@ -23,6 +23,8 @@ from veil.core.facts import DEFAULT_IMAGE_TOKENS
 from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link
 
 MAX_ATTACHMENT_BYTES = MAX_PHOTO_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_PIXELS = 25_000_000
+_IMAGE_MIMES = {'JPEG': 'image/jpeg', 'PNG': 'image/png', 'WEBP': 'image/webp', 'GIF': 'image/gif'}
 MAX_DOCUMENT_TEXT = 500_000
 MAX_ACTIVE_VOICE_TRANSCRIPTIONS = 4
 MAX_VOICE_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -73,6 +75,21 @@ def sniff_image(raw):
     if len(raw) >= 12 and raw[:4] == b'RIFF' and raw[8:12] == b'WEBP':
         return 'webp'
     return None
+
+
+def decoded_image(raw):
+    from PIL import Image, ImageSequence
+    try:
+        with Image.open(BytesIO(raw), formats=list(_IMAGE_MIMES)) as image:
+            pixels = 0
+            for frame in ImageSequence.Iterator(image):
+                pixels += frame.width * frame.height
+                if pixels > MAX_IMAGE_PIXELS:
+                    raise ValueError('Image exceeds the safe decoded pixel limit.')
+                frame.load()
+            return _IMAGE_MIMES[image.format], *image.size
+    except (Image.DecompressionBombError, OSError, SyntaxError) as exc:
+        raise ValueError('File is not a valid JPG, PNG, WebP, or GIF image.') from exc
 
 
 def _valid_image_magic(suffix, raw):
@@ -228,6 +245,8 @@ def project_media(messages, *, protocol='openai', images=True, audio=True, files
                 content.append({'type': 'text', 'text': f'[{label} omitted on this route]'})
                 continue
             projected = _inline_media(part, media_dir) if media_dir is not None else part
+            if projected is None and mime != 'audio/wav':
+                content.append({'type': 'text', 'text': '[Original attachment unavailable.]'})
             if projected is not None:
                 content.append(projected)
                 if projected.get('type') == 'input_audio':
@@ -524,6 +543,8 @@ def recover_media(root, media_index):
 
 
 def read_attachment(root, row):
+    if not valid_attachment_row(row):
+        return None
     path = root / row['filename']
     try:
         if redirected_path(root) or redirected_path(path) or not path.is_file():
@@ -583,7 +604,8 @@ class MediaFiles:
         self.startup_media_ids = set(self.index)
 
     def rewrite_index(self, index=None):
-        data = ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in self.index.values()).encode('utf-8')
+        encode = json.JSONEncoder(ensure_ascii=False).encode
+        data = ''.join(encode(r) + '\n' for r in self.index.values()).encode('utf-8')
         atomic_write_bytes(index or self.root / 'index.jsonl', data, mode=None, sync_parent=False)
 
     def _save_row(self, row, *cleanup_paths):
@@ -645,8 +667,7 @@ class MediaFiles:
         return dict(row)
 
     def read_attachment(self, media_id):
-        row = self.attachment_info(media_id)
-        return read_attachment(self.root, row) if row else None
+        return read_attachment(self.root, self.info(media_id))
 
     def register_voice_media(self, media):
         if not isinstance(media, dict) or media.get('mime') != VOICE_MIME:
@@ -830,6 +851,8 @@ class MediaFiles:
 
     def discard(self, *media_ids):
         with self.lock:
+            if not any(mid in self.index for mid in media_ids):
+                return
             failure = None
             for mid in media_ids:
                 if not (row := self.index.pop(mid, None)):

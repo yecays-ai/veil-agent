@@ -20,7 +20,7 @@ import {
   fetchArchive,
 } from "./liveChat";
 import { deriveModelCatalog } from "./modelCatalog";
-import { fetchStickerCatalog, useStickerCatalog } from "./stickerCatalog";
+import { useStickerCatalog } from "./stickerCatalog";
 import { useLiveTimeline, type TimelineSignals } from "./useLiveTimeline";
 
 const MemoryVaultView = lazy(() => import("./components/MemoryVaultView").then((m) => ({ default: m.MemoryVaultView })));
@@ -305,7 +305,6 @@ export default function App() {
   const fail = (e: unknown) => setError(errorMessage(e));
 
   useEffect(() => {
-    if (chatScope) void fetchStickerCatalog().catch(() => {});
     return phone?.configurePush(setPushState);
   }, []);
 

@@ -39,6 +39,73 @@ class BookkeepingTests(unittest.TestCase):
             self.assertIn(missing, result.result)
         self.assertEqual(self.api()['transactions'], [])
 
+    def test_autonomous_comment_is_separate_from_money_and_owner_note(self):
+        tx = dict(title='Tea', category='daily', type='expense', amount_cents=900, memberId='lan',
+                  dateKey='2026-12-24', timeLabel='12:00', note='my note')
+        before = self.api('add_transaction', tx)
+        view = json.loads(self.tool('ledger', {'action': 'view'}, 'read', autonomy=True).result)
+        key = view['transactions'][0]['id']
+        args = dict(action='comment', id=key, comment='How was it?')
+        receipt = self.tool('ledger', args, 'write', autonomy=True)
+        row = self.api()['transactions'][0]
+        self.assertEqual(json.loads(receipt.result)['transaction'], row)
+        self.assertEqual((row['comment'], row['note']), ('How was it?', 'my note'))
+        self.assertEqual(before['accounts'], self.api()['accounts'])
+        self.assertEqual(self.tool('ledger', args, 'again').state, '被拒绝')
+        self.api('edit_transaction', before['transactions'][0], expected=before['transactions'][0], status=400)
+        edited = self.api('edit_transaction', dict(row, note='edited'), expected=row)['transactions'][0]
+        self.assertEqual(edited['comment'], row['comment'])
+        self.api('edit_transaction', dict(edited, comment=''), expected=edited)
+        self.assertNotIn('comment', json.loads(self.tool('ledger', dict(action='view', id=key), 'verify').result)['transaction'])
+        self.api('save_prefs', {'allowComments': False})
+        self.assertEqual(self.tool('ledger', args, 'disabled', autonomy=True).state, '被拒绝')
+
+    def test_remove_comment_after_account_deletion_preserves_the_original_bill(self):
+        self.api('save_account', dict(id='cash', name='Cash', kind='cash', balance_cents=3000))
+        self.api('add_transaction', dict(title='Lunch', category='daily', type='expense', amount_cents=900,
+                 memberId='lan', accountId='cash', dateKey='2026-12-30', timeLabel='12:00', note='keep me'))
+        before = self.api('delete_account', id='cash')
+        tx = json.loads(self.tool('ledger', {'action': 'view'}, 'read', autonomy=True).result)['transactions'][0]
+        args = dict(action='comment', id=tx['id'], comment='Soup?')
+        self.assertEqual(self.tool('ledger', args, 'write', autonomy=True).state, '成功')
+        row = self.api()['transactions'][0]
+        self.api('edit_transaction', dict(row, comment='', amount_cents=100), expected=row, status=400)
+        self.api('edit_transaction', dict(row, comment=''), expected=tx, status=400)
+        after = self.api('edit_transaction', dict(row, comment=''), expected=row)
+        self.assertEqual(after['accounts'], before['accounts'])
+        self.assertEqual(after['transactions'], before['transactions'])
+        self.assertEqual(self.api(), after)
+
+    def test_ledger_timeline_projection_does_not_count_as_transaction_read(self):
+        from veil.interaction import model_interaction_timeline
+
+        chat = self.fixture.hub.chat
+        tx = dict(id='receipt', title='Tea', category='daily', type='expense', amount_cents=900,
+                  memberId='lan', dateKey='2026-12-24', timeLabel='12:00')
+        row = self.api('add_transaction', tx)['transactions'][0]
+        timeline = model_interaction_timeline(chat)
+        self.assertIn('[ledger:' + row['id'] + ']', str(timeline))
+        # Projection may be cut before the model receives it. It is not a transaction read.
+        args = dict(action='comment', id=row['id'], comment='Tea?')
+        self.assertEqual(self.tool('ledger', args, 'unread').state, '被拒绝')
+        self.assertNotIn('comment', self.api()['transactions'][0])
+        self.assertEqual(self.tool('ledger', dict(action='view', id=row['id']), 'read').state, '成功')
+        self.assertEqual(self.tool('ledger', args, 'write').state, '成功')
+
+    def test_comment_rechecks_the_transaction_seen_by_the_role(self):
+        tx = dict(title='Tea', category='daily', type='expense', amount_cents=900, memberId='lan',
+                  dateKey='2026-12-24', timeLabel='12:00')
+        row = self.api('add_transaction', tx)['transactions'][0]
+        view = dict(action='view', id=row['id'])
+        self.tool('ledger', view, 'before')
+        self.api('edit_transaction', dict(row, title='Bus'), expected=row)
+        self.fixture.hub.chat.recent()  # Refreshing history must not grant an unseen newer version.
+        args = dict(action='comment', id=row['id'], comment='Tea?')
+        self.assertEqual(self.tool('ledger', args, 'old').state, '被拒绝')
+        self.assertNotIn('comment', self.api()['transactions'][0])
+        self.tool('ledger', view, 'after')
+        self.assertEqual(self.tool('ledger', dict(args, comment='Bus?'), 'new').state, '成功')
+
     def test_edits_compare_the_opened_row_and_only_calibrate_an_explicit_balance(self):
         account = self.api('save_account', dict(id='alipay', name='Pay', kind='alipay', balance_cents=10000))['accounts'][0]
         tx = dict(id='lunch', title='Lunch', category='daily', type='expense', amount_cents=2300,

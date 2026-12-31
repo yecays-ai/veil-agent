@@ -220,11 +220,11 @@ def project_message_states(chat, events=None, *, targets=None):
 def _voice_status_label(voice, reader):
     ps, viewed, count = voice.get('play_state', 'unplayed'), bool(voice.get('transcript_viewed')), int(voice.get('play_count', 0))
     if ps == 'complete':
-        label = f'Voice listened to {count} times by {reader}' if count > 1 else f'Voice listened to by {reader}'
+        label = f'Completed voice playbacks by {reader}: {count}'
         return label + (f'; transcript viewed by {reader}' if viewed else '')
     if ps == 'partial':
         return f'Voice partially played{" and transcript viewed" if viewed else ""} by {reader}'
-    return f'Voice transcript viewed by {reader}, audio not played' if viewed else ''
+    return f'Voice transcript viewed by {reader}, no playback recorded' if viewed else ''
 
 
 def message_state_text(chat, row, state, reaction_notice=None):
@@ -293,9 +293,9 @@ def _voice_activity(chat, event, row, character):
     if transcript:
         action = '查看了'
     elif kind == 'voice_replayed':
-        action = '又听了一遍'
+        action = '又听了一遍' if character else '再次播完了'
     elif kind == 'voice_listened' or event.get('state') == 'played_complete':
-        action = '完整听了'
+        action = '完整听了' if character else '播完了'
     else:
         return ''
     actor = chat.cfg.name if character else user_name(chat.cfg)
@@ -405,6 +405,8 @@ def recent_interaction_activity(chat, *, after='', exclude=None, interaction_eve
             if not readable or is_replaced_reply(chat, event):
                 continue
         if item := interaction_activity(chat, event, row):
+            if for_model and event.get('transaction_id') and event.get('action') != 'delete_transaction':
+                item['text'] += f" [ledger:{event['transaction_id']}]"
             items.append(item)
     return items
 

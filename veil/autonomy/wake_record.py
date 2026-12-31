@@ -78,7 +78,7 @@ def read_activity(chat, args):
         return record or 'No capability changes are recorded yet.', '成功', name
     if view == 'alarms' and chat.autonomy_controller and not chat.turn.dream:
         alarms = {alarm['alarm_id']: alarm for alarm in chat.autonomy_controller._pending_alarms()}
-        return directory_page(args, 'alarms', list(alarms), alarms.get, ('alarm_id', 'at', 'reason'))
+        return directory_page(args, 'alarms', list(alarms), alarms.get, ('alarm_id', 'at', 'reason', 'ref'))
     if view == 'current':
         if not chat.turn.autonomy or chat.turn.dream or not chat.bg or not chat.bg.run_id:
             return 'No current wake.', '被拒绝', name

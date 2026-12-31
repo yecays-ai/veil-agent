@@ -16,6 +16,8 @@ import { MinimalSpiderMark, SilkHeartMark } from './SpiderMotifs';
 interface SettingsPageProps {
   bookName: string;
   homeHeadline: string;
+  allowComments: boolean;
+  onChangeComments: (value: boolean) => void;
   monthStartDay: number;
   categories: CategoryMeta[];
   wallets: Record<MemberId, WalletProfile>;
@@ -96,6 +98,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = (props) => {
               </div>
             </div>
           ))}
+          <div className="px-4 py-3 flex items-center justify-between gap-2">
+            <label className="flex w-full items-center justify-between text-[13.5px] font-medium text-ledger-ink">
+              允许角色在账单下留言
+              <input type="checkbox" checked={props.allowComments} onChange={e => props.onChangeComments(e.target.checked)} />
+            </label>
+          </div>
           <div className="px-4 py-3 flex items-center justify-between gap-2">
             <span className="text-[13.5px] font-medium text-ledger-ink">月度起始日</span>
             <select aria-label="月度起始日" value={props.monthStartDay} onChange={e=>props.onChangeMonthStartDay(Number(e.target.value))} className="bg-ledger-surface-muted px-3 py-1 rounded-[9px] text-[12px] text-ledger-ink">

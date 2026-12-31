@@ -185,7 +185,7 @@ class QQBridgeTest(QQFixture):
 
         pending = self.store.root / 'test/reply-later.json'
         self.script = lambda messages, tools: _tool_message(
-            ('later', 'reply_later', {'minutes': 5, 'note': 'circle back'})
+            ('later', 'reply_later', {'minutes': 5, 'note': 'circle back'}), ('silent', 'stay_silent', {})
         )
         self.endpoint.emit(1200, 70, 'Tell me on this chat when you know.')
         eventually(lambda: pending.exists() and not self.hub.busy)
@@ -383,7 +383,7 @@ class QQBridgeTest(QQFixture):
 
     def test_request_now_addresses_the_deferred_qq_conversation(self):
 
-        self.script = lambda *_: _tool_message(('r', 'reply_later', {'minutes': 5, 'note': 'defer'}))
+        self.script = lambda *_: _tool_message(('r', 'reply_later', {'minutes': 5, 'note': 'defer'}), ('silent', 'stay_silent', {}))
         self.endpoint.emit(1200, 115, 'Think about this?')
         path = self.store.root / 'test/reply-later.json'
         eventually(lambda: path.exists() and not self.hub.busy)

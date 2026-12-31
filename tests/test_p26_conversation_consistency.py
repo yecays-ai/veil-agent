@@ -591,7 +591,7 @@ class ConversationConsistencyTests(ChatTestCase):
 
         model, _ = _model_script(
             _text_message('first reply'),
-            _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'check'})),
+            _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'check'}), ('wait', 'stay_silent', {})),
             _tool_message(('react', 'nudge', {'action': 'react', 'message_id': 'chat:first', 'emoji': '✨'})),
             _text_message(''))
         chat, _, shown = self.make_chat(model)
@@ -651,7 +651,7 @@ class ConversationConsistencyTests(ChatTestCase):
         owe = {'action': 'owe', 'amount_cents': 150, 'reason': 'tea'}
         model, prompts = _model_script(
             _tool_message(('owe', 'pocket', owe), ('first', 'bubble_up', {'text': 'checking tea', 'done': False})),
-            _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'confirm tea'})),
+            _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'confirm tea'}), ('wait', 'stay_silent', {})),
             _text_message('different topic'),
             _tool_message(('again', 'pocket', owe)),
             _text_message('tea already recorded'),
@@ -845,7 +845,7 @@ class ConversationConsistencyTests(ChatTestCase):
             if 'chat:extra' not in str(messages):
                 hub.submit('a detail', 'extra')
                 return _text_message('obsolete'), 10, 2, 0
-            return _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'finish later'})), 10, 2, 0
+            return _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'finish later'}), ('wait', 'stay_silent', {})), 10, 2, 0
 
         chat, hub, _ = self.make_chat(model)
         chat.send('question', message_id='source')

@@ -26,9 +26,10 @@ const useAudioRecorder = (onError: (error: Error) => void, onRecorded: (blob: Bl
     clearInterval(timer.current);
     timer.current = undefined;
   };
-  const startTimer = () => {
+  const startTimer = (elapsed = 0) => {
     stopTimer();
-    timer.current = setInterval(() => setRecordingTime((time) => time + 1), 1000);
+    const start = performance.now();
+    timer.current = setInterval(() => setRecordingTime(elapsed + Math.floor((performance.now() - start) / 1000)), 1000);
   };
   useEffect(() => () => {
     const recorder = session.current?.recorder;
@@ -100,7 +101,7 @@ const useAudioRecorder = (onError: (error: Error) => void, onRecorded: (blob: Bl
       if (recorder?.state === "paused") {
         recorder.resume();
         setIsPaused(false);
-        startTimer();
+        startTimer(recordingTime);
       } else if (recorder?.state === "recording") {
         recorder.pause();
         setIsPaused(true);

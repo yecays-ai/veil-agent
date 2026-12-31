@@ -19,7 +19,7 @@ STATES = ('passing', 'kept', 'done', 'dropped')
 
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
-    'description': 'Private ideas. Touch edits or reopens. Search open or recently closed ideas with query. Continue with next_offset and version. Detail by thought_id returns full text and links.',
+    'description': 'Private ideas. Touch edits/reopens. Query open or recently closed. Page via next_offset + version. Detail includes links.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list', 'list_closed', 'detail']},
         'text': {'type': 'string'},
@@ -87,7 +87,7 @@ class ThoughtIndex:
         return (not origin or sources is None or origin in sources
                 or any(key in sources for key in item.get('other_source_requests', ())))
 
-    def invoke(self, args, *, sources=None, source=None):
+    def invoke(self, args, *, sources=None, source=None, tasks=None):
         if not isinstance(args, dict):
             return 'A JSON object of arguments is required.', '被拒绝', 'thought'
         action = args.get('action')
@@ -112,13 +112,16 @@ class ThoughtIndex:
                 item = next((i for i in active if i['id'] == args.get('thought_id')), None)
                 if not item:
                     return 'Choose a visible thought ID.', '被拒绝', 'thought'
-                version = stable_hash(item)
+                version = stable_hash([item, tasks or {}])
                 raw = item['text']
                 metadata = {'state': item['state'], 'memory_ids': item['memory_ids']}
-                links = json.dumps(item['memory_ids'], ensure_ascii=False)
-                if len(links.encode('utf-8')) > HOST_OUTPUT_PAGE_BYTES // 2:
+                if tasks:
+                    metadata['tasks'] = tasks
+                if len(json.dumps(metadata, ensure_ascii=False).encode('utf-8')) > HOST_OUTPUT_PAGE_BYTES // 2:
                     metadata = {'state': item['state'], 'text_length': len(raw)}
-                    raw += '\n\nSource memory IDs: ' + links
+                    raw += '\n\nSource memory IDs: ' + json.dumps(item['memory_ids'], ensure_ascii=False)
+                    if tasks:
+                        raw += '\n\nLinked tasks: ' + json.dumps(tasks, ensure_ascii=False, sort_keys=True)
                 return detail_page(args, item['id'], raw, version, 'thought_id', 'thought', metadata)
             text = args.get('text')
             if text is not None:

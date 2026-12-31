@@ -63,15 +63,22 @@ function createVoiceWake({
         name: 'voice-wake.wav',
         duration: event.duration,
         send_first: true,
-      });
-      if (abortedBeforeSend()) return;
+      }, true, endpoint);
+      if (abortedBeforeSend()) {
+        await endpointRequest('/api/message/action', 'POST', {
+          action: 'delete', media_id: uploaded.media.id,
+        }, false, endpoint).catch(() => {
+          status = '上次语音未发送，未能确认草稿已清理';
+        });
+        return;
+      }
       const result = await endpointRequest('/api/send', 'POST', {
         text: '[voice message]',
         request_id: 'voice-send-' + uploaded.media.id,
         media: { id: uploaded.media.id },
       }, true);
       if (isActive(activeChild)) {
-        status = result.delivery_rejected ? '语音消息被拒收' : listeningText + '（上次已发送）';
+        status = result.delivery_rejected ? '语音消息被拒收' : listeningText + '（上次已提交，结果见聊天）';
       }
     } catch {
       if (isActive(activeChild)) status = '语音发送结果未确认，请先查看聊天记录';
@@ -96,7 +103,7 @@ function createVoiceWake({
       try {
         await fs.access(python);
       } catch {
-        dialog.showErrorBox('语音唤醒', '请先在 VEIL 根目录运行 .venv\\Scripts\\python.exe scripts\\setup_voice_wake.py');
+        dialog.showErrorBox('语音唤醒', '请在 VEIL 根目录用 Python 3.12 或更高版本安装，例如 py -3.12 scripts\\setup_voice_wake.py');
         return;
       }
       if (mode === 'listen') {
