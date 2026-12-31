@@ -21,33 +21,6 @@ RETIRED_EVENT_FILES = frozenset({
     'event-review.jsonl', 'event-ops.jsonl', 'event-projections.jsonl', 'event-revisions.jsonl',
     'event-dream-report.jsonl', 'event-dream.json',
 })
-EVENT_LEDGER_SCHEMA = """
-CREATE TABLE IF NOT EXISTS event_ledger(
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ledger_seq INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    source_file TEXT NOT NULL,
-    source_seq INTEGER,
-    at TEXT, event_id TEXT, stage_id TEXT, memory_id TEXT,
-    payload_json TEXT NOT NULL);
-CREATE UNIQUE INDEX IF NOT EXISTS event_ledger_source
-    ON event_ledger(source_file, source_seq) WHERE source_seq IS NOT NULL;
-CREATE INDEX IF NOT EXISTS event_ledger_kind
-    ON event_ledger(kind, ledger_seq, id);
-CREATE INDEX IF NOT EXISTS event_ledger_event ON event_ledger(event_id);
-CREATE INDEX IF NOT EXISTS event_ledger_stage ON event_ledger(stage_id) WHERE kind='stage-evidence';
-CREATE TABLE IF NOT EXISTS event_state(
-    key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at TEXT);
-"""
-
-EVENT_COLUMNS = {
-    'story': 'TEXT', 'title': 'TEXT', 'status': 'TEXT', 'first_at': 'TEXT',
-    'last_at': 'TEXT', 'story_source': 'TEXT', 'confidence': 'REAL', 'approved': 'INTEGER',
-    'created_at': 'TEXT', 'updated_at': 'TEXT', 'related_events_json': 'TEXT',
-    'previous_events_json': 'TEXT', 'source_parts_json': 'TEXT', 'sources_json': 'TEXT',
-    'payload_json': 'TEXT', 'import_baseline': 'INTEGER', 'import_signature': 'TEXT',
-}
-STAGE_COLUMNS = {'text': 'TEXT', 'facts_json': 'TEXT', 'ord': 'INTEGER', 'payload_json': 'TEXT'}
 
 
 # Stage citations follow the stage, even when the event printed in an imported receipt is stale.
@@ -61,7 +34,11 @@ STAGE_EVIDENCE = """(
     WHERE l.kind='stage-evidence' AND NOT EXISTS (SELECT 1 FROM event_stages s WHERE s.stage_id=l.stage_id)
 )"""
 
-EVENT_FIELDS = ('event_id', 'memory_id', *(k for k in EVENT_COLUMNS if k != 'payload_json'))
+EVENT_FIELDS = (
+    'event_id', 'memory_id', 'story', 'title', 'status', 'first_at', 'last_at', 'story_source',
+    'confidence', 'approved', 'created_at', 'updated_at', 'related_events_json', 'previous_events_json',
+    'source_parts_json', 'sources_json', 'import_baseline', 'import_signature',
+)
 _EVENT_KEYS = tuple(k.removesuffix('_json') for k in EVENT_FIELDS)
 STAGE_FIELDS = ('stage_id', 'event_id', 'at', 'state', 'text', 'facts_json')
 _ARRAY_KEYS = {'related_events', 'previous_events', 'source_parts', 'sources', 'facts'}
@@ -69,31 +46,8 @@ _STAGE_KEYS = tuple(k.removesuffix('_json') for k in STAGE_FIELDS)
 _BOOL_KEYS = {'approved', 'import_baseline'}
 
 
-NATIVE_EVENT_FIELDS_KEY = 'event_native_fields_v1'
-
-
 def event_columns(cols=None):
     return lambda column, alias='': f'{alias}{column}' if cols is None or column in cols else 'NULL'
-
-
-def _columns(connection, table):
-    return {row[1] for row in connection.execute('PRAGMA table_info(%s)' % table)}
-
-
-def ensure_schema(connection, *, commit=True):
-    """Upgrade existing event tables on open."""
-    for table, columns in (('events', EVENT_COLUMNS), ('event_stages', STAGE_COLUMNS)):
-        existing = _columns(connection, table)
-        for name, kind in columns.items():
-            if name not in existing:
-                connection.execute('ALTER TABLE %s ADD COLUMN %s %s' % (table, name, kind))
-    for statement in EVENT_LEDGER_SCHEMA.split(';'):
-        if statement.strip():
-            connection.execute(statement)
-    connection.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
-                       (str(SCHEMA_VERSION),))
-    if commit:
-        connection.commit()
 
 
 def _as_json(value):
@@ -346,9 +300,7 @@ def use_current_body(event):
     event['story'] = None
 
 
-def upsert_event(connection, row, *, commit=True, ensure=True):
-    if ensure:
-        ensure_schema(connection)
+def upsert_event(connection, row):
     event_id = str(row.get('event_id') or '').strip()
     if not event_id:
         return
@@ -360,14 +312,10 @@ def upsert_event(connection, row, *, commit=True, ensure=True):
     write = connection.execute(f"INSERT INTO events({columns}) VALUES({','.join('?' for _ in values)}) "
                        "ON CONFLICT(event_id) DO UPDATE SET "
                        + ','.join(f'{k}=excluded.{k}' for k in columns.split(',')[1:]), values)
-    if commit:
-        connection.commit()
     return write.rowcount == 1
 
 
-def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
-    if ensure:
-        ensure_schema(connection)
+def upsert_stage(connection, row, index=None):
     stage_id = str(row.get('stage_id') or '').strip()
     event_id = str(row.get('event_id') or '').strip()
     if not stage_id or not event_id:
@@ -390,8 +338,6 @@ def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
         (stage_id, event_id, row.get('at'), row.get('state'), row.get('text'),
          _as_json(row.get('facts')), index, stage_id,
          _as_json({k: v for k, v in row.items() if k not in keys})))
-    if commit:
-        connection.commit()
     return write.rowcount == 1
 
 

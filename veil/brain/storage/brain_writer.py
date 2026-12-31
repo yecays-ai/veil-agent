@@ -695,8 +695,8 @@ def resolve_or_promote_target(db, target_id):
     if not (seed := standalone_event(db, target_id)):
         return None
     event, stage, _ = seed
-    brain_events.upsert_event(db, event, commit=False, ensure=False)
-    brain_events.upsert_stage(db, stage, commit=False, ensure=False)
+    brain_events.upsert_event(db, event)
+    brain_events.upsert_stage(db, stage)
     db.execute('INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)',
                (event['event_id'], 0, target_id, 'projection'))
     return event

@@ -58,7 +58,7 @@ def _refresh_event(db, event, *, close_empty=False, remaining_body=None, appende
             db.execute('INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)',
                        (event['event_id'], 0, event['memory_id'], 'projection'))
     brain_events.use_current_body(event)
-    brain_events.upsert_event(db, event, commit=False, ensure=False)
+    brain_events.upsert_event(db, event)
     return len(stages)
 
 
@@ -189,7 +189,7 @@ def _withdraw_sources(db, event, removed, retired):
         brain_events.use_current_body(event)
         if not changes['body']:
             event.update(status='closed', closed_reason='source_changed')
-            brain_events.upsert_event(db, event, commit=False, ensure=False)
+            brain_events.upsert_event(db, event)
             brain_writer.apply_set_state(db, mid, archived=True, reason='原消息已变更')
             return
         event['story_source'] = 'tidy' if event.get('revision_id') else 'direct'
@@ -203,7 +203,7 @@ def _withdraw_sources(db, event, removed, retired):
         saved = brain_writer.apply_update_memory(db, mid, changes, operation_reason='原消息已变更', event_id=eid)
         if saved.get('changed'):
             event.setdefault('withdrawn_versions', []).append(saved['version_seq'])
-    brain_events.upsert_event(db, event, commit=False, ensure=False)
+    brain_events.upsert_event(db, event)
 
 
 def close_event_tx(db, event_id, why, if_current):
@@ -223,7 +223,7 @@ def close_event_tx(db, event_id, why, if_current):
         return state
     stamp, reason = datetime.now().astimezone().isoformat(), ' '.join(str(why or '').split())[:200]
     brain_events.upsert_event(db, {**event, 'status': 'closed', 'closed_reason': CLOSED_FINISHED,
-                                   'closed_at': stamp, 'closed_why': reason}, commit=False, ensure=False)
+                                   'closed_at': stamp, 'closed_why': reason})
     brain_events.append_ledger(db, 'event-op', {'at': stamp, 'op': 'close', 'event_id': event_id, 'why': reason})
     return 'closed'
 
@@ -272,10 +272,10 @@ def repair_duplicate_events(db):
         for other in group:
             if other is not keep:
                 count += brain_events.relocate_stages(db, other['event_id'], keep['event_id'])
-                brain_events.upsert_event(db, {**other, 'status': 'merged', 'merged_from': keep['event_id']}, commit=False, ensure=False)
+                brain_events.upsert_event(db, {**other, 'status': 'merged', 'merged_from': keep['event_id']})
         stages = brain_events.read_rows(db, 'event-stages', keep['event_id'], stage_scope='committed')
         keep.update(brain_events.stage_summary(stages))
-        brain_events.upsert_event(db, keep, commit=False, ensure=False)
+        brain_events.upsert_event(db, keep)
         after = len(stages)
         brain_events.append_ledger(db, 'event-op', {
             'at': datetime.now().astimezone().isoformat(), 'op': 'merge', 'into': keep['event_id'],
