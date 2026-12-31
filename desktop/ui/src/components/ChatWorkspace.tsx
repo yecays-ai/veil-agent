@@ -81,16 +81,15 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   const seq = useRef(0);
   const composing = useRef<boolean | undefined>(false);
 
-  const composerPresence = () =>
-    lock.current ||
-    delivery.stickerPending() ||
-    (!document.hidden &&
-      (tray.current ||
-        (isEditingMobileDraft
-          ? isEditingMobileDraft()
-          : document.hasFocus() && !!document.activeElement?.matches("[data-chat-draft]"))));
+  const ime = useRef(false);
+  const composerPresence = () => {
+    const field = document.activeElement;
+    const editing = field instanceof HTMLTextAreaElement && field.matches("[data-chat-draft]") &&
+      (isEditingMobileDraft?.() ?? document.hasFocus()) && (ime.current || !!field.value.trim());
+    return lock.current || delivery.stickerPending() || (!document.hidden && (tray.current || editing));
+  };
 
-  function syncComposing(active: boolean, activity = false, renew = false) {
+  function syncComposing(active = composerPresence(), activity = false, renew = false) {
     if (!chatScope) return;
     if (active === composing.current && !activity && !renew) return;
     composing.current = active;
@@ -107,13 +106,21 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     setError,
     flushReplies,
     syncComposing,
-    composerPresence,
   });
   signals.current = { canonical: delivery.acknowledge, error: fail, archive: (events) => {
     if (events.some((e) => e.message_id?.startsWith("approval:"))) void refreshApprovals();
-    if (events.some((e) => e.kind === "reset")) {
+    if (!events.length || events.some((e) => e.kind === "reset")) {
       ++locateSeq.current;
-      setQuote(null);
+      const selected = draft.currentQuote.current;
+      if (events.length) setQuote(null);
+      else if (selected) {
+        const refresh = (row?: ChatMessage) => setQuote((old) =>
+          old?.selection !== selected.selection ? old : row ? { ...old, content: previewChatText(row.content) } : null);
+        void fetchArchive(new URLSearchParams({ id: selected.id })).then(
+          ({ items }) => refresh(items.find((row) => row.id === selected.id)),
+          (error) => error.status === 404 ? refresh() : fail(error),
+        );
+      }
       setArchiveContext(null);
       setJumpTo(null);
       return;
@@ -132,17 +139,20 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   } };
 
   useEffect(() => {
-    const update = () => syncComposing(composerPresence());
-    const activity = (event: Event) =>
-      event.target instanceof HTMLElement && event.target.matches("[data-chat-draft]")
-        ? syncComposing(composerPresence(), true)
-        : update();
+    const update = () => syncComposing();
+    const activity = (event: Event) => {
+      if (!(event.target instanceof HTMLElement && event.target.matches("[data-chat-draft]"))) return update();
+      if (event.type === "compositionstart") ime.current = true;
+      if (event.type === "compositionend" || event.type === "focusout") ime.current = false;
+      syncComposing(composerPresence(), true);
+    };
     const timer = setInterval(() => {
-      if (composing.current || composerPresence()) syncComposing(composerPresence(), false, true);
+      if (composing.current || composerPresence()) syncComposing(undefined, false, true);
     }, 23000);
     const sub = new AbortController();
-    for (const ev of ["focusin", "input", "pointerdown"]) document.addEventListener(ev, activity, { signal: sub.signal });
-    for (const ev of ["focusout", "visibilitychange"]) document.addEventListener(ev, update, { signal: sub.signal });
+    for (const ev of ["focusin", "focusout", "input", "compositionstart", "compositionend", "pointerdown"])
+      document.addEventListener(ev, activity, { signal: sub.signal });
+    document.addEventListener("visibilitychange", update, { signal: sub.signal });
     for (const ev of ["blur", "focus", "veil:composer-visibility"]) window.addEventListener(ev, update, { signal: sub.signal });
     return () => {
       clearInterval(timer);
@@ -200,7 +210,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     } finally {
       lock.current = false;
       setSending(false);
-      syncComposing(composerPresence());
+      syncComposing();
     }
   };
 

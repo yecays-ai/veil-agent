@@ -76,22 +76,6 @@ def post_message_action(hub, body):
     if not valid_message_action(body):
         return 400, {'ok': False, 'message': '无效的消息操作。'}
     action, mid = body.get('action'), body.get('message_id')
-    if action == 'clear_chat_css':
-        if hub.chat is None:
-            return 409, {'ok': False}
-        try:
-            return 200, {'ok': True, 'cleared': interaction.clear_chat_css(hub.chat, body['expires_at'])}
-        except UserError as exc:
-            return 409, {'ok': False, 'message': str(exc)}
-        except OSError:
-            return 503, {'ok': False, 'message': '互动通知保存失败，请重试。'}
-    if action in interaction.RELATIONSHIP_ACTIONS:
-        if hub.chat is None:
-            return 409, {'ok': False}
-        try:
-            return 200, {'ok': True, 'relationship': interaction.relationship_action(hub.chat, 'user', body)}
-        except UserError as exc:
-            return 400, {'ok': False, 'error': str(exc)}
     if action == 'delete' and (media_id := body.get('media_id')):
         try:
             result = hub.discard_voice(media_id)
@@ -100,21 +84,32 @@ def post_message_action(hub, body):
         if not result:
             return 409, {'ok': False, 'message': '录音不是可删除的未发送草稿。'}
         return 200, {'ok': True, 'message': result, 'action': action}
-    if action in ('read', 'react', 'voice_state'):
-        if hub.chat is None:
+    chat = hub.chat
+    if action in interaction.RELATIONSHIP_ACTIONS or action in ('clear_chat_css', 'read', 'react', 'favorite', 'voice_state'):
+        if chat is None:
             return 409, {'ok': False}
         try:
+            if action == 'clear_chat_css':
+                return 200, {'ok': True, 'cleared': interaction.clear_chat_css(chat, body['expires_at'])}
+            if action in interaction.RELATIONSHIP_ACTIONS:
+                return 200, {'ok': True, 'relationship': interaction.relationship_action(chat, 'user', body)}
             with hub.cond:
                 if action == 'read':
-                    interaction.record_read_receipts(hub.chat, body.get('message_ids'))
+                    interaction.record_read_receipts(chat, body['message_ids'])
                     return 200, {'ok': True}
+                if action == 'favorite':
+                    favorite = interaction.record_user_favorite_event(chat, mid, body['favorite'])
+                    return 200, {'ok': True, 'message': '已收藏消息。' if favorite else '已取消收藏。', 'action': action}
                 if action == 'react':
-                    reactions = interaction.record_user_reaction(hub.chat, mid, body.get('emoji', ''))
-                    return 200, {'ok': True, 'reactions': reactions}
-                return 200, {'ok': True, 'voice': interaction.record_voice_state(hub.chat, mid, body.get('state'))}
+                    return 200, {'ok': True, 'reactions': interaction.record_user_reaction(chat, mid, body['emoji'])}
+                return 200, {'ok': True, 'voice': interaction.record_voice_state(chat, mid, body['state'])}
         except UserError as exc:
+            if action in ('clear_chat_css', 'favorite'):
+                return 409, {'ok': False, 'message': str(exc)}
             return 400, {'ok': False, 'error': str(exc)}
         except OSError:
+            if action == 'clear_chat_css':
+                return 503, {'ok': False, 'message': '互动通知保存失败，请重试。'}
             return 503, {'ok': False, 'error': '互动状态未能保存。'}
     if action in ('heart', 'memory'):
         try:
@@ -388,10 +383,6 @@ def _apply_message_action(hub, body):
             row = message_actions.edit_message(hub.chat, message_id, body['content'], body.get('previous_content'))
             hub.publish_edit(row)
             return '消息已更新。'
-        if action == 'favorite':
-            favorite = body['favorite']
-            interaction.record_user_favorite_event(hub.chat, message_id, favorite)
-            return '已收藏消息。' if favorite else '已取消收藏。'
         if action == 'recall':
             row = message_actions.recall_message(hub.chat, message_id)
             return (getattr(hub.chat, 'message_recalled', None) or hub.publish_recalled)(row) or '消息已撤回。'
@@ -420,13 +411,7 @@ def message_memory(hub, message_id):
 # ── Archive search & together summary ──
 
 def _archive_rows(chat):
-    rows = [r for r in processing.chat_rows(chat)
-            if r.get('role') in ('user', 'assistant') and not r.get('recalled')]
-    if lookup := getattr(chat, 'voice_info', None):
-        for row in rows:
-            if row['role'] == 'user' and row.get('media'):
-                row['media'] = _voice_status(row['media'], lookup)
-    return rows
+    return [r for r in processing.chat_rows(chat) if r.get('role') in ('user', 'assistant') and not r.get('recalled')]
 
 
 def _row_day(row):
@@ -436,11 +421,10 @@ def _row_day(row):
         return None
 
 
-def _row_view(row, stars=None, attachment_info=None, heart_ids=()):
+def _row_view(row, state, attachment_info, heart_ids):
     result = {'id': row['message_id'], 'sender': row['role'], 'time': row.get('time'),
-              'text': row.get('content') or '', 'favorite': bool((stars or {}).get(row['message_id'], {}).get('favorite')),
-              'character_favorite': False}
-    result.update(_message_fields(row, (stars or {}).get(row['message_id'], {}), heart_ids))
+              'text': row.get('content') or '', 'favorite': bool(state.get('favorite')), 'character_favorite': False}
+    result.update(_message_fields(row, state, heart_ids))
     if isinstance(media := row.get('media'), dict):
         # Public chat attachment metadata, never the local filesystem path.
         keys = ('id', 'filename', 'kind', 'mime', 'name', 'duration', 'transcript')
@@ -469,47 +453,66 @@ def _archive_kind(row):
 
 
 def archive_search(chat, query, attachment_info=None):
+    lookup = getattr(chat, 'voice_info', None)
+
+    def project(page, stars=None):
+        if stars is None:
+            stars = interaction.project_message_states(chat, targets={r['message_id'] for r in page})
+        if any(r.get('heart_note') or r.get('heart_idea') or r.get('heart_followup') for r in page):
+            hearts = _heart_ids(chat, rows)
+        else:
+            hearts = ()
+        for r in page:
+            if not term and r['role'] == 'user' and r.get('media'):
+                r['media'] = _voice_status(r['media'], lookup)
+        items = [_row_view(r, stars.get(r['message_id'], {}), attachment_info, hearts) for r in page]
+        return project_timeline_quotes(chat, items)
+
+    term = ''
     if target := query.get('id', [''])[0]:
         rows = _archive_rows(chat)
-        hearts = _heart_ids(chat, rows)
         idx = next((i for i, r in enumerate(rows) if r['message_id'] == target), None)
         if idx is None:
             return 404, {'error': '这条消息已经不在聊天记录里。'}
-        window = rows[max(0, idx - 5):idx + 6]
-        stars = interaction.project_message_states(chat, targets={row['message_id'] for row in window})
-        items = [_row_view(r, stars, attachment_info, hearts) for r in window]
-        return 200, {'items': project_timeline_quotes(chat, items)}
+        return 200, {'items': project(rows[max(0, idx - 5):idx + 6])}
     term, fav = query.get('q', [''])[0].strip().casefold(), query.get('favorites') == ['1']
     kind, sender = query.get('kind', [''])[0], query.get('sender', [''])[0]
     try:
-        offset, day = max(0, int(query.get('offset', ['0'])[0])), date.fromisoformat(query['day'][0]) if 'day' in query else None
+        offset = max(0, int(query.get('offset', ['0'])[0]))
+        limit = min(300, max(1, int(query.get('limit', ['30'])[0])))
+        day = date.fromisoformat(query['day'][0]) if 'day' in query else None
     except ValueError:
         return 400, {'error': '搜索条件不正确。'}
     if kind not in ('', 'all', 'media', 'files', 'links', 'keepsakes') or sender not in ('', 'user', 'assistant'):
         return 400, {'error': '搜索条件不正确。'}
     if not term and day is None and not fav and not kind:
         return 200, {'items': [], 'more': False}
-    stars = interaction.project_message_states(chat)
+    stars = interaction.project_message_states(chat) if fav else None
+
     def match(r):
         if day is not None and _row_day(r) != day or sender and r['role'] != sender:
             return False
         if kind and kind != 'all' and _archive_kind(r) != kind:
             return False
-        if fav and not any(stars.get(r['message_id'], {}).get(k) for k in ('favorite', 'character_favorite')):
-            return False
+        if fav:
+            state = stars.get(r['message_id'], {})
+            if not (state.get('favorite') or state.get('character_favorite')):
+                return False
+        if not term:
+            return True
+        if r['role'] == 'user' and r.get('media'):
+            r['media'] = _voice_status(r['media'], lookup)
         media = r.get('media') or {}
         fields = (r.get('content'), media.get('name'), media.get('transcript'), media.get('filename'))
-        if not term or any(term in str(value or '').casefold() for value in fields):
+        if any(term in str(value or '').casefold() for value in fields):
             return True
         return any(term in str(item.get(key) or '').casefold()
                    for item in r.get('attachments') or () if isinstance(item, dict)
                    for key in ('name', 'filename'))
     rows = _archive_rows(chat)
-    hearts = _heart_ids(chat, rows)
     matches = [r for r in reversed(rows) if match(r)]
-    items = [_row_view(r, stars, attachment_info, hearts) for r in matches[offset:offset + 30]]
-    return 200, {'items': project_timeline_quotes(chat, items),
-                 'more': len(matches) > offset + 30, 'total': len(matches)}
+    return 200, {'items': project(matches[offset:offset + limit], stars),
+                 'more': len(matches) > offset + limit, 'total': len(matches)}
 
 
 def archive_together(chat, body=None):

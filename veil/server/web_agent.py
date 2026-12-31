@@ -79,7 +79,7 @@ class Hub:
         self.started_at, self.last_interaction, self.next_calendar_poll = time.time(), time.monotonic() - 1200, 0.0
         self.chat = self.memory_tools = self.acceptance_limits = self.pending = self.autonomy = self.glance = None
         self.models_view = self.deferred_outputs = None
-        self.events, self.last_event_id = [], 0
+        self.events, self.last_event_id, self.trimmed_through = [], 0, 0
         self.busy, self.stopping, self.stopped, self.ready, self.models_reload_pending = True, False, False, False, False
         self.message_action_busy = False
         self.input_coordinator = InputCoordinator(
@@ -252,6 +252,7 @@ class Hub:
             self.events.append({'id': eid, 'kind': kind, 'text': text, 'time': now(), **extra})
             if len(self.events) > MAX_LIVE_EVENTS + EVENT_TRIM_SLACK:
                 cut = len(self.events) - MAX_LIVE_EVENTS
+                self.trimmed_through = self.events[cut - 1]['id']
                 self.events[:cut] = [e for e in self.events[:cut] if e['kind'] == 'approval' and e['id'] == self.pending]
             return eid
 
@@ -727,7 +728,8 @@ class Hub:
         jobs, agents = getattr(notices, 'host_jobs', None), getattr(notices, 'subagents', None)
         with self.cond:
             busy = isinstance(self.input_coordinator.peek_head(), ChatInput) if self.autonomy_busy else self.busy
-            data = {'events': self.events_after(after), 'busy': busy,
+            gap = 0 < after < self.trimmed_through
+            data = {'events': self.events_after(0 if gap else after), 'busy': busy, 'event_gap': gap,
                     'message_action_busy': self.message_action_busy, 'supports_reply_to': True,
                     'transcribing_voice': self.input_coordinator.transcribing_voice, 'stopping': self.stopping and not self.stopped,
                     'stopped': self.stopped, 'started_at': self.started_at, 'pending': self.pending, 'ready': self.ready,

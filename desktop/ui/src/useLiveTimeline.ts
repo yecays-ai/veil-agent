@@ -87,16 +87,17 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
       if (delay) revealTimer = setTimeout(reveal, delay);
       else reveal();
     }
+    function clearQueue() {
+      clearTimeout(revealTimer);
+      revealTimer = undefined;
+      revealQueue.length = 0;
+      setQueuedReplies(0);
+      roundStartedAt = 0;
+      roundHasReply = false;
+    }
     function receiveEvent(e: TimelineEvent) {
       const fromUser = isSubmission(e);
-      if (e.kind === "reset") {
-        clearTimeout(revealTimer);
-        revealTimer = undefined;
-        revealQueue.length = 0;
-        setQueuedReplies(0);
-        roundStartedAt = 0;
-        roundHasReply = false;
-      }
+      if (e.kind === "reset") clearQueue();
       if (!e.history && fromUser) flushRevealQueue();
       if (immediates.has(e.kind) && e.kind !== "reset") {
         if (e.message_id && changesQuote(e)) {
@@ -135,15 +136,12 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           petAction.current = data.pet_action.at;
           window.dispatchEvent(new CustomEvent("veil:pet-action", { detail: data.pet_action.action }));
         }
-        const reset = started.current !== 0 && started.current !== data.started_at;
-        if (reset) {
-          clearTimeout(revealTimer);
-          revealTimer = undefined;
-          revealQueue.length = 0;
-          setQueuedReplies(0);
+        if (data.event_gap || (started.current !== 0 && started.current !== data.started_at)) {
+          clearQueue();
           cursor.current = 0;
           started.current = data.started_at;
-          setMessages([]);
+          setMessages((old) => old.filter((m) => m.pending && !m.timelineId));
+          signals.current.archive?.([]);
           setLifeRevision((v) => v + 1);
           setArchiveRevision((v) => v + 1);
           setFavoritesRevision((v) => v + 1);
@@ -152,7 +150,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           nextFull = 0;
           togetherDirty = true;
           nextWallet = 0;
-          return;
+          if (!data.event_gap) return;
         }
         started.current = data.started_at;
         if (data.life_revision !== lifeVersion) {

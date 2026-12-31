@@ -56,6 +56,7 @@ export type ActivityStats = { runs: number; calls: number; most: { name: string;
 export type Snapshot = {
   events: TimelineEvent[];
   started_at: number;
+  event_gap?: boolean;
   footprint_revision?: string;
   pet_action?: { action: string; at: number };
   chat_appearance?: { css: string; expires_at: number } | null;
@@ -529,56 +530,18 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
   return [...rows.values()];
 }
 
-type ArchiveItem = {
-  has_heart?: boolean;
-  reactions?: TimelineEvent["reactions"];
-  id: string;
-  sender: "user" | "assistant";
-  time: string;
-  text: string;
-  favorite?: boolean;
-  voice_state?: ChatMessage['voiceState'];
-  character_favorite?: boolean;
-  character_favorite_note?: string;
-  delivery_rejected?: string;
-  reply_to?: string;
-  quote_text?: string;
-  quote_role?: "assistant" | "user";
-  media?: ChatMessage["media"];
-  attachments?: ChatMessage["attachments"];
-  virtual_card?: TimelineEvent["virtual_card"];
-  virtual_card_event?: TimelineEvent["virtual_card_event"];
-};
+type ArchiveItem = Omit<TimelineEvent, "id" | "kind"> & { id: string; sender: "user" | "assistant" };
 
 function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
-  return projectEvents(
-    [],
-    items.map((r, i) => ({
-      id: i + 1,
-      kind: r.sender,
-      text: r.text,
-      time: r.time,
-      message_id: r.id,
-      has_heart: r.has_heart,
-      reactions: r.reactions,
-      favorite: r.favorite,
-      voice_state: r.voice_state,
-      character_favorite: r.character_favorite,
-      character_favorite_note: r.character_favorite_note,
-      delivery_rejected: r.delivery_rejected,
-      reply_to: r.reply_to,
-      quote_text: r.quote_text,
-      quote_role: r.quote_role,
-      media: r.media,
-      attachments: r.attachments,
-      virtual_card: r.virtual_card,
-      virtual_card_event: r.virtual_card_event,
-    })),
-  ).map((m) => ({ ...m, timelineId: undefined }));
+  const events = items.map(({ id, sender, ...fields }, i) => ({
+    ...fields, id: i + 1, kind: sender, message_id: id,
+  }));
+  return projectEvents([], events).map((m) => ({ ...m, timelineId: undefined }));
 }
 
 export async function fetchArchive(query: URLSearchParams, offset = 0, count = 1) {
   const items: ChatMessage[] = [];
+  if (count > 30) query.set("limit", String(Math.min(300, count)));
   let more = false;
   let total: number | undefined;
   do {

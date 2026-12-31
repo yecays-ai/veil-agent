@@ -1,4 +1,4 @@
-import { useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ChatMessage, ChatMedia, ChatUploads, StickerPayload } from "./types/veil";
 import { api, createRecord, encodeWhisper, messageStamp } from "./liveChat";
 import { errorMessage } from "./components/uiPrimitives";
@@ -55,8 +55,7 @@ type Owner = {
   supportsReplyTo?: boolean;
   setError: Dispatch<SetStateAction<string>>;
   flushReplies: { current: () => void };
-  syncComposing: (active: boolean, activity?: boolean, renew?: boolean) => void;
-  composerPresence: () => boolean;
+  syncComposing: (active?: boolean, activity?: boolean) => void;
 };
 export const encodeFile = (file: Blob) =>
   new Promise<string>((resolve, reject) => {
@@ -98,7 +97,6 @@ export function useChatDelivery({
   setError,
   flushReplies,
   syncComposing,
-  composerPresence,
 }: Owner) {
   const { lock, setSending, setQuote, currentQuote, retries, sendError, inFlight, localUrls, stickerTail, fileRequests } = draft;
   function releaseUrl(id: string, delay = 0) {
@@ -169,10 +167,15 @@ export function useChatDelivery({
     flushReplies.current();
     return true;
   }
-  function endSend() {
+  const followup = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(followup.current), []);
+  function endSend(allowFollowup = false) {
     lock.current = false;
     setSending(false);
-    syncComposing(composerPresence());
+    clearTimeout(followup.current);
+    // Keep a short gap between consecutive sends. Only real input renews it.
+    if (allowFollowup) followup.current = setTimeout(syncComposing, 1200);
+    else syncComposing();
   }
   async function deliver(body: { text: string; request_id: string; reply_to?: string; after_media?: string; media?: { id: string } }) {
     const received = new Promise<void>((resolve) => {
@@ -229,8 +232,8 @@ export function useChatDelivery({
     if (!beginSend(selected)) return false;
     try {
       let afterMedia: string | undefined;
+      if (source === "draft" || uploads) syncComposing(true, true);
       if (uploads) {
-        syncComposing(true);
         const group = crypto.randomUUID();
         for (const file of uploads.files) {
           const quote = !input && !afterMedia ? selected : null;
@@ -249,7 +252,7 @@ export function useChatDelivery({
       if (!content.startsWith("/")) optimistic(message.id, content);
       return await sendPart(source, message);
     } finally {
-      endSend();
+      endSend(source === "draft");
     }
   }
 
@@ -309,7 +312,7 @@ export function useChatDelivery({
     void next.finally(() => {
       if (stickerTail.current === next) {
         stickerTail.current = null;
-        syncComposing(composerPresence());
+        syncComposing();
       }
     });
   }

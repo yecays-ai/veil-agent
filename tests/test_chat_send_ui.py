@@ -139,10 +139,34 @@ class ChatSendUITests(unittest.TestCase):
         fixture.hub.busy = False
 
         def request(path, body=None):
-            status, data = fixture.call(path, body)
+            origin = f'http://127.0.0.1:{fixture.port}' if path == '/api/composing' else None
+            status, data = fixture.call(path, body, origin=origin)
             return {'ok': status == 200, 'status': status, 'data': data}
 
         return fixture, token, request
+
+    def test_consecutive_messages_wait_for_typing_but_not_empty_focus(self):
+        fixture, token, request = self.paired_chat()
+
+        def scenario(_):
+            self.assertTrue(fixture.wait(lambda: fixture.hub.ready and not fixture.hub.busy))
+            with chat_browser(fixture, token, mobile=False) as (browser, _, expect):
+                page = desktop_page(browser, request)
+                draft = page.locator('[data-chat-draft]')
+                draft.fill('First thought')
+                draft.press('Enter')
+                expect(page.get_by_text('First thought', exact=True)).to_be_visible()
+                draft.fill('One more detail')
+                page.wait_for_timeout(1600)
+                fixture.model.assert_not_called()
+                draft.press('Enter')
+                expect(page.get_by_text('A fictional reply', exact=True)).to_be_visible(timeout=8000)
+                expect(draft).to_be_focused()
+                fixture.model.assert_called_once()
+                self.assertEqual([r['content'] for r in fixture.store.read('test/chat.jsonl') if r['role'] == 'user'],
+                                 ['First thought', 'One more detail'])
+
+        fixture.run_loop(scenario)
 
     def test_phone_new_conversation_can_queue_while_replying(self):
         fixture, token, _ = self.paired_chat()

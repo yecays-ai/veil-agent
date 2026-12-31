@@ -42,6 +42,11 @@ class HubEventWindowTests(unittest.TestCase):
         self.fill(web_agent.MAX_LIVE_EVENTS + web_agent.EVENT_TRIM_SLACK + 5)
         ids = [e['id'] for e in self.hub.events_after(0)]
         self.assertEqual(ids[0], approval)
+        snapshot = self.hub.snapshot(approval, compact=True)
+        self.assertTrue(snapshot['event_gap'])
+        self.assertEqual(ids, [e['id'] for e in snapshot['events']])
+        self.assertFalse(self.hub.snapshot(ids[1] - 1, compact=True)['event_gap'])
+        self.assertFalse(self.hub.snapshot(0, compact=True)['event_gap'])
         self.assertEqual(ids, sorted(ids))
         self.assertLessEqual(len(ids), web_agent.MAX_LIVE_EVENTS + web_agent.EVENT_TRIM_SLACK + 1)
         self.hub.pending = None

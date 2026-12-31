@@ -323,12 +323,14 @@ export default function App() {
       .then((v) => { if (live) timeline.setRelationship(v.relationship); })
       .catch(() => { if (live) timeline.setRelationship(null); });
     return () => { live = false; };
-  }, [timeline.snapshot?.started_at]);
+  }, [timeline.snapshot?.started_at, timeline.viewEpoch]);
 
   useEffect(() => {
     if (activeNav !== "favorites" && !(activeNav === "journal" && chatScope) && !(phone && activeNav === "home")) return;
     let alive = true;
-    void fetchArchive(new URLSearchParams({ favorites: "1" }), 0, Infinity)
+    const query = new URLSearchParams({ favorites: "1" });
+    if (activeNav === "home") query.set("sender", "assistant");
+    void fetchArchive(query, 0, Infinity)
       .then(({ items }) => { if (alive) setFavorites(items); })
       .catch(fail);
     return () => { alive = false; };

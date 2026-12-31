@@ -525,6 +525,21 @@ class WebTests(unittest.TestCase):
         self.assertEqual((archived['text'], archived['reactions']['user'], archived['favorite']), ('corrected archive', '❤️', True))
         self.model.assert_not_called()
 
+    def test_submission_ids_and_favorites_stay_usable_while_busy(self):
+        self.assertEqual(self.call('/api/send', {'request_id': 'bad.id', 'text': 'hello'})[0], 400)
+        inputs = self.hub.input_coordinator
+        inputs.accept('bad.id', processing.submission_digest('hello', []))
+        self.assertTrue(self.call('/api/send', {'request_id': 'bad.id', 'text': 'hello'})[1]['duplicate'])
+        self.assertEqual(self.call('/api/send', {'request_id': 'bad.id', 'text': 'changed'})[0], 409)
+        self.assertTrue(inputs.is_empty())
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.hub.chat, self.hub.busy = chat, True
+        self.store.append(chat.path, {'role': 'assistant', 'content': 'still here', 'message_id': 'prior'})
+        for favorite in (True, False):
+            status, _ = self.call('/api/message/action', {'action': 'favorite', 'message_id': 'prior', 'favorite': favorite})
+            self.assertEqual(status, 200)
+            self.assertEqual(interaction.message_state(chat, 'prior')['favorite'], favorite)
+
     def test_reacting_to_the_latest_fresh_reply_can_start_one_normal_turn(self):
         from veil.server.chat_timeline import restore_chat_timeline
 
@@ -558,6 +573,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(react('withdrawn', '❤️')[0], 200)
         self.assertIsNotNone(self.hub.input_coordinator.peek_head())
         self.assertEqual(react('withdrawn', '')[0], 200)
+        self.assertEqual(react('withdrawn', '❤️')[0], 200)  # A new reaction cannot revive the old wake.
         commands = iter((self.hub.input_fn(), '/quit'))
         run_chat(chat, input_fn=lambda _: next(commands), output=self.hub.output, start_notes=False)
         self.model.assert_not_called()
@@ -701,6 +717,19 @@ class WebTests(unittest.TestCase):
         self.assertEqual(marked() + marked('Unread by Lan'), [])
         reopened.send('Next synthetic wake', autonomy=True, persist_user=False)
         self.assertFalse(any('New batch' in m for m in marked() + marked('Unread by Lan')))
+
+    def test_archive_bulk_read_is_bounded_and_preserves_page_order(self):
+        chat = self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        for i in range(305):
+            self.store.append(chat.path, dict(role='assistant', message_id=f'm{i}', content='line'))
+        path = '/api/chat/search?kind=all'
+        self.assertEqual(len(self.call(path)[1]['items']), 30)
+        self.assertEqual(self.call(path + '&limit=bad')[0], 400)
+        first = self.call(path + '&limit=999')[1]
+        self.assertEqual(len(first['items']), 300)
+        rest = self.call(path + '&limit=300&offset=300')[1]
+        self.assertFalse(rest['more'])
+        self.assertEqual([r['id'] for r in first['items'] + rest['items']], [f'm{i}' for i in reversed(range(305))])
 
     def test_chat_archive_search_and_together_use_surviving_chat(self):
         from urllib.parse import urlencode
@@ -2736,9 +2765,6 @@ class WebTests(unittest.TestCase):
         self.assertEqual(post('desktop', {
             'composing': False, 'cancelled': True, 'client_id': 'same', 'seq': 6,
         }), 200)
-        self.assertTrue(self.hub.input_coordinator.is_composing(),
-                        'draft-cancel receipt must not release a still-focused composer lease')
-        self.assertEqual(post('desktop', {'composing': False, 'client_id': 'same', 'seq': 7}), 200)
         self.assertFalse(self.hub.input_coordinator.is_composing())
 
     def test_stop_interrupts_an_autonomous_response_while_composer_stays_open(self):
