@@ -1,29 +1,34 @@
 """Opt-in LAN transport for the shared desktop renderer; never expose the desktop server."""
 import argparse
-from http.client import HTTPConnection, HTTPException
 import hmac
 import ipaddress
 import json
-from pathlib import Path
 import re
-from veil.core.agent_types import MESSAGE_ID_RE
-from veil.server.chat_timeline import valid_message_action
 import ssl
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
 from urllib.parse import urlencode
 
 import anyio
-
-from veil.core.model_settings import OPTIONAL_ROLES, ROLES, basic_request_update
-from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VIDEO_UPLOAD_BYTES
-from veil.server.http_transport import (
-    MEMORY_EDIT_BODY_LIMIT, PETER_PAGE_BODY_LIMIT, HTTPTransport, Listener, http_response, query_dict,
-)
 from starlette.requests import Request
 from starlette.responses import Response
+
+from veil import phone_activity
+from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VIDEO_UPLOAD_BYTES
+from veil.core.agent_types import MESSAGE_ID_RE
+from veil.core.model_settings import OPTIONAL_ROLES, ROLES, basic_request_update
+from veil.server.chat_timeline import valid_message_action
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
+from veil.server.http_transport import (
+    MEMORY_EDIT_BODY_LIMIT,
+    PETER_PAGE_BODY_LIMIT,
+    HTTPTransport,
+    Listener,
+    http_response,
+    query_dict,
+)
 from veil.server.iphone_lock import IPhoneLock
 from veil.server.mobile_assets import MobileAssets
-from veil.phone_activity import METRIC_ACTIONS, PairingError, activity, verify_report_key
 
 # Share feature data with the paired phone, not the desktop process/control plane.
 STRICT_QUERIES = {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}
@@ -157,10 +162,9 @@ class MobileGateway(MobileAssets, HTTPTransport):
                     return http_response(400, {'error': 'invalid screenshot request'})
                 try:
                     body = await handler._read_body_async(MAX_PHOTO_BYTES * 2) if post else None
-                    paired = await anyio.to_thread.run_sync(
-                        lambda: activity(server.data_dir / server.character, 'list', device=server.phone_token))
-                    verify_report_key(paired.get('key'), handler.headers.get('X-Token', ''))
-                except PairingError as exc:
+                    key = await anyio.to_thread.run_sync(phone_activity.report_key, server.data_dir / server.character, server.phone_token)
+                    phone_activity.verify_report_key(key, handler.headers.get('X-Token', ''))
+                except phone_activity.PairingError as exc:
                     return http_response(403, {'error': str(exc)})
                 except ValueError:
                     return http_response(400, {'error': 'invalid screenshot request'})
@@ -182,18 +186,15 @@ class MobileGateway(MobileAssets, HTTPTransport):
                         action == 'metrics_settings' and 'paused' in body
                     ):
                         result = await server.iphone.configure(action, handler.client_address[0], body)
-                    elif reporting or action in METRIC_ACTIONS or action in (
-                        'list', 'stats', 'pwa_view', 'pulse_scan', 'pulse_on', 'pulse_off'
-                    ):
+                    elif reporting or action != 'report':
                         result = await anyio.to_thread.run_sync(
-                            lambda: activity(server.data_dir / server.character, action, device=server.phone_token,
-                                             key=key, report=body.get('event'), locked=body.get('locked'),
-                                             view=body.get('view'), session=body.get('session'), observed_at=body.get('at'),body=body))
+                            lambda: phone_activity.activity(server.data_dir / server.character, action,
+                                             device=server.phone_token, key=key, body=body))
                     else:
                         raise ValueError
                     if not reporting:
                         result['wifi_status'] = server.iphone.status
-                except PairingError as exc:
+                except phone_activity.PairingError as exc:
                     return http_response(403, {'error': str(exc)})
                 except (ValueError, OverflowError) as exc:
                     reason = str(exc)

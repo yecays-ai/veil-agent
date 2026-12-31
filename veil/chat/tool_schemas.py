@@ -165,9 +165,10 @@ def _available_schemas(chat, configurable):
     from veil.chat.chat_appearance import TOOL as CHAT_APPEARANCE
     from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
     from veil.life.bookkeeping import BOOKKEEPING_TOOL
+    from veil.life.life_metrics import paired
     from veil.life.life_records import LIFE_TOOL
     from veil.life.wallet import WALLET_TOOL
-    from veil.phone_activity import ACTIVITY_FILE, PHONE_TOOL
+    from veil.phone_activity import PHONE_TOOL
     from veil.tools.pending_approvals import SCREEN_SHARE_TOOL
     from veil.tools.tool_access import function_schema, permitted_tools
 
@@ -228,20 +229,21 @@ def _available_schemas(chat, configurable):
     if chat.task_tools_enabled and tools_on:
         life = function_schema(LIFE_TOOL)
         schemas.extend([life, WALLET_TOOL, BOOKKEEPING_TOOL])
-        if (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file():
+        if paired(chat.store.root / chat.cfg.id):
             schemas.extend([PHONE_TOOL, SCREEN_SHARE_TOOL])
             fn = life['function']
             fn['description'] += ' ' + prompts.text('life.care.tool')
             fn['parameters'] = deepcopy(fn['parameters'])
             props = fn['parameters']['properties']
             props['kind']['enum'].append('care')
-            props['followup_status']['enum'].append('paused')
+            props['followup_status']['enum'].extend(['paused', 'scheduled'])
+            props['care_id'] = _p('string', description='Care list: completed uses last.message_id. Snoozed uses due_items.id when multiple are due.')
             props.update(goal_minutes=_p('integer'), nights=_p('integer'))
             if autonomous:
                 for schema in schemas:
                     if schema['function']['name'] == 'bubble_up':
-                        schema['function']['parameters']['properties']['care_ref'] = _p(
-                            'string', description='Only for the due sleep reminder shown in this wake.')
+                        schema['function']['parameters']['properties']['care_refs'] = _p(
+                            'array', items={'type': 'string'}, description='One or more care_ref values addressed by this message.')
     schemas.extend(connection_schemas(chat, configurable and host_on, start=not configurable))
     if not chat.turn_tool_mode or glance:
         return schemas

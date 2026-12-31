@@ -6,15 +6,15 @@ import { ModalShell } from "./OverlayShells";
 import { HairlineSwitch, UnderlineTabs, useAsyncTask } from "./uiPrimitives";
 import { api, copyText } from "../liveChat";
 
-type Row = { title: string; time: string; detail: string; kind: string };
-type Activity = { pulse?: boolean; wifi?: boolean; wifi_status?: string; key?: string; rows: Row[]; yesterday?: Row[]; damaged?: boolean };
+type Row = { day?:string; title: string; time: string; detail: string; kind: string };
+type Activity = { wifi?: boolean; wifi_status?: string; key?: string; rows?: Row[]; yesterday?: Row[]; damaged?: boolean };
 const endpoint = "/api/mobile/activity";
 
 const views = [["timeline", "时间线"], ["stats", "统计"], ["care", "关心"], ["connect", "连接"]] as const;
 type View = typeof views[number][0];
-type Props = { userName: string; characterName: string; onBack: () => void; revision?: string };
+type Props = { userName: string; onBack: () => void; revision?: string };
 
-export default function PhoneActivity({ userName, characterName, onBack, revision }: Props) {
+export default function PhoneActivity({ userName, onBack, revision }: Props) {
   const [state, setState] = useState<Activity>();
   const [view, setView] = useState<View>("timeline");
   const [refresh, setRefresh] = useState(0);
@@ -43,20 +43,13 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
         const response = await fetch(url, {
           method: "POST", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(15000),
           headers: { "Content-Type": "application/json", "X-Token": state.key },
-          body: JSON.stringify({ event: "前台 VEIL" }),
+          body: JSON.stringify({ event: `${new Date().toISOString()}|前台 VEIL` }),
         });
-        if (!response.ok) throw Error((await response.json()).error || "上报失败，请检查配对");
+        const receipt = await response.json();
+        if (!response.ok || receipt.excluded) throw Error(receipt.error || "这条记录未保存，请检查配对或删除范围");
         setNote("已收到前台记录");
       }
-      let body: Record<string, unknown> | undefined = action === "list" || action === "test" ? undefined : { action };
-      if (action === "pulse_on") {
-        const { name, target, revision } = await api<{ name: string; target: string; revision: string }>(
-          endpoint, { action: "pulse_scan" }
-        );
-        if (!window.confirm(`确认「${name}」是你的手环，并允许${characterName}按需读取实时心率？`)) return;
-        body = { action, target, revision };
-      }
-      const next = await api<Activity>(endpoint, body);
+      const next = await api<Activity>(endpoint, action === "list" || action === "test" ? undefined : { action });
       ++version.current;
       setState(next);
       if (action === "pair") setView("connect");
@@ -74,7 +67,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
   useEffect(() => {
     const read = () => {
       if (document.hidden) return;
-      void runLatest(version, () => api<Activity>(endpoint), setState);
+      void runLatest(version, () => api<Activity>(endpoint, view === "timeline" ? undefined : {action:"list",settings_only:true}), setState);
     };
     read();
     document.addEventListener("visibilitychange", read);
@@ -82,7 +75,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
       ++version.current;
       document.removeEventListener("visibilitychange", read);
     };
-  }, [revision]);
+  }, [revision, view]);
 
   useEffect(() => {
     if (!settings || !state?.wifi || busy) return;
@@ -114,7 +107,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
     items: rows.map((row, index) => ({
       key: row.time + row.kind + index, tool: row.title, timeText: row.time,
       status: row.title === row.kind ? "设备" : row.kind, snippet: row.detail,
-      onClick: row.kind==="快照" ? ()=>openSnapshot(row.title,day) : undefined,
+      onClick: row.kind==="快照" ? ()=>openSnapshot(row.title,row.day ?? day) : undefined,
     })),
   }]);
   const today = state?.rows || [];
@@ -186,6 +179,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
                 <button type="button" className={action + " veil-card-strong"} onClick={() => copy(url, "地址")}>复制上报地址</button>
                 <button type="button" className={action + " bg-accent text-accent-ink"} onClick={() => copy(key, "配对码")}>复制配对码</button>
               </div>
+              <p>App 自动化请在事件前加 ISO 8601 时间和「|」，重试沿用首次时间，避免重复计数。</p>
               <button type="button" className="min-h-11 text-accent"
                 disabled={busy} onClick={() => update("test")}>测试连接（上报当前页）</button>
             </>}
@@ -197,15 +191,6 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
                 onChange={() => update(state.wifi ? "wifi_off" : "wifi_on")} />
             </div>
             {state.wifi && <p role="status">{state.wifi_status}</p>}
-          </section>}
-          {paired && <section className={panel}>
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="font-semibold text-[16px]">手环实时心率</h2>
-              <HairlineSwitch ariaLabel="手环实时心率" checked={!!state.pulse} disabled={busy}
-                onChange={()=>update(state.pulse ? "pulse_off" : "pulse_on")}/>
-            </div>
-            <p className="text-[13px] text-ink-secondary">{state.pulse ? "已绑定 · 按需连接，读完断开；关即解绑。" : "开启华为手环心率广播并靠近电脑。"}
-              <br/>读数发送给当前模型，不入日统计；暂停采集时停用。</p>
           </section>}
         </>}
         {paired && view !== "timeline" && <LifeMetrics section={view}

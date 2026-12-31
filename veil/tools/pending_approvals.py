@@ -455,9 +455,9 @@ class PendingApprovals:
 
 def request_screen_share(chat, args):
     from veil.autonomy import phone_push
-    from veil.phone_activity import ACTIVITY_FILE
+    from veil.life.life_metrics import paired
     name = 'peek_phone_screen'
-    if not (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file():
+    if not paired(chat.store.root / chat.cfg.id):
         return 'The phone is not paired.', '被拒绝', name
     reason = args.get('reason') if isinstance(args, dict) else None
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
