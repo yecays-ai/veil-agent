@@ -64,6 +64,13 @@ daily_budget_cny = "2"
         self.hub = Hub('Test', self.activity)
         self.controller = AutonomyController(self.chat, self.hub)
 
+    def test_ordinary_wake_rechecks_activity_before_dispatch(self):
+        self.activity.set(True)
+        self.activity.set(False)
+        self.controller.run()
+        self.model.assert_not_called()
+        self.assertFalse(self.controller.rows)
+
     def test_garden_wake_uses_authenticated_hub_and_existing_autonomous_run(self):
         import sys
         from http.client import HTTPConnection
@@ -1268,9 +1275,7 @@ daily_budget_cny = "2"
     def test_skipped_glance_is_not_a_completed_observation(self):
         from veil.core.facts import activity_view
 
-        self.controller.run()
-        row = self.store.read('test/autonomy.jsonl')[-1]
-        row.update(result='完成', tools=[{'tool': 'peek_screen', 'path': '', 'state': '已降级'}])
+        row = {'result': '完成', 'tools': [{'tool': 'peek_screen', 'path': '', 'state': '已降级'}]}
         self.assertEqual(activity_view(row)['tools'][0]['state'], '已降级')
         self.assertEqual(activity_view(row)['result'], row['result'])
 
@@ -1822,14 +1827,17 @@ daily_budget_cny = "2"
         self.assertIn('lab/progress.md', activity_command(self.chat, controller))
 
     def test_legacy_status_and_tool_failure_are_read_together_without_rewriting_file(self):
+        self.activity.set(True)
         self.controller.run()
         row = self.controller.rows[-1]
-        row.update(result='完成', decision='工具调用记录超过长度上限，未执行工具。', tools=[
+        row.pop('note')
+        row.update(result='完成', result_reason='', decision='工具调用记录超过长度上限，未执行工具。', tools=[
             {'tool': 'append_file', 'path': 'lab/progress.md', 'state': '成功'},
             {'tool': 'pulse', 'path': 'pulse', 'state': '出错'}],
             lab_files_changed=['lab/progress.md', 'lab/progress.md'])
+        self.store.rewrite_records('test/autonomy.jsonl', [0], lambda *_: row)
         original = self.store.read('test/autonomy.jsonl')
-        shown = self.controller.status()['activity_history'][-1]
+        shown = AutonomyController(self.chat, self.hub).status()['activity_history'][-1]
         self.assertEqual(shown['result'], '完成')
         self.assertTrue(any(t['state'] == '出错' for t in shown['tools']))
         self.assertNotIn('本次决定结束', shown['result_reason'])
