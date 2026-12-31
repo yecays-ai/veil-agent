@@ -207,12 +207,8 @@ export function installMobileTransport(): MobileTransport | null {
   const resumeDraft = (event: Event) => {
     if (!(event.target instanceof Element) || !event.target.matches("[data-chat-draft]")) return;
     dismissedKeyboard = false;
-    composerVisibilityChanged();
   };
   for (const event of ["focusin", "pointerdown", "input"]) document.addEventListener(event, resumeDraft);
-  document.addEventListener("focusout", (event) => {
-    if (event.target instanceof Element && event.target.matches("[data-chat-draft]")) composerVisibilityChanged();
-  });
 
   // The recent measured height is for a replacement panel; the viewport height exists only while the keyboard is open.
   const viewport = window.visualViewport;

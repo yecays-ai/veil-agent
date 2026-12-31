@@ -55,8 +55,7 @@ type Owner = {
   supportsReplyTo?: boolean;
   setError: Dispatch<SetStateAction<string>>;
   flushReplies: { current: () => void };
-  syncComposing: (active: boolean, activity?: boolean, renew?: boolean) => void;
-  composerPresence: () => boolean;
+  syncComposing: (active?: boolean, reason?: "input" | "sent") => void;
 };
 export const encodeFile = (file: Blob) =>
   new Promise<string>((resolve, reject) => {
@@ -98,7 +97,6 @@ export function useChatDelivery({
   setError,
   flushReplies,
   syncComposing,
-  composerPresence,
 }: Owner) {
   const { lock, setSending, setQuote, currentQuote, retries, sendError, inFlight, localUrls, stickerTail, fileRequests } = draft;
   function releaseUrl(id: string, delay = 0) {
@@ -169,10 +167,10 @@ export function useChatDelivery({
     flushReplies.current();
     return true;
   }
-  function endSend() {
+  function endSend(sentDraft = false) {
     lock.current = false;
     setSending(false);
-    syncComposing(composerPresence());
+    syncComposing(undefined, sentDraft ? "sent" : undefined);
   }
   async function deliver(body: { text: string; request_id: string; reply_to?: string; after_media?: string; media?: { id: string } }) {
     const received = new Promise<void>((resolve) => {
@@ -229,8 +227,8 @@ export function useChatDelivery({
     if (!beginSend(selected)) return false;
     try {
       let afterMedia: string | undefined;
+      if (source === "draft" || uploads) syncComposing(true, "input");
       if (uploads) {
-        syncComposing(true);
         const group = crypto.randomUUID();
         for (const file of uploads.files) {
           const quote = !input && !afterMedia ? selected : null;
@@ -249,7 +247,7 @@ export function useChatDelivery({
       if (!content.startsWith("/")) optimistic(message.id, content);
       return await sendPart(source, message);
     } finally {
-      endSend();
+      endSend(source === "draft");
     }
   }
 
@@ -305,11 +303,11 @@ export function useChatDelivery({
     }
     const next = (stickerTail.current || Promise.resolve()).then(() => send(sticker.sendText || ""));
     stickerTail.current = next;
-    syncComposing(true, true);
+    syncComposing(true, "input");
     void next.finally(() => {
       if (stickerTail.current === next) {
         stickerTail.current = null;
-        syncComposing(composerPresence());
+        syncComposing();
       }
     });
   }

@@ -20,7 +20,6 @@ from veil.interaction import (
     model_interaction_timeline,
     project_message_states,
     project_open_state,
-    record_typing_cancelled,
     record_user_favorite_event,
     record_user_reaction,
     record_voice_state,
@@ -761,13 +760,10 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertEqual(record_user_reaction(chat, 'a1', '🫂'), {'user': '🫂'})
         self.assertEqual(record_user_reaction(chat, 'a1', '🫂'), {})
 
-        # Favorite & typing cancel (debounced, stores zero draft text).
         record_user_favorite_event(chat, 'a1', True)
-        self.assertTrue(record_typing_cancelled(chat))
-        self.assertFalse(record_typing_cancelled(chat))  # cooldown prevents spam
 
         notices = model_interaction_timeline(chat)
-        self.assertEqual(len(notices), 5)
+        self.assertEqual(len(notices), 4)
         self.assertEqual([row['time'] for row in notices], sorted(row['time'] for row in notices))
         self.assertEqual(len(model_interaction_timeline(chat, after=notices[-1]['time'])), 0)
 

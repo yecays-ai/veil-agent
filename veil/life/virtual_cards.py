@@ -267,7 +267,7 @@ def act_on_virtual_card(chat, actor, message_id, action):
     if not isinstance(action, str):
         raise VirtualCardError('这个操作无效。', 'This card action is invalid.')
     with chat.store.mutex:
-        index, row = message_actions.message_record(chat, message_id, archive=True)
+        index, row = message_actions.message_record(chat, message_id)
         if not isinstance(card := row.get('virtual_card'), dict) or card.get('type') not in ('transfer', 'gift'):
             raise VirtualCardError('找不到这张虚拟卡片。', 'That virtual card was not found.')
         if row.get('delivery_rejected'):

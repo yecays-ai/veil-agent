@@ -79,7 +79,7 @@ class Hub:
         self.started_at, self.last_interaction, self.next_calendar_poll = time.time(), time.monotonic() - 1200, 0.0
         self.chat = self.memory_tools = self.acceptance_limits = self.pending = self.autonomy = self.glance = None
         self.models_view = self.deferred_outputs = None
-        self.events, self.last_event_id = [], 0
+        self.events, self.last_event_id, self.trimmed_through = [], 0, 0
         self.busy, self.stopping, self.stopped, self.ready, self.models_reload_pending = True, False, False, False, False
         self.message_action_busy = False
         self.input_coordinator = InputCoordinator(
@@ -252,6 +252,7 @@ class Hub:
             self.events.append({'id': eid, 'kind': kind, 'text': text, 'time': now(), **extra})
             if len(self.events) > MAX_LIVE_EVENTS + EVENT_TRIM_SLACK:
                 cut = len(self.events) - MAX_LIVE_EVENTS
+                self.trimmed_through = self.events[cut - 1]['id']
                 self.events[:cut] = [e for e in self.events[:cut] if e['kind'] == 'approval' and e['id'] == self.pending]
             return eid
 
@@ -571,25 +572,6 @@ class Hub:
                     event['text'] = text
             self.push('message_updated', text, message_id=mid, edited=True)
 
-    def _retire_activity_links(self, rows):
-        sources = {r['message_id']: r for r in rows}
-        notices = [e for e in self.events if e['kind'] == 'interaction_activity' and e.get('message_id') in sources]
-        changes = {}
-        if not notices:
-            return changes
-        retired = {}
-        for item in interaction.read_interactions(self.chat):
-            mid = item.get('message_id')
-            if mid in sources and (old := interaction.interaction_activity(self.chat, item, sources[mid])):
-                if activity := interaction.interaction_activity(self.chat, item):
-                    retired[mid, item['at'], old['text']] = activity['text']
-        for notice in notices:
-            mid = notice.pop('message_id')
-            text = retired.get((mid, notice['time'], notice['text']), notice['text'] + '（原消息已不可用）')
-            notice['text'] = text
-            changes.setdefault(mid, {})[notice['id']] = text
-        return changes
-
     def publish_removed(self, rows, *, recalled=False, draft_id=None):
         ids = {r['message_id'] for r in rows}
         media = [item for r in rows for item in (r.get('media'), *(r.get('attachments') or []))]
@@ -597,11 +579,16 @@ class Hub:
         if draft_id:
             media_ids.add(draft_id)
         with self.cond:
-            changes = self._retire_activity_links(rows)
+            changes = {}
             # Replay must not expose retired payloads, even before the client applies the removal.
             kept = []
             for event in self.events:
-                if event.get('message_id') in ids:
+                if event['kind'] == 'interaction_activity' and event.get('message_id') in ids:
+                    mid = event.pop('message_id')
+                    event['text'] = event.pop('retired_text')
+                    changes.setdefault(mid, {})[event['id']] = event['text']
+                    kept.append(event)
+                elif event.get('message_id') in ids:
                     if recalled and event['kind'] in ('user', 'assistant'):
                         stub = {k: event[k] for k in ('id', 'kind', 'time', 'message_id', 'request_id', 'input_message_ids') if k in event}
                         kept.append({**stub, 'text': '[Message recalled]', 'recalled': True})
@@ -727,7 +714,8 @@ class Hub:
         jobs, agents = getattr(notices, 'host_jobs', None), getattr(notices, 'subagents', None)
         with self.cond:
             busy = isinstance(self.input_coordinator.peek_head(), ChatInput) if self.autonomy_busy else self.busy
-            data = {'events': self.events_after(after), 'busy': busy,
+            gap = 0 < after < self.trimmed_through
+            data = {'events': self.events_after(0 if gap else after), 'busy': busy, 'event_gap': gap,
                     'message_action_busy': self.message_action_busy, 'supports_reply_to': True,
                     'transcribing_voice': self.input_coordinator.transcribing_voice, 'stopping': self.stopping and not self.stopped,
                     'stopped': self.stopped, 'started_at': self.started_at, 'pending': self.pending, 'ready': self.ready,

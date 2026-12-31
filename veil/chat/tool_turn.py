@@ -571,6 +571,8 @@ class ToolTurn:
                             rev = getattr(proof, 'revision', proof)
                             if rev and memory.surfaced_versions.get(k) == rev:
                                 ctx.dream_completed_reads[k] = rev
+            if shown == result and (mid := getattr(result, 'whisper_id', None)):
+                interaction.record_whisper_opened(self.chat, mid)
             if name in ('dig_back', 'my_log') and result.startswith('{'):
                 try:
                     page = json.loads(result)

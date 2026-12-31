@@ -107,18 +107,29 @@ if __name__ == '__main__':
 
 class ArchiveCategoryTests(unittest.TestCase):
     def test_categories_and_media_metadata(self):
-        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
 
+        from veil.chat.processing import PROCESSING_LOG
+        from veil.chat.turn import TurnState
         from veil.server.chat_timeline import archive_search
+        from veil.system.ledger_recovery import Store
+
         data = [row('user', 'caption', '2026-12-24T02:00:00+00:00', message_id='image', media={'kind':'image','filename':'one.png','path':'private'}),
                 row('assistant', 'voice', '2026-12-24T02:01:00+00:00', message_id='voice', media={'kind':'voice','transcript':'hello','duration':5}),
                 row('user', 'attachment', '2026-12-24T02:02:00+00:00', message_id='file', media={'kind':'file','name':'book.pdf'}),
                 row('assistant', 'https://example.test', '2026-12-24T02:03:00+00:00', message_id='link'),
                 row('assistant', 'gift', '2026-12-24T02:04:00+00:00', message_id='gift', virtual_card={'type':'gift'}),
                 row('assistant', 'recalled', '2026-12-24T02:05:00+00:00', message_id='old', recalled=True)]
-        with patch('veil.server.chat_timeline.processing.chat_rows', return_value=data), patch('veil.server.chat_timeline.interaction.project_message_states', return_value={'voice':{'character_favorite':True,'character_favorite_note':'saved'}}):
+        with TemporaryDirectory() as root:
+            chat = SimpleNamespace(store=Store(root), path='test/chat.jsonl', cfg=SimpleNamespace(id='test'), turn=TurnState())
+            for record in data:
+                chat.store.append(chat.path, record)
+            chat.store.append('test/' + PROCESSING_LOG, {'interaction': {
+                'kind': 'favorite', 'actor': 'character', 'message_id': 'voice', 'at': data[1]['time'], 'note': 'saved'}})
+
             def search(**params):
-                status, result = archive_search(None, {k:[v] for k,v in params.items()})
+                status, result = archive_search(chat, {k:[v] for k,v in params.items()})
                 self.assertEqual(status, 200)
                 return result
             media = search(kind='media')

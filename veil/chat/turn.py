@@ -26,7 +26,6 @@ class TurnState:
     reply_current: Callable[[], bool] | None = None
     persisted: bool = False
     delivery_rejected: bool = False
-    autonomy_reply_delivered: bool = False
     ending: Literal["bubble", "silent"] | None = None
     reply_later_called: bool = False
     sent_before_input: int = 0
@@ -80,7 +79,7 @@ class TurnState:
 
     @property
     def delivered(self):
-        return bool(self.sent_messages) or self.autonomy_reply_delivered
+        return bool(self.sent_messages)
 
     def heart_fields(self):
         if self.private_note is None or self.recorded_heart == self.heart_note:
@@ -116,7 +115,7 @@ class TurnState:
 
     @property
     def bubbles_since_input(self):
-        return [row['content'] for row in self.sent_messages[self.sent_before_input:]]
+        return [row['content'] for row in self.sent_messages[self.sent_before_input:] if not row.get('recalled')]
 
     @property
     def sent_since_input(self):

@@ -327,11 +327,8 @@ def deliver(chat, payload, output):
     else:
         notice, ids, *details = payload
         reaction = details[0] if details else None
-        if reaction:
-            mid, _, emoji = reaction
-            state = interaction.message_state(chat, mid)
-            if state.get('reactions', {}).get('user') != emoji:
-                return
+        if reaction and not interaction.current_user_reaction(chat, *reaction):
+            return
     delivered = False
     try:
         if ids and notice is None:
@@ -442,17 +439,16 @@ def calendar_due(chat, due, output):
         return
     ref = f"{due['id']}:{due['schedule_revision']}"
     try:
-        # Either delivery can be durable before SQLite marks the reminder processed.
-        delivered = None
+        # Both accepted and rejected attempts settle a wake before the scheduler records it.
+        receipt = None
         if due.get('retry'):
-            delivered = next((row['notice_kind'] for row in chat.user_notices.with_history([])
-                              if row['message_id'] in (f'calendar:{ref}', f'interrupted:calendar:{ref}')), None)
-            if not delivered and chat.store.read_tail(
-                    chat.path, 1, where=lambda r: r.get('role') == 'assistant'
-                    and r.get('calendar_ref') == ref and not r.get('delivery_rejected')):
-                delivered = 'assistant'
-        if delivered:
-            due['outcome'] = 'missed' if delivered == 'calendar_missed' else 'due'
+            receipt = next((row['notice_kind'] for row in chat.user_notices.with_history([])
+                            if row['message_id'] in (f'calendar:{ref}', f'interrupted:calendar:{ref}')), None)
+            if not receipt and chat.store.read_tail(
+                    chat.path, 1, where=lambda r: r.get('role') == 'assistant' and r.get('calendar_ref') == ref):
+                receipt = 'attempted'
+        if receipt:
+            due['outcome'] = 'missed' if receipt == 'calendar_missed' else 'due'
         else:
             due = _deliver_calendar_reminder(chat, due, output, ref)
         if due:
@@ -495,7 +491,7 @@ def _deliver_calendar_reminder(chat, due, output, ref):
             return
         label = f"{due['time']} {due['title']}"
         event_id = f'interrupted:calendar:{ref}'
-        if str(reply or '').strip():
+        if chat.turn.calendar_ref == ref and (chat.turn.delivered or chat.turn.delivery_rejected):
             delivery.emit_reply_bubbles(chat, output)
         else:
             try:

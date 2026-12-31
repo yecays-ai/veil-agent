@@ -431,7 +431,6 @@ class WebTests(unittest.TestCase):
         restore_chat_timeline(self.hub, chat)
         self.assertTrue(next(e for e in self.hub.events if e.get('message_id') == 'star')['favorite'])
         self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'][0]['id'], 'star')
-        self.assertEqual(self.call('/api/chat/together')[1]['keepsakes'][0]['id'], 'star')
         state = interaction.project_message_states(chat)['star']
         self.assertEqual(interaction.message_state_text(chat, row, state), 'Favorited by Lan')
         self.assertEqual(interaction.model_interaction_timeline(chat), [])
@@ -440,7 +439,6 @@ class WebTests(unittest.TestCase):
                                                            'favorite': False})[0], 200)
         self.assertFalse(interaction.project_message_states(chat)['star']['favorite'])
         self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'], [])
-        self.assertEqual(self.call('/api/chat/together')[1]['keepsakes'], [])
 
     def test_character_favorite_optional_note_is_projected_live_and_in_archive(self):
         from veil.server.chat_timeline import restore_chat_timeline
@@ -525,6 +523,21 @@ class WebTests(unittest.TestCase):
         self.assertEqual((archived['text'], archived['reactions']['user'], archived['favorite']), ('corrected archive', '❤️', True))
         self.model.assert_not_called()
 
+    def test_submission_ids_and_favorites_stay_usable_while_busy(self):
+        self.assertEqual(self.call('/api/send', {'request_id': 'bad.id', 'text': 'hello'})[0], 400)
+        inputs = self.hub.input_coordinator
+        inputs.accept('bad.id', processing.submission_digest('hello', []))
+        self.assertTrue(self.call('/api/send', {'request_id': 'bad.id', 'text': 'hello'})[1]['duplicate'])
+        self.assertEqual(self.call('/api/send', {'request_id': 'bad.id', 'text': 'changed'})[0], 409)
+        self.assertTrue(inputs.is_empty())
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.hub.chat, self.hub.busy = chat, True
+        self.store.append(chat.path, {'role': 'assistant', 'content': 'still here', 'message_id': 'prior'})
+        for favorite in (True, False):
+            status, _ = self.call('/api/message/action', {'action': 'favorite', 'message_id': 'prior', 'favorite': favorite})
+            self.assertEqual(status, 200)
+            self.assertEqual(interaction.message_state(chat, 'prior')['favorite'], favorite)
+
     def test_reacting_to_the_latest_fresh_reply_can_start_one_normal_turn(self):
         from veil.server.chat_timeline import restore_chat_timeline
 
@@ -558,6 +571,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(react('withdrawn', '❤️')[0], 200)
         self.assertIsNotNone(self.hub.input_coordinator.peek_head())
         self.assertEqual(react('withdrawn', '')[0], 200)
+        self.assertEqual(react('withdrawn', '❤️')[0], 200)  # A new reaction cannot revive the old wake.
         commands = iter((self.hub.input_fn(), '/quit'))
         run_chat(chat, input_fn=lambda _: next(commands), output=self.hub.output, start_notes=False)
         self.model.assert_not_called()
@@ -702,6 +716,77 @@ class WebTests(unittest.TestCase):
         reopened.send('Next synthetic wake', autonomy=True, persist_user=False)
         self.assertFalse(any('New batch' in m for m in marked() + marked('Unread by Lan')))
 
+    def test_archive_bulk_read_is_bounded_and_preserves_page_order(self):
+        chat = self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        for i in range(305):
+            self.store.append(chat.path, dict(role='assistant', message_id=f'm{i}', content='line'))
+        path = '/api/chat/search?kind=all'
+        self.assertEqual(len(self.call(path)[1]['items']), 30)
+        self.assertEqual(self.call(path + '&limit=bad')[0], 400)
+        first = self.call(path + '&limit=999')[1]
+        self.assertEqual(len(first['items']), 300)
+        interaction.record_read_receipts(chat, ['m304'])
+        rest = self.call(path + '&limit=300&offset=300')[1]
+        self.assertFalse(rest['more'])
+        self.assertEqual(first['revision'], rest['revision'])
+        self.assertEqual([r['id'] for r in first['items'] + rest['items']], [f'm{i}' for i in reversed(range(305))])
+
+    def test_archive_follows_appends_rewrites_and_an_unterminated_legacy_row(self):
+        chat = self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        path = self.store.root / chat.path
+        original = {'role': 'assistant', 'content': 'first', 'time': datetime.now(timezone.utc).isoformat()}
+        path.write_text(json.dumps(original), encoding='utf8')
+        def page():
+            return self.call('/api/chat/search?kind=all')[1]
+
+        initial = page()
+        mid = initial['items'][0]['id']
+        self.assertEqual(initial['revision'], page()['revision'])
+        self.assertEqual(processing.find_chat_row(chat, mid)['content'], 'first')
+        with path.open('ab') as out:
+            out.write(b'\n')
+        self.store.append(chat.path, dict(role='user', message_id='next', content='reply', reply_to=mid))
+        self.assertEqual(page()['items'][0]['quote_text'], 'first')
+        self.assertTrue(self.call('/api/chat/together')[1]['lit_today'])
+        self.store.update_record(chat.path, 0, dict(message_id=mid, content='other'))
+        self.assertEqual(page()['items'][0]['quote_text'], 'other')
+        self.store.remove_records(chat.path, [0])
+        self.assertIsNone(processing.find_chat_row(chat, mid))
+        self.assertIsNone(page()['items'][0]['quote_text'])
+        self.assertFalse(self.call('/api/chat/together')[1]['lit_today'])
+
+    def test_slow_archive_does_not_replace_newer_revision(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from veil.server.chat_timeline import archive_search
+
+        chat = self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.store.append(chat.path, dict(role='user', message_id='first', content='one'))
+        entered, release = threading.Event(), threading.Event()
+        project = interaction.project_message_states
+
+        def pause_once(*args, **kwargs):
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(4))
+            return project(*args, **kwargs)
+
+        def page():
+            return archive_search(chat, {'kind': ['all']})[1]
+
+        with patch.object(interaction, 'project_message_states', side_effect=pause_once), ThreadPoolExecutor(1) as pool:
+            slow = pool.submit(page)
+            try:
+                self.assertTrue(entered.wait(4))
+                self.store.append(chat.path, dict(role='user', message_id='second', content='two'))
+                newest = page()
+            finally:
+                release.set()
+            stale = slow.result(timeout=4)
+            self.assertEqual([r['id'] for r in stale['items']], ['first'])
+            self.assertEqual([r['id'] for r in newest['items']], ['second', 'first'])
+            self.assertEqual(page()['revision'], newest['revision'])
+
     def test_chat_archive_search_and_together_use_surviving_chat(self):
         from urllib.parse import urlencode
 
@@ -741,7 +826,7 @@ class WebTests(unittest.TestCase):
         result = self.call(path)[1]
         self.assertEqual((result['days'], result['streak'], result['lit_today']), (2, 1, False))
         self.assertEqual(result['activity'][yesterday.date().isoformat()], 2)
-        self.assertEqual(result['keepsakes'], [{'id': 'lan-1', 'text': '一起去邮局'}])
+        self.assertNotIn('一起去邮局', str(result))
         self.model.assert_not_called()
 
     def test_context_snapshots_report_readiness_missing_and_real_sent_steps(self):
@@ -2167,7 +2252,11 @@ class WebTests(unittest.TestCase):
     def test_search_and_details_use_late_voice_transcript_after_restart(self):
         media = self.hub.media.save_voice('audio/wav', self._silent_wav())
         self.store.append('test/chat.jsonl', {'role': 'user', 'message_id': 'spoken', 'content': '[voice message]', 'media': media})
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.hub.chat.voice_info = self.hub.voice_info
+        self.assertFalse(self.call('/api/chat/search?q=late')[1]['items'])
         self.hub.media.record_voice_result(media['id'], 'late transcript', '')
+        self.assertEqual(self.call('/api/chat/search?q=late')[1]['items'][0]['id'], 'spoken')
         self._restart_hub()
         for query in ('q=late', 'id=spoken'):
             row, = self.call('/api/chat/search?' + query)[1]['items']
@@ -2736,9 +2825,6 @@ class WebTests(unittest.TestCase):
         self.assertEqual(post('desktop', {
             'composing': False, 'cancelled': True, 'client_id': 'same', 'seq': 6,
         }), 200)
-        self.assertTrue(self.hub.input_coordinator.is_composing(),
-                        'draft-cancel receipt must not release a still-focused composer lease')
-        self.assertEqual(post('desktop', {'composing': False, 'client_id': 'same', 'seq': 7}), 200)
         self.assertFalse(self.hub.input_coordinator.is_composing())
 
     def test_stop_interrupts_an_autonomous_response_while_composer_stays_open(self):
