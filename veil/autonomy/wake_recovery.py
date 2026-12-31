@@ -102,7 +102,7 @@ class PausedTasks:
             else:
                 pending[:] = [task for task in pending if task['status'] in ('waiting', 'resuming')]
                 pending.append(record)
-            self._save(state)
+            save_routing_state(self.path, state)
             return record
 
     @staticmethod
@@ -113,9 +113,6 @@ class PausedTasks:
         if not isinstance(tasks, list):
             raise UserError('Paused-task records are unreadable.')
         return tasks
-
-    def _save(self, state):
-        save_routing_state(self.path, state)
 
     @classmethod
     def _find(cls, state, task_id=None):
@@ -147,7 +144,7 @@ class PausedTasks:
                                 updated_at=self.router._now().isoformat())
                     changed = True
             if changed:
-                self._save(state)
+                save_routing_state(self.path, state)
             return changed
 
     def is_paused_task_cancelled(self, task_id=None):
@@ -166,7 +163,7 @@ class PausedTasks:
                 return task
             if suspended:
                 task.update(status='waiting', resume_attempts=max(0, task['resume_attempts'] - 1))
-                self._save(state)
+                save_routing_state(self.path, state)
                 return task
             failures = getattr(failure, 'failed_candidates', ()) if failure is not None else ()
             retry = failure is None or (getattr(failure, 'all_candidates_unavailable', False)
@@ -179,7 +176,7 @@ class PausedTasks:
                 task['failed_candidates'] = list(failures)[:10]
             if not completed and task['status'] == 'waiting':
                 task['resume_after'] = (self.router._now() + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS)).isoformat()
-            self._save(state)
+            save_routing_state(self.path, state)
             return task
 
     @staticmethod
@@ -203,7 +200,7 @@ class PausedTasks:
                 if previous['id'] == self._claimed_task_id:
                     return None
                 previous['status'] = 'waiting'
-                self._save(state)
+                save_routing_state(self.path, state)
             now_dt = self.router._now()
             waiting = [item for item in self._records(state) if item['status'] == 'waiting' and item.get('autonomy')]
             if not waiting:
@@ -218,7 +215,7 @@ class PausedTasks:
                 elif status == 'active' and task is None and (_parse_iso(item.get('resume_after')) or now_dt) <= now_dt:
                     task = item
             if changed:
-                self._save(state)
+                save_routing_state(self.path, state)
             if task is None:
                 return None
             if chat.autonomy_controller:
@@ -230,13 +227,13 @@ class PausedTasks:
                 task['status'] = 'cancelled'
                 task['cancel_reason'] = 'user_stop'
                 task['updated_at'] = self.router._now().isoformat()
-                self._save(state)
+                save_routing_state(self.path, state)
                 return None
             if (task.get('role') == 'glance' or not _can_auto_resume(task.get('failed_candidates'))
                     or int(task.get('resume_attempts') or 0) >= int(task.get('max_resume_attempts') or DEFAULT_MAX_RESUME_ATTEMPTS)):
                 task['status'] = 'exhausted'
                 task['updated_at'] = now_dt.isoformat()
-                self._save(state)
+                save_routing_state(self.path, state)
                 return None
             if ledger_recovery.is_unverified(chat.store.root):
                 return None
@@ -250,18 +247,18 @@ class PausedTasks:
                 task['status'] = 'cancelled'
                 task['cancel_reason'] = 'authorization_or_key_revoked'
                 task['updated_at'] = now_dt.isoformat()
-                self._save(state)
+                save_routing_state(self.path, state)
                 return None
             ready = [c for c in eligible_any if not self.router.candidate_health(c['id'], c['provider'], state)['in_cooldown']]
             if not ready:
                 task['resume_after'] = self._earliest_resume_after(chat, role, state)
                 task['updated_at'] = now_dt.isoformat()
-                self._save(state)
+                save_routing_state(self.path, state)
                 return None
             task['resume_attempts'] = int(task.get('resume_attempts') or 0) + 1
             task['status'] = 'resuming'
             task['updated_at'] = now_dt.isoformat()
-            self._save(state)
+            save_routing_state(self.path, state)
             self._claimed_task_id = task['id']
         return task
 
@@ -274,11 +271,9 @@ class PausedTasks:
             self.cancel_paused_task('manual_retry_required', task_id=task_id)
             return
 
-        starting_task = chat.long_tasks.read(task['task_id']) if task.get('task_id') else None
-
-        def suspended():
-            key = chat.bg.goal_id if chat.bg else task.get('task_id')
-            return bool(key and chat.long_tasks.user_paused({}, key))
+        starting = chat.long_tasks.read_all()
+        starting_task = starting.get(task.get('task_id'))
+        suspended = chat.long_tasks.pause_guard(chat, starting, task.get('task_id'))
 
         runner = runner or chat.autonomy_controller
         status = self._goal_status(task, starting_task)

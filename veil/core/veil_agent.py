@@ -82,6 +82,10 @@ def history_keep(total, limit):
 
 
 class Chat:
+    @property
+    def turn_tool_mode(self):
+        return self.tool_mode or (self.turn.autonomy and self.task_tools_enabled)
+
     def __init__(self, cfg, store, budget, model, memory=None, tools=None, approval=input, output=print,
                  voice=None, *, files=None, memory_tools=None,
                  windows=None, windows_interaction=None, display_tool=None, notices=None):
@@ -125,7 +129,8 @@ class Chat:
         self.thoughts, self.autonomy_controller = ThoughtIndex(store, cfg.id), None
         # The configured tool loop also houses private life tools when host tools are off.
         self.task_tools_enabled = bool(cfg.tools)
-        self.tool_mode = bool(self.task_tools_enabled or (tools and tools.tools))
+        self.tool_mode = bool((cfg.tools and (cfg.tools.get('enabled', True) or cfg.tools.get('max_steps', 1) != 1))
+                               or (tools and tools.tools))
         self.tool_groups = tuple((cfg.tools or {}).get('tool_groups', ()))
         self.voice_style = VoiceStyle(store, cfg.id, cfg.voice_style, cfg.name, cfg.user_name) if getattr(cfg, 'voice_style', None) else None
         self.activity_enabled = lambda: False
@@ -391,7 +396,7 @@ class Chat:
             append_context_log(self.store, self.cfg.id, {
                 'time': now(), 'kind': kind, 'request_id': request_id,
                 'autonomy_run_id': str((self.bg.run_id if self.bg else None) or '') if kind != 'chat' else '',
-                'sent': not self.tool_mode, 'usage_status': 'preflight',
+                'sent': not self.turn_tool_mode, 'usage_status': 'preflight',
                 'model': context.cfg.provider.get('model'), 'model_input_limit': context.cfg.provider.get('max_input_tokens'),
                 'history_rounds': sum(m.get('role') == 'user' for m in context.history),
                 'history_total_rounds': window.get('total_rounds'), 'history_dropped_rounds': window.get('dropped_rounds', 0),
@@ -527,7 +532,7 @@ class Chat:
             self.last_self = facts
             turn = ToolTurn(self, context, retry_of_request_id=retry_of_request_id, kind=kind)
             reply = turn.run()
-            if self.tool_mode:
+            if self.turn_tool_mode:
                 self._capture_work_checkpoint()
         except BaseException as exc:
             if turn is None:

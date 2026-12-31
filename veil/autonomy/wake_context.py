@@ -134,8 +134,8 @@ class WakeContext(NamedTuple):
 
 
 def _recall_query(history, wake_reason, tasks, prev, clues):
-    def snippet(row, limit):
-        return character_chat_text(row['content'], row.get('message_id')).strip()[:limit]
+    def snippet(row):
+        return character_chat_text(row['content'], row.get('message_id')).strip()[:80]
 
     history = [r for r in history
                if r.get('role') in ('user', 'assistant') and not r.get('recalled') and isinstance(r.get('content'), str)]
@@ -148,10 +148,10 @@ def _recall_query(history, wake_reason, tasks, prev, clues):
     if not any(r['role'] == 'user' for r in tail):
         prior_user = next((r for r in reversed(history) if r['role'] == 'user'), None)
         if prior_user:
-            lines.append('Last user message: ' + snippet(prior_user, 80))
-    lines.extend(f'{r["role"]}: {snippet(r, 65)}' for r in tail)
+            lines.append('Last user message: ' + snippet(prior_user))
     if clues:
         lines.append('Due life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues))
+    lines.extend(f'{r["role"]}: {snippet(r)}' for r in tail)
     if focus := prev.get('current_focus') or activity_note(prev):
         lines.append('Previous wake focus: ' + _short_context_value(focus, 80))
     if step := prev.get('next_step'):
@@ -217,8 +217,8 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     elif tasks:
         directory = [{k: task[k] for k in ('task_id', 'title', 'status')} for task in reversed(tasks)]
         task_text = 'Long tasks (quest_check current/detail): ' + json.dumps(directory, ensure_ascii=False) + '\n'
-        if len(task_text.encode()) > max_context_bytes // 4:
-            task_text = f'{len(tasks)} unfinished goals. See quest_check(action=current), then detail by task_id.\n'
+    if len(task_text.encode()) > max_context_bytes // 4:
+        task_text = f'{len(tasks)} unfinished goals. See quest_check(action=current), then detail by task_id.\n'
     files = controller.chat.files
     lab = getattr(files, 'lab', None)
     workspace = getattr(files, 'workspace', None)

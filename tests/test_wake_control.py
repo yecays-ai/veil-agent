@@ -1,6 +1,4 @@
 """Ticket 139: Peter's own wake rhythm, several alarms with notes, and a natural wake that varies."""
-from tests.chat_fixture import write_character
-from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import json
 import tempfile
 import unittest
@@ -9,11 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.chat_fixture import write_character
 from veil.autonomy.autonomy import AutonomyController
-from veil.tools.tool_access import tool_policy
+from veil.chat import tool_dispatch as chat_dispatch
+from veil.chat import tool_schemas as chat_tools
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store
 from veil.server.web_agent import Hub
-
+from veil.tools.tool_access import tool_policy
 
 CONFIG = '''[autonomy]
 interval_minutes = 90
@@ -127,6 +127,17 @@ class WakeControlTests(unittest.TestCase):
         restored = AutonomyController(self.chat, self.controller.hub)._read_rhythm()
         self.assertEqual(restored, {'mode': 'normal', 'since': datetime.fromisoformat(saved['until']).astimezone()})
 
+    def test_calendar_boundary_does_not_disable_explicit_alarms(self):
+        current = datetime.now().astimezone()
+        minutes = int((current.replace(year=9999, month=12, day=31, hour=23, minute=55, second=0, microsecond=0) - current).total_seconds() // 60)
+        _, state, _ = self.controller.adjust_my_clock(dict(mode='custom', minutes=minutes,
+                                                          interval_minutes=minutes, reason='Long break'))
+        self.assertEqual(state, '成功')
+        at = (current + timedelta(hours=2)).isoformat()
+        self.controller.set_my_alarm(dict(at=at, reason='Check in'))
+        with patch.object(self.controller, '_natural_wait', side_effect=[minutes * 2, 90]):
+            self.assertEqual(self.controller.next_wake().isoformat(), at)
+
     def test_silent_stops_natural_wakes_but_his_alarm_still_rings(self):
         _, state, _ = self.controller.adjust_my_clock(
             {'mode': 'silent', 'minutes': 180, 'reason': 'Lan is asleep.'})
@@ -183,6 +194,23 @@ class WakeControlTests(unittest.TestCase):
         self.assertIn('Tell Lan good morning.', context)
         self.assertEqual(self.controller._pending_alarms(), [])
         self.assertFalse(AutonomyController(self.chat, self.controller.hub).claim_due())
+
+    def test_due_alarm_burst_fits_and_no_unsent_notes_disappear(self):
+        from veil.core.agent_types import TooLong
+        alarms = [self.past_alarm(str(i), 1, f'{i}:' + '日' * 295) for i in range(45)]
+        self.controller._save_alarms(alarms)
+        self.assertTrue(self.controller.claim_due())
+        self.controller.run()
+        self.chat.model.assert_called_once()
+        self.assertIn(alarms[0]['reason'], str(self.chat.model.call_args))
+        pending = self.controller._pending_alarms()
+        self.assertTrue(pending)
+        self.assertTrue(self.controller.claim_due())
+        with patch.object(self.chat, 'send', side_effect=TooLong('input too large')):
+            self.controller.run()
+        self.assertIn(pending[0]['reason'], self.controller._missed_alarm_text())
+        remaining = [row for row in self.controller._read_alarms() if row['state'] in ('missed', 'pending')]
+        self.assertEqual({r['alarm_id'] for r in remaining}, {r['alarm_id'] for r in pending})
 
     def test_missed_alarms_are_reported_together_once(self):
         self.controller._save_alarms(self.controller._read_alarms() + [self.past_alarm('a1', 3, 'Check the poem.')])

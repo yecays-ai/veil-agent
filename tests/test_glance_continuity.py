@@ -174,6 +174,24 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertEqual(len(chat.thoughts.offer(set())), 5)
         self.assertFalse(self.model.call_args.kwargs.get('tools'))
 
+    def test_glance_can_check_its_request_without_granting_it(self):
+        from tests.chat_fixture import _text_message, _tool_message
+        cfg = replace(self.cfg, glance={'enabled': True, 'max_steps': 4}, tools={'enabled': True, 'max_steps': 2})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        hub = Hub('Test', ActivityState(self.store.root / 'test/resident-state.json'))
+        glance = GlanceController(chat, hub, clock=object())
+        glance._observe = Mock(return_value=({}, 'Fictional window', None))
+        glance._desktop_is_open = lambda: True
+        request = dict(kind='budget', activity='glance', amount_cny=1, summary='Look later', reason='Check in')
+        self.model.side_effect = [
+            (_tool_message(('ask', 'beg_lan', request)), 20, 5, 0),
+            (_tool_message(('receipts', 'my_log', dict(view='current'))), 20, 5, 0),
+            (_text_message('Done'), 20, 5, 0)]
+        glance.run()
+        self.assertEqual(chat.pending_approvals.pending_for('budget', 'glance')['status'], 'pending')
+        self.assertIn('beg_lan', self.model.call_args.args[0][-1]['content'])
+        self.assertEqual(chat.budget.current_grant(), 0)
+
     def test_stop_during_glance_does_not_report_completion(self):
         chat = Chat(replace(self.cfg, glance={'enabled': True}), self.store, self.budget, self.model)
         hub = Hub('Test', ActivityState(self.store.root / 'test/resident-state.json'))

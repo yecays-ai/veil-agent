@@ -105,26 +105,41 @@ class LongTaskStore:
             return next(reversed(tasks.values()), None)
         return tasks.get(task_id) if isinstance(task_id, str) else None
 
-    def user_paused(self, starting, task_id=None):
-        tasks = self.read_all()
-        if task_id:
-            task = tasks.get(task_id)
-            return not task or task.get('pause_revision') is not None or (
-                task['status'] == 'completed' and task.get('updated_by') == 'user')
-        return any(row.get('pause_revision') is not None
-                   and row['pause_revision'] != starting.get(key, {}).get('pause_revision')
-                   for key, row in tasks.items())
+    def pause_guard(self, chat, starting, goal_id=None):
+        def suspended():
+            bg = chat.bg
+            key = bg.effective_goal if bg else goal_id
+            if key:
+                task = self.read(key)
+                return not task or task.get('pause_revision') is not None or (
+                    task['status'] == 'completed' and task.get('updated_by') == 'user')
+            if not bg or bg.write_goal is None or bg.wake_source == 'garden':
+                return False
+            return any(row.get('pause_revision') is not None
+                       and row['pause_revision'] != starting.get(key, {}).get('pause_revision')
+                       for key, row in self.read_all().items())
+
+        return suspended
 
     def _save(self, task, tasks):
         if not self._valid(task):
             raise UserError('Long-task state validation failed; the previous valid version was preserved.')
         tasks.pop(task['task_id'], None)
-        for key, old in list(tasks.items()):
-            if old['status'] == 'completed':
-                if old != self._archived_tasks().get(key):
-                    self.store.append(f'{self.character_id}/long-task-history.jsonl', old)
-                del tasks[key]
-        value = {'tasks': [*tasks.values(), task]} if tasks else task
+        tasks[task['task_id']] = task
+        current = [row for row in tasks.values() if row['status'] != 'completed']
+        # Keep the final result visible in the legacy single-task snapshot until a new goal starts.
+        if not current:
+            current.append(task)
+        for row in tasks.values():
+            if row['status'] != 'completed' or row in current:
+                continue
+            path = f'{self.character_id}/long-task-history.jsonl'
+            tail = self.store.read_tail(path, 1)
+            if tail:
+                tail[0].pop('time', None)
+            if tail != [row]:
+                self.store.append(path, row)
+        value = current[0] if len(current) == 1 else {'tasks': current}
         data = (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
         try:
             atomic_write_bytes(self.path, data, mode=None, sync_parent=False)
@@ -133,8 +148,10 @@ class LongTaskStore:
             raise UserError('Long-task state could not be saved safely; the previous version was preserved.') from exc
 
     def _full_progress(self, task):
-        archived = self.store.read_incremental(f'{self.character_id}/long-task-progress-archive.jsonl')
         committed = task.get('archived_steps', 0)
+        if not committed:
+            return task['progress']
+        archived = self.store.read_incremental(f'{self.character_id}/long-task-progress-archive.jsonl')
         return [{'time': r['time'], 'text': r['text']} for r in archived
                 if r.get('task_id') == task['task_id'] and r.get('number', 0) <= committed] + task.get('progress', [])
 
@@ -214,11 +231,13 @@ class LongTaskStore:
             except ValueError as exc:
                 return str(exc), '被拒绝', '长期任务'
 
+    def find(self, task_id):
+        task = self.read(task_id) or self._archived_tasks().get(task_id)
+        return task if self._valid(task) else None
+
     def desktop_detail(self, task_id):
         with self.store.mutex:
-            task = self.read(task_id)
-            if not task:
-                task = self._archived_tasks().get(task_id)
+            task = self.find(task_id)
             if task:
                 return {**task, 'progress': self._full_progress(task)}
 
@@ -314,8 +333,10 @@ class LongTaskStore:
             task['edit_revision'] = task.get('edit_revision', 0) + 1
         task.update(updated_at=now(), updated_by='character')
         self._save(task, tasks)
-        if turn:
-            turn.goal_id = task['task_id'] if task['status'] == 'active' else None
+        if turn and task['status'] == 'active':
+            turn.goal_id = task['task_id']
+        elif turn and turn.goal_id == task['task_id']:
+            turn.goal_id = None
         message = f"Long task created with ID {task['task_id']}." if creating else f"Long task updated; status: {task['status']}."
         return message, '成功', task['title']
 

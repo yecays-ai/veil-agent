@@ -164,9 +164,14 @@ class BackgroundContext:
     run_budget: Any = None
     wake_reason: str | list | dict | None = None
     goal_id: str | None = None
-    writing: bool = False
+    # None outside a write, empty string for a write without an explicit task.
+    write_goal: str | None = None
     turn: Any = None
     stopped: bool = False
+
+    @property
+    def effective_goal(self):
+        return self.write_goal or self.goal_id
 
     @property
     def wake_source(self):

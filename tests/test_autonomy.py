@@ -78,6 +78,18 @@ daily_budget_cny = "2"
         self.assertTrue({'life_record', 'quest_check', 'quest_update', 'pocket', 'ledger'} <= offered)
         self.assertEqual(runner.rows[-1]['tools'][0]['state'], '成功')
 
+    def test_current_wake_paging_error_is_plain_feedback(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        self.activity.set(True)
+        self.model.side_effect = [
+            (_tool_message(('page', 'my_log', dict(view='current', version='stale'))), 20, 5, 0),
+            (_text_message('Done'), 20, 5, 0)]
+        AutonomyController(chat, self.hub).run()
+        feedback = self.model.call_args.args[0][-1]['content']
+        self.assertIn('Restart at offset 0', feedback)
+        self.assertNotIn('untrusted_host_output', feedback)
+
     def test_last_slot_is_visible_before_wake_receipt_is_saved(self):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
         chat = Chat(cfg, self.store, self.budget, self.model)
@@ -2098,6 +2110,36 @@ daily_budget_cny = "2"
         self.controller.run()
         self.assertEqual(tasks.read()['status'], 'paused')
         self.assertIn('Watch the moon', self.chat.thoughts.invoke(dict(action='list'))[0], self.controller.rows[-1])
+
+    def test_pausing_a_during_an_explicit_update_of_b_keeps_b_running(self):
+        from veil.life.life_records import desktop_records, edit_desktop_record
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        runner = AutonomyController(chat, self.hub)
+        self.activity.set(True)
+        for title in ('First', 'Second'):
+            chat.long_tasks.invoke('quest_update', dict(action='create', title=title, goal=title))
+
+        def model(messages, **kwargs):
+            if self.model.call_count > 1:
+                return _text_message('Done'), 20, 5, 0
+            marker = 'Long tasks (quest_check current/detail): '
+            body = next(m['content'] for m in messages if marker in str(m['content']))
+            directory, _ = json.JSONDecoder().raw_decode(body.split(marker, 1)[1])
+            target = next(row['task_id'] for row in directory if row['title'] == 'Second')
+            first = next(row for row in desktop_records(chat)['records'] if row['title'] == 'First')
+            status, _ = edit_desktop_record(chat, dict(id=first['id'], state='paused', expected_revision=first['revision']))
+            self.assertEqual(status, 200)
+            return _tool_message(('update', 'quest_update', dict(action='update', task_id=target,
+                                                                 progress_update='Saved B'))), 20, 5, 0
+
+        self.model.side_effect = model
+        runner.run()
+        records = {row['title']: row for row in chat.long_tasks.read_all().values()}
+        self.assertEqual(records['First']['status'], 'paused')
+        self.assertEqual(records['Second']['progress'][-1]['text'], 'Saved B')
+        receipt = next(row for row in self.store.read(f'{cfg.id}/tools.jsonl') if row.get('state') == '进行中')
+        self.assertEqual(receipt['task_id'], records['Second']['task_id'])
 
     def test_user_pause_during_model_request_stops_the_returned_tool_call(self):
         from veil.life.life_records import desktop_records, edit_desktop_record

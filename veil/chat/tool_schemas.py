@@ -175,6 +175,7 @@ def _available_schemas(chat, configurable):
     tools_on = tcfg.get('enabled', True)
     host_on = tools_on and tcfg.get('host_execution') is True
     autonomous = not configurable and chat.turn.autonomy
+    glance = not configurable and chat.bg and chat.bg.is_glance
     access = (dict(jobs=chat.user_notices, owner=True, task_control=True) if configurable
               else task_access(chat, chat.turn.autonomy))
     schemas = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=host_on and access['task_control'])
@@ -216,7 +217,7 @@ def _available_schemas(chat, configurable):
         schemas.extend([CAPABILITY_HISTORY, history, CHAT_SEARCH])
     if chat.autonomy_controller is not None:
         schemas.extend([AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM])
-    if chat.tool_mode and tools_on:
+    if chat.turn_tool_mode and tools_on:
         schemas.append(REQUEST_APPROVAL)
     if has_any:
         if chat.profile:
@@ -242,7 +243,7 @@ def _available_schemas(chat, configurable):
                         schema['function']['parameters']['properties']['care_ref'] = _p(
                             'string', description='Only for the due sleep reminder shown in this wake.')
     schemas.extend(connection_schemas(chat, configurable and host_on, start=not configurable))
-    if not chat.tool_mode or (not configurable and chat.bg and chat.bg.is_glance):
+    if not chat.turn_tool_mode or glance:
         return schemas
     if tools_on and access['owner'] and not autonomous and getattr(chat.user_notices, 'subagents', None) is not None:
         schemas.append(subagent_schema())
@@ -306,7 +307,7 @@ def expand_capability(chat, arguments):
 
 def current_request_tool_schemas(chat):
     # A one-step foreground response has no follow-up for a tool receipt.
-    if not chat.tool_mode or (not chat.turn.autonomy and (chat.cfg.tools or {}).get('max_steps', 1) == 1):
+    if not chat.turn_tool_mode or (not chat.turn.autonomy and (chat.cfg.tools or {}).get('max_steps', 1) == 1):
         return []
     return tool_schemas(chat)
 

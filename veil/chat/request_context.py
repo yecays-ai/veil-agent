@@ -725,7 +725,7 @@ class TurnContext:
         message['content'] = render(low - 1)
         return '已截断'
 
-    def append_tool_result(self, call_id, execution, name, next_offered, *, private_browser=False):
+    def append_tool_result(self, call_id, execution, name, next_offered, *, private_browser=False, args=None):
         from veil.windows.windows_observer import observation_image_message
         if execution.state == '成功' and getattr(execution.result, 'capture_payload', None):
             execution = replace(execution, result=register_tool_captures(self.turn.captures, execution.result))
@@ -733,6 +733,8 @@ class TurnContext:
         msg = {'role': 'tool', 'tool_call_id': call_id, 'content': content}
         self.messages.append(msg)
         hint = retained_output_hint(execution.result) if name in ('shell', 'quest_check') and isinstance(execution.result, str) else ''
+        if name == 'my_log' and execution.state == '成功' and args and args.get('view') == 'current':
+            hint = f"Reread my_log(view=current, offset={args.get('offset', 0)}) with a smaller limit."
         if hint or getattr(content, 'recall_page', None) or getattr(content, 'file_page', None):
             self.retained_tool_results[id(msg)] = (hint, content)
         image = observation_image_message(execution.result, identity_names(self.cfg))

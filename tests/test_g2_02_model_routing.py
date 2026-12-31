@@ -1,13 +1,9 @@
-from tests.file_tool_fixture import file_tool_options
-from veil.chat.turn import BackgroundContext
-from veil.chat import tool_schemas as chat_tools
-from veil.server.chat_timeline import post_message_action
-from contextlib import nullcontext
-from datetime import datetime, timedelta
-from decimal import Decimal
 import json
 import tempfile
 import unittest
+from contextlib import nullcontext
+from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,16 +11,24 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
-from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent, UserError
+from tests.file_tool_fixture import file_tool_options
+from veil.chat import reply_cadence
+from veil.chat import tool_schemas as chat_tools
+from veil.chat.turn import BackgroundContext
+from veil.core.agent_types import (
+    BudgetExceeded,
+    RequestFailed,
+    RequestNotSent,
+    UserError,
+)
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import ActivityState, Chat, make_model, run_chat
-from veil.chat import reply_cadence
-from veil.tools import user_notices
+from veil.server.chat_timeline import post_message_action
 from veil.server.web_agent import ChatAction, Hub
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import Store
-
+from veil.tools import user_notices
 
 CHARACTER_TOML = '''name = "Peter"
 provider = "primary"
@@ -1974,6 +1978,28 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertFalse(reopened.paused_tasks.has_paused_tasks())
         self.assertEqual(reopened.paused_tasks.paused_task()['cancel_reason'], 'goal_completed')
 
+    def test_unassigned_resume_observes_a_new_pause_before_writing(self):
+        def endpoint(req):
+            chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
+            call = _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'Should not run.'})
+            return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+
+        harness = FakeProviderHarness(dict.fromkeys(('fake-primary', 'fake-backup'), endpoint))
+        files = FakeTools()
+        _, _, _, chat, _ = self._make_chat(harness, tools=files)
+        chat.activity_enabled = lambda: True
+        chat.long_tasks.invoke('quest_update', dict(action='create', title='Packing', goal='Packing list'))
+        goal = chat.long_tasks.read()
+        with chat.background_turn('fixture-wake'):
+            chat.paused_tasks.save_paused_task(
+                chat, request_id='original', goal='', input_text='Check on things.',
+                failure_reason='offline', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        self._advance(3600)
+        resume_claimed(chat, chat.paused_tasks.claim_due_paused_task(chat), lambda *_: None)
+        self.assertEqual(len(harness.calls), 1)
+        self.assertTrue(chat.turn.autonomy_interrupted)
+        self.assertEqual(files.invocations, [])
+
     def test_user_paused_goal_holds_its_waiting_autonomous_continuation(self):
         harness, files = FakeProviderHarness({}), FakeTools()
         _, _, _, chat, _ = self._make_chat(harness, tools=files)
@@ -2394,8 +2420,10 @@ class G202ModelRoutingTests(unittest.TestCase):
 
     def test_candidate_image_cost_defaults_and_relay_override(self):
         from veil.core.facts import (
-            DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS,
-            estimate_message_tokens, image_tokens_for_provider,
+            DEEPSEEK_IMAGE_TOKENS,
+            DEFAULT_IMAGE_TOKENS,
+            estimate_message_tokens,
+            image_tokens_for_provider,
         )
 
         official = {'model': 'deepseek-flash', 'base_url': 'https://api.deepseek.com/v1'}

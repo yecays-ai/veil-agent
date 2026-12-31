@@ -78,6 +78,8 @@ def read_activity(chat, args):
         key = chat.bg.run_id
         rows = wake_actions(chat.store, chat.cfg.id, key)
         page, state, _ = detail_page(args, key, json.dumps(rows, ensure_ascii=False), stable_hash(rows), 'wake_id', name)
+        if state != '成功':
+            return page, state, name
         return wrap_untrusted_tool_data('host_output', prompts.text('safety.untrusted_host_output'), page), state, name
     if not isinstance(args, dict) or args.get('view', 'recent') not in ('recent', 'directory', 'detail', 'wakes_today', 'today_stats'):
         return 'Choose directory, detail, recent, wakes_today or today_stats.', '被拒绝', name

@@ -72,7 +72,7 @@ class TurnJournal:
 
     @property
     def replay_task_id(self):
-        return self.background.goal_id if self.background else None
+        return self.background.effective_goal if self.background else None
 
     def route_changed(self):
         self.switched_at = len(self.results)

@@ -93,7 +93,7 @@ class ToolTurn:
     def __init__(self, chat, context, *, retry_of_request_id, kind):
         self.chat, self.context = chat, context
         self.turn = context.turn
-        self.tools_enabled = chat.tool_mode
+        self.tools_enabled = chat.turn_tool_mode
         self.background = chat.bg if self.turn.autonomy else None
         self.snapshots = TurnSnapshots(chat, context, self.turn.request_id, kind)
         self.journal = TurnJournal(chat, context.current_text, retry_of_request_id)
@@ -507,7 +507,8 @@ class ToolTurn:
         message = result_state = None
         if not overflow:
             result_state = self.context.append_tool_result(
-                attempt.call.id, execution, attempt.name, next_offered, private_browser=attempt.private_browser)
+                attempt.call.id, execution, attempt.name, next_offered, private_browser=attempt.private_browser,
+                args=attempt.args)
             message = self.messages[-1]
             if self.turn.dream and execution.state == '成功':
                 if writes:
@@ -665,15 +666,16 @@ class ToolTurn:
                 self.autonomy_tool_steps += 1
             attempt.prepare(self.chat)
             # A pause during an unassigned wake must stop pending writes, not private reflection.
-            if self.background:
-                self.background.writing = attempt.replay_effect and attempt.name != 'thought'
+            if self.background and attempt.replay_effect and attempt.name != 'thought':
+                target = attempt.args.get('task_id') if attempt.name == 'quest_update' and isinstance(attempt.args, dict) else None
+                self.background.write_goal = target if isinstance(target, str) else ''
             try:
                 if self._yielded('Stopped before dispatching the next tool.'):
                     return False
                 batch.append(self._run_batch_call(attempt, blocked, overflow, next_offered))
             finally:
                 if self.background:
-                    self.background.writing = False
+                    self.background.write_goal = None
             if self._yielded('Autonomous activity yielded after this step to let chat or a control action proceed.'):
                 break
         if budget_refusal:

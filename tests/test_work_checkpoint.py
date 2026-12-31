@@ -1,7 +1,7 @@
-from datetime import datetime, timedelta
-from pathlib import Path
 import tempfile
 import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
 from veil.core.agent_types import now
@@ -63,6 +63,16 @@ class WorkCheckpointTests(unittest.TestCase):
         kept = self.checkpoint.capture_work()
         self.assertEqual(kept['id'], first['id'])
         self.assertEqual(kept['goal'], 'build the page')
+
+    def test_unreadable_goal_preserves_request_evidence(self):
+        from unittest.mock import patch
+
+        from veil.core.agent_types import UserError
+        self.make([evidence()], goal_id='a')
+        with patch.object(self.long_tasks, 'read', side_effect=UserError('damaged')), self.assertLogs(level='WARNING'):
+            work = self.checkpoint.capture_work()
+        self.assertEqual(work['goal'], 'build the page')
+        self.assertTrue(work['confirmed'])
 
     def test_unrelated_goal_never_replaces_the_actual_request(self):
         self.long_tasks.task = {'task_id': 'other', 'title': 'Packing', 'status': 'active'}

@@ -108,7 +108,7 @@ def retained_output_hint(raw):
         return 'Foreground output is not retained.' if raw.startswith('cwd: ') else ''
     if not isinstance(output, dict):
         return ''
-    if 'jobs' in output or 'tasks' in output:
+    if isinstance(output.get('jobs'), list) or isinstance(output.get('tasks'), list):
         return 'Reread the same directory with a smaller limit.'
     job = str(output.get('job_id', ''))
     if re.fullmatch(r'sub-[0-9a-f]{16}', job):
@@ -117,7 +117,7 @@ def retained_output_hint(raw):
         target = f", task_id={output['task_id']}" if output.get('task_id') else ''
         return f"Reread with quest_check(action=detail{target}, offset={output.get('offset', 0)}) and a smaller limit."
     if 'task_id' in output and 'progress' in output:
-        return 'Read the current task with quest_check(action=detail) and a smaller limit.'
+        return f"Read with quest_check(action=detail, task_id={output['task_id']}) and a smaller limit."
     if not re.fullmatch(r'host-[0-9a-f]{16}', job):
         return ''
     if (stream := output.get('stream')) in ('stdout', 'stderr') and type(offset := output.get('offset')) is int:

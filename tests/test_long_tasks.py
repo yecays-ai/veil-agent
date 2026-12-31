@@ -6,13 +6,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.chat_fixture import _text_message, _tool_message, write_character
-from veil.autonomy.long_tasks import LongTaskStore
 from tests.file_tool_fixture import file_tool_options
-from veil.tools.tool_access import ToolBinding, ToolDirectory
-from veil.tools.tools_agent import FilesystemTools
+from veil.autonomy.long_tasks import LongTaskStore
 from veil.chat.request_context import model_tool_result
 from veil.core.agent_types import RequestFailed
 from veil.core.veil_agent import Budget, Chat, Store, UserError
+from veil.tools.tool_access import ToolBinding, ToolDirectory
+from veil.tools.tools_agent import FilesystemTools
 
 
 class LongTaskTests(unittest.TestCase):
@@ -165,6 +165,36 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(reopened.desktop_detail(second)['status'], 'completed')
         self.assertEqual(reopened.read(task_id)['next_step'], 'Write part two.')
 
+    def test_completed_goal_moves_to_history_and_remains_citable(self):
+        from veil.brain.learned_context import LearnedContext
+        from veil.chat.turn import TurnState
+        turn = TurnState()
+        first = self.create()
+        self.tasks.invoke('quest_update', dict(action='create', title='Second', goal='Write B'), turn=turn)
+        second = turn.goal_id
+        from veil.tools.job_control import retained_output_hint
+        status = self.tasks.invoke('quest_check', dict(action='status'), turn=turn)[0]
+        self.assertIn('task_id=' + second, retained_output_hint(status))
+        self.tasks.invoke('quest_update', dict(action='update', task_id=first, status='completed',
+                                               progress_update='Report A saved'), turn=turn)
+        self.assertEqual(turn.goal_id, second)
+        reopened = LongTaskStore(self.store, 'peter')
+        def check(action, **args):
+            text, state, _ = reopened.invoke('quest_check', dict(action=action, **args), owner=True)
+            self.assertEqual(state, '成功', text)
+            return json.loads(text)
+        self.assertEqual([row['task_id'] for row in check('current')['tasks']], [second])
+        self.assertEqual(check('detail')['task_id'], second)
+        archived = check('history')['tasks'][0]['task_id']
+        self.assertEqual(archived, first)
+        self.assertIn('Report A saved', check('detail', task_id=archived)['text'])
+        reopened.invoke('quest_update', dict(action='update', task_id=second, progress_update='B underway'))
+        profile = LearnedContext(self.store.root, 'peter', {'file': 'learned-context.json'})
+        profile.invoke('ongoing', dict(action='add', text='Follow report A'))
+        key = profile.build_prompt()['ongoing'].split('[active ')[1].split(']')[0]
+        result, state, _ = profile.invoke('ongoing', dict(action='complete', id=key, sources=['long_task:' + archived]))
+        self.assertEqual(state, '成功', result)
+
     def test_tasks_are_separated_by_role(self):
         self.create()
         ghost = LongTaskStore(self.store, 'ghost')
@@ -210,7 +240,7 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual([r['text'] for r in all_steps], [f'Step {i} done.' for i in range(MAX_PROGRESS_ITEMS + 2)])
         from veil.tools.job_control import retained_output_hint
         hint = retained_output_hint(self.tasks.status_text())
-        self.assertIn('quest_check(action=detail)', hint)
+        self.assertIn(f'quest_check(action=detail, task_id={task_id})', hint)
         self.assertEqual(len(progress), MAX_PROGRESS_ITEMS)
         self.assertEqual(progress[-1]['text'], f'Step {MAX_PROGRESS_ITEMS + 1} done.')
         archive = self.store.read('peter/long-task-progress-archive.jsonl')
