@@ -33,6 +33,10 @@ class UpdateBatTests(unittest.TestCase):
         self.assertIn(command, self.commands)
         self.assertIn(command, (ROOT / 'update-main.cmd').read_text(encoding='utf-8'))
 
+    def test_update_reopens_through_the_desktop_launcher(self):
+        self.assertNotIn('start "" "%EXE%"', self.commands)
+        self.assertIn('call start-desktop.bat', self.commands)
+
     def test_runs_from_a_copy_because_pull_may_rewrite_it(self):
         self.assertIn('--running-copy', self.commands)
         self.assertLess(self.commands.index('update-running.bat'), self.commands.index('git merge'))

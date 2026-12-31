@@ -97,9 +97,8 @@ if not exist "%EXE%" goto failed
 
 echo.
 echo Update finished. Opening Peter...
-start "" "%EXE%"
-timeout /t 3 >nul
-exit /b 0
+call start-desktop.bat
+exit /b %errorlevel%
 
 :still_running
 echo Peter is still running. Quit Peter first, then double-click update.bat again.
