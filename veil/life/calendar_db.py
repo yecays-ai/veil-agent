@@ -99,9 +99,92 @@ class CalendarDB:
         with self.transaction(read=True) as db:
             return [json.loads(body) for body, in db.execute(sql)]
 
-    def periods(self):
+    def history_page(self, key, limit, offset):
+        if not isinstance(key, str):
+            raise ValueError('Provide a record id.')
         with self.transaction(read=True) as db:
-            return [dict(start=start, end=end) for start, end in db.execute('SELECT start,end FROM periods ORDER BY start')]
+            found = db.execute("""
+                SELECT json_array_length(body,'$.history') FROM records
+                WHERE id=? AND body->>'kind'!='sticky'
+            """, (key,)).fetchone()
+            if not found:
+                raise ValueError('Provide a record id.')
+            page = db.execute("""
+                SELECT h.value FROM records r, json_each(r.body,'$.history') h
+                WHERE r.id=? ORDER BY h.key DESC LIMIT ? OFFSET ?
+            """, (key, limit, offset))
+            return [json.loads(value) for value, in page], found[0] or 0
+
+    def record_page(self, *, key, kind, state, start, end, today, limit, offset):
+        filters = ["body->>'kind' = :kind" if kind else "body->>'kind' != 'sticky'"]
+        params = dict(key=key, kind=kind, state=state, start=start, end=end, today=today, limit=limit, offset=offset)
+        if key is not None:
+            filters.append('id = :key')
+        if start:
+            filters.append("body->>'date' >= :start")
+        if end:
+            filters.append("body->>'date' <= :end")
+        if state is not None and kind != 'sticky':
+            # A repeating note's saved state may describe yesterday. Filter before paging.
+            filters.append("""CASE WHEN body->>'repeat' IN ('daily','weekly') AND body->>'state'!='paused'
+                THEN CASE WHEN EXISTS (SELECT 1 FROM checks c WHERE c.day=:today AND c.id=records.id
+                                       AND c.body->>'state'='completed') THEN 'completed' ELSE 'active' END
+                ELSE body->>'state' END = :state""")
+        order = 'rowid'
+        if kind == 'deadline':
+            order = "body->>'date', rowid"
+        elif kind == 'event':
+            stamp = "body->>'date' || coalesce(nullif(body->>'time',''),'99:99')"
+            if start or end:
+                order = f"{stamp}, rowid"
+            else:
+                order = f"""CASE WHEN body->>'date'>=:today THEN {stamp} END ASC NULLS LAST,
+                            {stamp} DESC, CASE WHEN body->>'date'>=:today THEN rowid ELSE -rowid END"""
+        elif not kind:
+            # Today's appointments, then standing tasks, then newest archived appointments.
+            order = """CASE WHEN body->>'kind'!='event' THEN 1 WHEN body->>'date'=:today THEN 0 ELSE 2 END,
+                       CASE WHEN body->>'kind'='event' AND body->>'date'!=:today THEN -rowid ELSE rowid END"""
+        source = ' FROM records WHERE ' + ' AND '.join(filters)
+        with self.transaction(read=True) as db:
+            total = db.execute('SELECT count(*)' + source, params).fetchone()[0]
+            sql = "SELECT json_remove(body,'$.history')" + source + f' ORDER BY {order} LIMIT :limit OFFSET :offset'
+            return [json.loads(body) for body, in db.execute(sql, params)], total
+
+    def daily_candidates(self, day, ids, *, allow_self_check):
+        with self.transaction(read=True) as db:
+            rows = db.execute("""
+                SELECT json_remove(r.body,'$.history') FROM records r
+                LEFT JOIN checks c ON c.day=:day AND c.id=r.id
+                WHERE r.body->>'repeat'='daily' AND r.body->>'state'!='paused'
+                  AND (:ids IS NULL OR r.id IN (SELECT value FROM json_each(:ids)))
+                  AND (c.body->>'state' IS NOT 'completed' OR (:allow AND c.body->>'by'='character'))
+                ORDER BY r.rowid
+            """, dict(day=day, ids=json.dumps(list(ids)) if ids is not None else None, allow=allow_self_check))
+            return [json.loads(body) for body, in rows]
+
+    def desktop_rows(self):
+        with self.transaction(read=True) as db:
+            total = db.execute('SELECT count(*) FROM records').fetchone()[0]
+            visible = db.execute("""
+                SELECT json_remove(body,'$.history'), json_array_length(body,'$.history')
+                FROM records WHERE id NOT IN (
+                    SELECT id FROM records WHERE body->>'kind'='note' AND body->>'state'='completed'
+                      AND body->>'repeat'='none'
+                    ORDER BY body->>'completed_at' DESC, rowid LIMIT -1 OFFSET 30
+                ) ORDER BY rowid
+            """)
+            rows = []
+            for body, count in visible:
+                row = json.loads(body)
+                if count:
+                    row['history_count'] = count
+                rows.append(row)
+            return rows, total - len(rows)
+
+    def periods(self, limit=-1, offset=0):
+        with self.transaction(read=True) as db:
+            rows = db.execute('SELECT start,end FROM periods ORDER BY start LIMIT ? OFFSET ?', (limit, offset))
+            return [dict(start=start, end=end) for start, end in rows]
 
     def missed_reminders(self):
         with self.transaction(read=True) as db:
@@ -126,9 +209,11 @@ class CalendarDB:
                 days.setdefault(day, {})[key] = json.loads(body)
             return {'started': started and started[0], 'days': days}
 
-    def moods(self):
+    def moods(self, day=None):
         with self.transaction(read=True) as db:
-            return {day: json.loads(body) for day, body in db.execute('SELECT day,body FROM moods')}
+            sql = 'SELECT day,body FROM moods'
+            rows = db.execute(sql) if day is None else db.execute(sql + ' WHERE day=?', (day,))
+            return {date: json.loads(body) for date, body in rows}
 
     def _write_mood(self, day, person, emoji, stamp):
         with self.transaction() as db:

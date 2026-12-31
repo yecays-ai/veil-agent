@@ -668,6 +668,10 @@ class ChatSendUITests(unittest.TestCase):
             self.assertEqual(json.loads(records.invoke({'action': 'list', 'kind': 'event'})[0])[0]['title'], 'New plan')
             phone.reload()
             expect(phone.get_by_text('New plan', exact=True).first).to_be_visible()
+            phone.get_by_text('New plan', exact=True).first.click()
+            with phone.expect_response(lambda res: res.url.endswith('/api/life') and res.request.method == 'POST'):
+                phone.get_by_text('修改历史（1）', exact=True).click()
+            expect(phone.locator('details[open]')).to_contain_text('Shared outing')
 
     def test_open_calendar_refreshes_occurrence_after_midnight(self):
         from datetime import datetime, timedelta

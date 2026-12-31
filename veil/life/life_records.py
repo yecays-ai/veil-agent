@@ -147,20 +147,6 @@ def effective(row, today=None, checks=None):
 
 
 RECORD_FIELDS = ('title', 'content', 'date', 'time', 'state', 'kind', 'repeat', 'remind', 'remind_before')
-FOLD_AFTER = 30
-
-
-def fold_completed(rows):
-    """Keep the newest completed one-off notes visible; return (visible rows, folded count)."""
-    done = sorted(
-        (r for r in rows if r.get('kind') == 'note' and r.get('repeat') not in ('daily', 'weekly') and r.get('state') == 'completed'),
-        key=lambda r: str(r.get('completed_at') or ''),
-        reverse=True,
-    )
-    hidden = {r['id'] for r in done[FOLD_AFTER:]}
-    return [r for r in rows if r.get('id') not in hidden], len(hidden)
-
-
 TIME_RE = re.compile(r'([01]\d|2[0-3]):[0-5]\d')
 MOOD_PEOPLE = ('user', 'character')
 
@@ -201,7 +187,7 @@ class LifeRecords(CalendarDB):
             rows = self.read(history=False)
             checks = self.daily_checks(since=since)
             try:
-                moods = self.moods()
+                moods = self.moods(today)
             except (OSError, ValueError, AttributeError, TypeError) as exc:
                 logging.warning('Life mood unavailable (%s)', type(exc).__name__)
                 moods = None
@@ -523,32 +509,16 @@ class LifeRecords(CalendarDB):
                 + json.dumps(targets, ensure_ascii=False) + '\n')
 
     def pending_daily(self, day, ids=None):
-        with self.transaction(read=True):
-            rows = self.read(history=False)
-            checks = self.daily_checks(since=day)
-        return [
-            r for r in rows
-            if daily_due(r, day)
-            and (ids is None or r['id'] in ids) and r.get('state') != 'paused'
-            and check_on(r, day, checks)['state'] != 'completed'
-        ]
+        return [row for row in self.daily_candidates(day, ids, allow_self_check=False) if daily_due(row, day)]
 
     def daily_reply_current(self, day, pending):
-        # Called under the chat commit lock. The role may have checked its own work this turn.
-        with self.transaction(read=True):
-            rows = {r['id']: r for r in self.read(history=False)}
-            checks = self.daily_checks(since=day)['days'].get(day, {})
-        for before in pending:
-            key = before['id']
-            row = rows.get(key)
-            if not row or not daily_due(row, day) or row.get('state') == 'paused':
-                return False
-            if any(row.get(k) != before.get(k) for k in ('title', 'content', 'date')):
-                return False
-            entry = checks.get(key, {})
-            if entry.get('state') == 'completed' and entry.get('by') != 'character':
-                return False
-        return True
+        # The role may have checked its own work during generation.
+        before = {row['id']: row for row in pending}
+        rows = self.daily_candidates(day, before, allow_self_check=True)
+        return len(rows) == len(before) and all(
+            daily_due(row, day) and all(row.get(k) == before[row['id']].get(k) for k in ('title', 'content', 'date'))
+            for row in rows
+        )
 
     def _claim_daily(self, kind, current, start_minute):
         if not (current.hour < 6 or (current.hour == 23 and current.minute >= start_minute)):
@@ -671,7 +641,7 @@ class LifeRecords(CalendarDB):
                             followup=status, snoozed_until=until)
             return {'id': key, 'revision': row['revision'], 'day': day, 'status': status, 'snoozed_until': until}, row['title']
 
-    def _list_records(self, args):
+    def _list_records(self, args, limit, offset):
         kind = args.get('kind')
         start, end = args.get('date_from'), args.get('date_to')
         if 'date' in args:
@@ -686,51 +656,37 @@ class LifeRecords(CalendarDB):
         if any(day is not None and not _ok_date(day) for day in (start, end)) or (start and end and start > end):
             raise ValueError('Use an ordered YYYY-MM-DD date range.')
         if kind == 'period':
-            return self.periods(), 'period records'
+            with self.transaction(read=True) as db:
+                total = db.execute('SELECT count(*) FROM periods').fetchone()[0]
+                return self.periods(limit, offset), total, 'period records'
 
         current = datetime.fromisoformat(now())
         today = current.date().isoformat()
-        with self.transaction(read=True) as db:
-            if 'id' in args:
-                item = record(db, args['id'])
-                saved = [item] if item else []
-            else:
-                saved = self.read(history=False)
+        key = args.get('id')
+        if 'id' in args and not isinstance(key, str):
+            raise ValueError('invalid record id')
+        state = args.get('state', 'active' if kind == 'deadline' and key is None else None)
+        if not all(isinstance(v, str) or v is None for v in (kind, state)):
+            raise ValueError('invalid kind or state')
+        if ranged:
+            kind = 'event'
+        with self.transaction(read=True):
+            rows, total = self.record_page(key=key, kind=kind, state=state, start=start, end=end,
+                                           today=today, limit=limit, offset=offset)
             checks = {}
-            if not ranged and kind in (None, 'note'):
-                checks = self.daily_checks(record_id=args.get('id'), since=(current.date() - timedelta(days=1)).isoformat())
+            if any(row.get('repeat') in ('daily', 'weekly') for row in rows):
+                checks = self.daily_checks(record_id=key, since=(current.date() - timedelta(days=1)).isoformat())
         if kind == 'sticky':
-            notes = [
-                {key: row[key] for key in ('id', 'date', 'content')} | {'replies': self.visible_sticky_replies(row)}
-                for row in saved if row.get('kind') == 'sticky'
-            ]
-            return notes, 'sticky notes'
-
-        rows = [effective(row, today, checks) for row in saved
-                if row['kind'] != 'sticky' and (not kind or row.get('kind') == kind)]
-        state = args.get('state', 'active' if kind == 'deadline' and 'id' not in args else None)
-        if state is not None:
-            rows = [r for r in rows if r.get('state') == state]
+            return [{k: row[k] for k in ('id', 'date', 'content')} | {'replies': self.visible_sticky_replies(row)}
+                    for row in rows], total, 'sticky notes'
         if kind == 'deadline':
             return [
-                {**{key: row[key] for key in ('id', 'revision', 'title', 'content', 'date', 'state') if key in row},
+                {**{k: row[k] for k in ('id', 'revision', 'title', 'content', 'date', 'state') if k in row},
                  'days_left': (calendar_date.fromisoformat(row['date']) - current.date()).days}
-                for row in sorted(rows, key=lambda r: r['date'])
-            ], 'deadlines'
+                for row in rows
+            ], total, 'deadlines'
 
-        if ranged or kind == 'event':
-            events = [r for r in rows if r['kind'] == 'event'
-                      and (start is None or r['date'] >= start)
-                      and (end is None or r['date'] <= end)]
-            events.sort(key=lambda r: (r['date'], r.get('time') or '99:99'))
-            if not ranged:
-                # Keep today's entries ahead of the archive even if the tool result is clipped.
-                events = ([r for r in events if r['date'] >= today]
-                          + [r for r in reversed(events) if r['date'] < today])
-            if 'id' not in args:
-                events = [_event_summary(r, details=ranged) for r in events]
-            return events, 'life records'
-
+        rows = [effective(row, today, checks) for row in rows]
         for row in rows:
             if row.get('repeat') not in ('daily', 'weekly'):
                 continue
@@ -739,13 +695,9 @@ class LifeRecords(CalendarDB):
                 yesterday = (current.date() - timedelta(days=1)).isoformat()
                 if previous := checks['days'].get(yesterday, {}).get(row['id']):
                     row['previous_occurrence'] = {'day': yesterday, **previous}
-        if not kind and 'id' not in args:
-            # Don't let the event archive evict standing tasks or reverse their order.
-            current = [_event_summary(r) for r in rows if r['kind'] == 'event' and r['date'] == today]
-            other = [r for r in rows if r['kind'] != 'event']
-            events = [_event_summary(r) for r in reversed(rows) if r['kind'] == 'event' and r['date'] != today]
-            rows = current + other + events
-        return rows, 'life records'
+        if key is None:
+            rows = [_event_summary(row, details=ranged) if row['kind'] == 'event' else row for row in rows]
+        return rows, total, 'life records'
 
     def invoke(self, args, *, revisions=None):
         try:
@@ -769,17 +721,10 @@ class LifeRecords(CalendarDB):
                 if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 200:
                     raise ValueError('Use offset >= 0 and limit 1..200.')
                 if action == 'history':
-                    with self.transaction(read=True) as db:
-                        row = record(db, key)
-                    if not row or row['kind'] == 'sticky':
-                        raise ValueError('Provide a record id.')
-                    result, summary = list(reversed(row.get('history', []))), 'record history'
+                    result, total = self.history_page(key, limit, offset)
+                    summary = 'record history'
                 else:
-                    result, summary = self._list_records(args)
-                    for item in result:
-                        item.pop('history', None)
-                total = len(result)
-                result = result[offset:offset + limit]
+                    result, total, summary = self._list_records(args, limit, offset)
                 if revisions is not None:
                     revisions.update((r['id'], r['revision']) for r in result if 'revision' in r)
                 if total > limit or 'offset' in args or 'limit' in args:

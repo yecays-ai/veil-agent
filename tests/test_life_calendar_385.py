@@ -117,6 +117,19 @@ class SharedCalendarTests(CalendarFixture):
         notes = json.loads(self.records.invoke(dict(action='list', kind='note', offset=30))[0])
         self.assertEqual((notes['total'], len(notes['items'])), (35, 5))
 
+    def test_state_filter_precedes_paging_when_yesterdays_daily_check_expires(self):
+        with mock.patch.object(life_records, 'now', return_value='2026-11-18T08:00:00+08:00') as clock:
+            row = self.records.write(dict(kind='note', title='Daily', repeat='daily'), 'user')
+            self.records.write(dict(id=row['id'], state='completed'), 'user')
+            self.records.write(dict(kind='note', title='Other'), 'user')
+            query = dict(action='list', kind='note', state='active', limit=1)
+            page = json.loads(self.records.invoke(dict(query, offset=0))[0])
+            self.assertEqual((page['total'], page['items'][0]['title']), (1, 'Other'))
+            clock.return_value = '2026-11-19T08:00:00+08:00'
+            page = json.loads(self.records.invoke(query)[0])
+            self.assertEqual((page['total'], page['items'][0]['title']), (2, 'Daily'))
+            self.assertEqual(json.loads(self.records.invoke(dict(query, offset=3))[0])['items'], [])
+
     def test_range_list_returns_every_event_in_order(self):
         for day, time in (('2026-11-21', ''), ('2026-11-20', '18:00'), ('2026-11-20', '09:00'), ('2026-12-01', '')):
             self.records.write({'kind': 'event', 'title': day + time, 'date': day, 'time': time}, 'Lan')

@@ -29,6 +29,7 @@ export type Row = {
   completed_at?: string;
   mood?: string;
   reminder_missed?: string;
+  history_count?: number;
   history?: { at: string; by: string; title: string; content?: string; date?: string; time?: string; state: string }[];
   progress?: { time: string; text: string }[];
 };

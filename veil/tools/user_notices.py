@@ -93,6 +93,8 @@ class UserNotices:
                 return None
             entry = {'role': 'system', 'origin': 'system_notice', 'message_id': item_id,
                      'time': now.isoformat(), 'content': normalized}
+            if isinstance(text, LifeNotice):
+                entry['life_id'] = text.life_id
             data['items'].append({
                 'id': item_id, 'at': now.isoformat(), 'kind': str(kind or 'timeline'),
                 'text': normalized, 'state': 'delivered', 'wake_attempted': True,
@@ -439,11 +441,17 @@ def calendar_due(chat, due, output):
         return
     ref = f"{due['id']}:{due['schedule_revision']}"
     try:
-        # A crash may have left the durable chat message ahead of the calendar receipt.
-        if due.get('retry') and chat.store.read_tail(
-                chat.path, 1, where=lambda r: r.get('role') == 'assistant'
-                and r.get('calendar_ref') == ref and not r.get('delivery_rejected')):
-            due['outcome'] = 'due'
+        # Either delivery can be durable before SQLite marks the reminder processed.
+        delivered = None
+        if due.get('retry'):
+            delivered = next((row['notice_kind'] for row in chat.user_notices.with_history([])
+                              if row['message_id'] in (f'calendar:{ref}', f'interrupted:calendar:{ref}')), None)
+            if not delivered and chat.store.read_tail(
+                    chat.path, 1, where=lambda r: r.get('role') == 'assistant'
+                    and r.get('calendar_ref') == ref and not r.get('delivery_rejected')):
+                delivered = 'assistant'
+        if delivered:
+            due['outcome'] = 'missed' if delivered == 'calendar_missed' else 'due'
         else:
             due = _deliver_calendar_reminder(chat, due, output, ref)
         if due:
@@ -454,8 +462,13 @@ def calendar_due(chat, due, output):
 
 
 def _deliver_calendar_reminder(chat, due, output, ref):
+    def notify(text):
+        notice = LifeNotice(text, due['id'])
+        if chat.user_notices.record_timeline(notice, kind='calendar_' + due['outcome'], event_id=f'calendar:{ref}'):
+            output(notice)
+
     if due['outcome'] == 'missed':
-        output(LifeNotice(f"错过的提醒：{due['time']} {due['title']}", due['id']))
+        notify(f"错过的提醒：{due['time']} {due['title']}")
     else:
         def still_current():
             current = chat.life_records.current_due_reminder(due)
@@ -480,7 +493,7 @@ def _deliver_calendar_reminder(chat, due, output, ref):
             if str(reply or '').strip():
                 delivery.emit_reply_bubbles(chat, output)
             else:
-                output(LifeNotice('⏰ ' + label + '（日历提醒）', due['id']))
+                notify('⏰ ' + label + '（日历提醒）')
     return due
 
 

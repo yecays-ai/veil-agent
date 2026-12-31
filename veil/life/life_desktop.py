@@ -2,7 +2,7 @@
 from veil.core.agent_types import UserError, semantic_role
 from veil.life import life_records
 from veil.life.calendar_db import record
-from veil.life.life_records import effective, fold_completed, occurrence_day
+from veil.life.life_records import effective, occurrence_day
 
 
 def _desktop_record(row, today, checks, missed):
@@ -21,7 +21,7 @@ def desktop_records(chat):
     """Project shared records and long tasks for the desktop life view."""
     records = chat.life_records
     with records.transaction(read=True):
-        stored = records.read()
+        stored, folded = records.desktop_rows()
         missed, checks, moods = records.missed_reminders(), records.daily_checks(), records.moods()
         periods = records.periods()
         today = life_records.now()[:10]
@@ -37,7 +37,6 @@ def desktop_records(chat):
         if status == 'completed':
             row['completed_at'] = row['updated_at']
         rows.append(row)
-    rows, folded = fold_completed(rows)
     return {'records': rows, 'folded': folded,
             'moods': moods, 'daily_checks': checks, 'periods': periods}
 

@@ -6,10 +6,21 @@ import { labels, recurring, dayDifference, editAllowed, stateLabels, input, foll
 
 export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peterName, busy, writer, openForm, action, todayKey}:
   LifeView["details"] & {row: Row; ticket?: boolean}) {
-  const [detail, setDetail] = useState<{ id: string; updated_at?: string; progress?: Row["progress"] | null }>();
+  const [detail, setDetail] = useState<{ row: Row; result?: Row | null }>();
   const task = row.source === "long_task_update";
-  const archive = task && detail?.id === row.id && detail.updated_at === row.updated_at ? detail : undefined;
-  const progress = archive?.progress ?? row.progress;
+  const current = (saved: Row) => saved.id === row.id && saved.revision === row.revision && saved.updated_at === row.updated_at;
+  const archive = detail && current(detail.row) ? detail : undefined;
+  const progress = archive?.result?.progress ?? row.progress;
+  const history = archive?.result?.history ?? row.history;
+  const historyCount = row.history_count ?? history?.length;
+  const loadArchive = async (event: React.SyntheticEvent<HTMLDetailsElement>) => {
+    if (!event.currentTarget.open || (archive && archive.result !== null) || (!task && history)) return;
+    const request = { row };
+    setDetail(request);
+    const result = await api<{ record: Row | null }>("/api/life", { find: row.id })
+      .then(data => data.record).catch(() => null);
+    setDetail(active => active === request ? { row, result: result && current(result) ? result : null } : active);
+  };
   const isRec = recurring(row);
   const check = dayChecks[row.id];
   const done = todoDone(row, check);
@@ -107,10 +118,11 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peter
         </button>
       )}
 
-      {!!row.history?.length && (
-        <details className="mt-3 text-xs">
-          <summary>修改历史（{row.history.length}）</summary>
-          {[...row.history].reverse().map((h, i) => (
+      {!!historyCount && (
+        <details key={row.revision} className="mt-3 text-xs" onToggle={loadArchive}>
+          <summary>修改历史（{historyCount}）</summary>
+          {!history && <p>{archive?.result === null ? "历史未能读取，重新展开可重试。" : "正在读取…"}</p>}
+          {[...(history ?? [])].reverse().map((h, i) => (
             <p className="mt-2 whitespace-pre-wrap" key={i}>
               {[h.at?.slice(0, 16).replace("T", " "), writer(h.by), h.title, h.date, h.time, stateLabels[h.state], h.content].filter(Boolean).join(" · ")}
             </p>
@@ -119,17 +131,9 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peter
       )}
 
       {!!progress?.length && (
-        <details className="mt-3 text-xs" onToggle={async e => {
-          if (!task || !e.currentTarget.open || (archive && archive.progress !== null)) return;
-          const request = { id: row.id, updated_at: row.updated_at };
-          setDetail(request);
-          const record = await api<{ record: Row | null }>("/api/life", { find: row.id })
-            .then(data => data.record).catch(() => null);
-          const steps = record?.id === row.id && record.updated_at === row.updated_at ? record.progress : null;
-          setDetail(current => current === request ? { ...request, progress: steps ?? null } : current);
-        }}>
-          <summary>计划进展（{task && !archive?.progress ? "最近 " : ""}{progress.length}）</summary>
-          {archive?.progress === null && <p>更早进展未能读取，重新展开可重试。</p>}
+        <details className="mt-3 text-xs" onToggle={task ? loadArchive : undefined}>
+          <summary>计划进展（{task && !archive?.result?.progress ? "最近 " : ""}{progress.length}）</summary>
+          {archive?.result === null && <p>更早进展未能读取，重新展开可重试。</p>}
           {progress.map((v, i) => <p key={i} className="mt-2 whitespace-pre-wrap">{v.time?.slice(0, 16).replace("T", " ")} {v.text}</p>)}
         </details>
       )}

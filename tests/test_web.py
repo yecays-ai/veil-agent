@@ -797,6 +797,10 @@ class WebTests(unittest.TestCase):
         self.assertIn('09:30 体检 →', notices[0]['text'])
         status, body = self.call('/api/life', {'find': hers['id']})
         self.assertEqual((status, body['found'], body['record']['time']), (200, True, '10:00'))
+        self.assertEqual(body['record']['history'][0]['time'], '09:30')
+        summary, = self.call('/api/life')[1]['records']
+        self.assertNotIn('history', summary)
+        self.assertEqual(summary['history_count'], 1)
         self.assertEqual(self.call('/api/life', {'find': 'nope'})[1]['found'], False)
         self.assertEqual(self.call('/api/life', {'find': hers['id'], 'id': 'x'})[0], 400)
 
@@ -818,7 +822,9 @@ class WebTests(unittest.TestCase):
             self.assertIsNone(future['occurrence_day'])
             self.assertEqual(row['occurrence_day'], tomorrow)
             for item in (row, future):
-                self.assertEqual(self.call('/api/life', {'find': item['id']})[1]['record'], item)
+                found = self.call('/api/life', {'find': item['id']})[1]['record']
+                self.assertEqual(found.pop('history'), [])
+                self.assertEqual(found, item)
             self.assertEqual(self.call('/api/life', dict(id=row['id'], expected_revision=row['revision'],
                                                           occurrence_day=day, state='completed'))[0], 400)
             def check(date):

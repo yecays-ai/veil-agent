@@ -1207,6 +1207,28 @@ class ChatTests(unittest.TestCase):
             self.assertIsNone(chat.life_records.claim_due_reminder())
             self.assertFalse(chat.life_records.missed_reminders())
 
+    def test_calendar_system_notice_survives_restart_before_sqlite_receipt(self):
+        from veil.tools.user_notices import calendar_due
+        records = self.chat.life_records
+        with patch('veil.life.life_records.now', return_value='2026-07-31T10:00:00+08:00') as clock:
+            for time, missed in [('10:30', False), ('11:00', True)]:
+                clock.return_value = '2026-07-31T10:00:00+08:00'
+                row = records.write(dict(kind='event', title='Visit', time=time, remind=True), 'user')
+                clock.return_value = '2026-07-31T' + ('12:30' if missed else time) + ':00+08:00'
+                shown = []
+                with patch.object(self.chat, 'send', return_value=''), patch.object(
+                        records, 'complete_due_reminder', side_effect=OSError('interrupted')):
+                    calendar_due(self.chat, records.claim_due_reminder(), shown.append)
+                self.assertEqual(shown[0].life_id, row['id'])
+                clock.return_value = '2026-07-31T13:00:00+08:00'
+                reopened = Chat(self.cfg, self.store, self.budget, self.model)
+                with patch.object(reopened, 'send', side_effect=AssertionError('duplicate wake')):
+                    calendar_due(reopened, reopened.life_records.claim_due_reminder(), self.fail)
+                self.assertIsNone(records.claim_due_reminder())
+                self.assertEqual((row['id'], row['reminder_revision']) in records.missed_reminders(), missed)
+                self.assertEqual([m['content'] for m in reopened.history_events if m.get('life_id') == row['id']],
+                                 [str(shown[0])])
+
     def test_calendar_reminder_survives_a_note_edit_during_generation(self):
         from veil.tools.user_notices import calendar_due
 

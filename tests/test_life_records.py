@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from veil.life.life_records import LifeRecords, effective, fold_completed
+from veil.life.life_records import LifeRecords, effective
 
 
 class LifeRecordsTest(unittest.TestCase):
@@ -288,7 +288,11 @@ class LifeRecordsTest(unittest.TestCase):
             event=records.write({'kind':'event','title':'Out','mood':'😊','date':'2026-11-03'},'Peter')
             self.assertEqual(event['mood'],'')
             rows=[{'id':str(i),'kind':'note','state':'completed','completed_at':'2026-11-%02dT10:00:00'%(i%28+1)} for i in range(35)]
-            visible,folded=fold_completed(rows)
+            archive = LifeRecords(store, 'archive')
+            with archive.transaction() as db:
+                db.executemany('INSERT INTO records VALUES (?,?)',
+                               [(r['id'], json.dumps(dict(r, repeat='none'))) for r in rows])
+            visible, folded = archive.desktop_rows()
             self.assertEqual((len(visible),folded),(30,5))
             self.assertEqual({r['id'] for r in visible},{str(i) for i in range(35)}-{'0','1','28','29','30'})
             records=LifeRecords(store,'legacy')
