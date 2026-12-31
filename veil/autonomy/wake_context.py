@@ -1,22 +1,23 @@
 """Recent activity and workspace evidence for an autonomous wake."""
-from datetime import datetime, timedelta
 import json
+import logging
 import os
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
 from veil import prompts
 from veil.core.agent_types import UserError, character_chat_text, is_shared_chat_message
 from veil.core.facts import (
-    activity_context, activity_deliveries, activity_note,
+    activity_context,
+    activity_deliveries,
+    activity_note,
+)
+from veil.core.facts import (
     short_activity_text as _short_context_value,
 )
 from veil.core.model_settings import SettingsError
 from veil.tools.host_files import workspace_relative_path
-
-
-GARDEN_WAKE_HINT = {'source': 'garden', 'reason': 'game_turn_required',
-                    'uses_ordinary_wake_slot': False, 'cost_budget': 'shared_daily', 'stop_controls': 'unchanged', 'status_tool': 'get_my_status'}
 
 
 def _format_duration(seconds):
@@ -110,20 +111,20 @@ def routes_cooling(chat):
 
 
 def _earlier_activities(rows, *, include_paths):
-    if not rows:
-        return ''
     earlier = []
     for row in reversed(rows):
-        item = {
-            'started_at': _short_context_value(row.get('started_at'), 40),
-            'note_then': _short_context_value(activity_note(row), 120),
-            'result': _short_context_value(row.get('result'), 20),
-        }
-        if row.get('current_focus'):
-            item['earlier_focus'] = _short_context_value(row.get('current_focus'), 90)
-        if include_paths:
-            item.update(activity_id='autonomy:' + row['started_at'], saved_files=row['lab_files_changed'])
+        note = row.get('current_focus') or activity_note(row)
+        files = row.get('lab_files_changed') if include_paths else None
+        if not note and not files:
+            continue
+        item = {'activity_id': 'autonomy:' + row['started_at']}
+        if note:
+            item['note_then'] = _short_context_value(note, 120)
+        if files:
+            item['saved_files'] = files
         earlier.append(json.dumps(item, ensure_ascii=False, separators=(',', ':')))
+    if not earlier:
+        return ''
     return prompts.text('autonomy.earlier.frame') + '\n' + '\n'.join(earlier) + '\n'
 
 
@@ -144,13 +145,13 @@ def _recall_query(history, wake_reason, task, prev, clues):
         lines.append('Wake reason: ' + _short_context_value(wake_reason, 100))
     if task and task['status'] != 'completed':
         lines.append(f"Long task ({task['status']}): {task['title'][:80]}")
-    if clues:
-        lines.append('Due life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues))
     if not any(r['role'] == 'user' for r in tail):
         prior_user = next((r for r in reversed(history) if r['role'] == 'user'), None)
         if prior_user:
             lines.append('Last user message: ' + snippet(prior_user, 80))
     lines.extend(f'{r["role"]}: {snippet(r, 65)}' for r in tail)
+    if clues:
+        lines.append('Due life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues))
     if focus := prev.get('current_focus') or activity_note(prev):
         lines.append('Previous wake focus: ' + _short_context_value(focus, 80))
     if step := prev.get('next_step'):
@@ -170,7 +171,8 @@ def _life_wake_context(controller, stamp):
         checks = life.daily_checks(life_rows)
         try:
             moods = life.moods()
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError) as exc:
+            logging.warning('Wake mood data unavailable (%s)', type(exc).__name__)
             moods = None
         life_text = state_brief(life_rows=life_rows, today=today, moods=moods, reference=reference,
                                 cfg=controller.chat.cfg, checks=checks, recall_clues=clues)
@@ -178,8 +180,9 @@ def _life_wake_context(controller, stamp):
         from veil.life.life_care import wake_hint
         if hint := wake_hint(life.path.parent, stamp, controller.chat):
             life_text = hint + '\n' + life_text
-    except (OSError, ValueError, AttributeError):
-        pass
+    except (OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
+        logging.warning('Wake life context unavailable (%s)', type(exc).__name__)
+        life_text += 'Some life data could not be read. Missing entries are unknown.\n'
     return life_text, clues
 
 
@@ -190,7 +193,9 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     elapsed = gap_text(rows, stamp.isoformat(), cfg=controller.chat.cfg)
     threads_enabled = controller.chat.cfg.autonomy.get('threads', True)
     count = 6 if threads_enabled else 3
-    recent = list(activity_deliveries(controller.chat.store, controller.chat.cfg, controller.rows[-count:]))
+    run_id = controller.chat.bg.run_id if controller.chat.bg else None
+    rows_to_show = [row for row in controller.rows[-count - 1:] if row['started_at'] != run_id][-count:]
+    recent = list(activity_deliveries(controller.chat.store, controller.chat.cfg, rows_to_show[-1:]))
     previous_text = reference = ''
     if recent:
         last = recent[-1]
@@ -201,8 +206,8 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
                 previous[key] = last[field]
         previous_text = frame + '\n' + json.dumps(previous, ensure_ascii=False) + '\n'
         reference = f'Use my_log with view=detail and activity_id={previous["activity_id"]} for the previous wake.\n'
-    earlier_text = _earlier_activities(recent[:-1], include_paths=threads_enabled)
-    auto_day, auto_pending = controller.chat.budget.category_totals(controller.chat.cfg.id)
+    earlier_text = _earlier_activities(rows_to_show[:-1], include_paths=threads_enabled)
+    auto_day, auto_pending = controller.chat.budget.category_totals(controller.chat.cfg.id, stamp.isoformat())
     remaining = max(controller.daily_budget - auto_day - auto_pending, 0)
     task = controller.chat.long_tasks.read()
     task_text = ''
@@ -221,7 +226,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
         approvals_text = controller.chat.pending_approvals.context()
     except UserError:
         approvals_text = ''
-    scheduled_reason = (('External wake hint: ' if wake_reason == GARDEN_WAKE_HINT else 'Scheduled wake note: ')
+    scheduled_reason = (('External wake hint: ' if isinstance(wake_reason, dict) else 'Scheduled wake note: ')
                         + json.dumps(wake_reason, ensure_ascii=False) + '\n') if wake_reason else ''
     presence = presence_text(controller, rows, stamp)
     sections = {
@@ -235,11 +240,12 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
         'end': (prompts.fill(prompts.text('autonomy.budget.line'), {
             'used': f'{auto_day:.6f}', 'pending': f'{auto_pending:.6f}',
             'left': f'{remaining:.6f}', 'cap': controller.daily_budget}) + '\n'
-            + controller.wake_count_text() + '\n' + missed_text
+            + controller.wake_count_text(stamp.date().isoformat()) + '\n' + missed_text
             + (f'{approvals_text}\n' if approvals_text else '') + prompts.text('autonomy.wake.rules')),
     }
     size = sum(len(section.encode('utf-8')) for section in sections.values())
-    for section, replacement in (('earlier', ''), ('life', ''), ('previous', reference)):
+    life_reference = 'Check life_record for calendar and to-dos.\n' if life_text else ''
+    for section, replacement in (('earlier', ''), ('life', life_reference), ('previous', reference)):
         if size <= max_context_bytes:
             break
         size += len(replacement.encode('utf-8')) - len(sections[section].encode('utf-8'))

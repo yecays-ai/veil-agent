@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from veil import interaction, prompts
-from veil.autonomy import long_tasks
+from veil.autonomy import wake_recovery
 from veil.chat import delivery as chat_delivery
 from veil.chat import message_actions, processing
 from veil.chat import reply_cadence as chat_cadence
@@ -86,7 +86,7 @@ class Chat:
                  voice=None, *, files=None, memory_tools=None,
                  windows=None, windows_interaction=None, display_tool=None, notices=None):
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
-        from veil.autonomy.long_tasks import LongTaskStore, PausedTasks
+        from veil.autonomy.long_tasks import LongTaskStore
         from veil.autonomy.thoughts import ThoughtIndex
         from veil.integrations.mcp_services import MCPServices
         from veil.life.life_records import LifeRecords
@@ -113,7 +113,7 @@ class Chat:
         self.last_self = None
         self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
         self.mcp_services = MCPServices.for_character(cfg, store.root / cfg.id, files)
-        self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router, budget, cfg.id)
+        self.host_turn, self.paused_tasks = HostTurn(cfg.id), wake_recovery.PausedTasks(self.model_router, budget, cfg.id)
         self.long_tasks = LongTaskStore(store, cfg.id)
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
         self.life_records = LifeRecords(store, cfg.id, cfg)
@@ -542,7 +542,7 @@ class Chat:
                     resuming = bool(retry_of_request_id) and self.investigation.resumes(retry_of_request_id)
                     self.investigation.interrupt(reason, request_id, resuming)
             else:
-                long_tasks.record_paused_task(self, exc, request_id=retry_of_request_id or request_id, text=text)
+                wake_recovery.record_paused_task(self, exc, request_id=retry_of_request_id or request_id, text=text)
             if persist_user and not self.turn.persisted and context.mids:
                 self.fail_incoming(context.mids, reason=str(exc))
             processing.finish_processing(self, failure=str(exc), request_id=request_id)

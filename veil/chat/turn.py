@@ -161,9 +161,13 @@ class BackgroundContext:
     should_yield: Any = None
     glance_steps: Any = None
     run_budget: Any = None
-    wake_source: str | None = None
+    wake_reason: str | list | dict | None = None
     turn: Any = None
     stopped: bool = False
+
+    @property
+    def wake_source(self):
+        return self.wake_reason.get('source') if isinstance(self.wake_reason, dict) else None
 
     @property
     def is_glance(self):

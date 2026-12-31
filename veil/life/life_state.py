@@ -1,9 +1,14 @@
 """Shared calendar and task facts for chat and autonomous wakes."""
-from datetime import date as calendar_date, datetime, timedelta
-from itertools import islice
+from datetime import date as calendar_date
+from datetime import datetime, timedelta
 
 from veil import prompts
-from veil.core.agent_types import identity_fields, identity_text, is_shared_chat_message, semantic_role
+from veil.core.agent_types import (
+    identity_fields,
+    identity_text,
+    is_shared_chat_message,
+    semantic_role,
+)
 from veil.life.life_records import current_weekly_check, effective, weekly_occurrence
 
 TIME_SEPARATOR_MINUTES = 15
@@ -206,18 +211,26 @@ def _task_lines(task, history, rows):
     for row in rows:
         if row['kind'] == 'plan':
             add(row, 'plan', row.get('state'), row.get('updated_at') or row.get('date'))
-    lines = ['now: ' + ('; '.join(active[:1 + MAX_PLANS]) if active else 'nothing active')]
+    lines = []
+    if active or task:
+        lines.append('now: ' + ('; '.join(active[:1 + MAX_PLANS]) if active else 'nothing active'))
     if held:
         lines.append('hold: ' + '; '.join(held[:MAX_PLANS]))
     finished.sort(key=lambda item: item[0], reverse=True)
-    return lines, [title for _, title in finished[:MAX_FINISHED]], bool(active)
+    return lines, [title for _, title in finished[:MAX_FINISHED]]
 
 
-def _calendar_lines(rows, today, reference, cfg):
+def _calendar_lines(rows, today, reference, cfg, recall_clues):
     last = _plus_days(today, EVENT_DAYS)
     upcoming = sorted((r for r in rows if r['kind'] == 'event' and r.get('state', 'active') == 'active'
                        and today <= str(r.get('date') or '') <= last),
                       key=lambda r: (r.get('date', ''), r.get('time') or '99:99'))
+    if recall_clues is not None:
+        for row in upcoming:
+            if row['date'] != today:
+                break
+            when = ' ' + row['time'] if row.get('time') else ''
+            recall_clues.append(f"{row['title']} ({today}{when})")
     shown = []
     for row in upcoming[:MAX_EVENTS]:
         when = row['date'][5:10] + (' ' + row['time'] if row.get('time') else '')
@@ -275,8 +288,8 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
     reference = _today_reference(today, reference)
     rows = [effective(identity_fields(r), today) for r in life_rows
             if isinstance(r, dict) and isinstance(r.get('title'), str) and r.get('kind') in ('event', 'note', 'plan')]
-    lines, finished, active = _task_lines(task, task_history, rows)
-    lines.extend(_calendar_lines(rows, today, reference, cfg))
+    lines, finished = _task_lines(task, task_history, rows)
+    lines.extend(_calendar_lines(rows, today, reference, cfg, recall_clues))
 
     def todo_order(row):
         if row.get('repeat') == 'daily':
@@ -285,14 +298,19 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
         return (0 if day == today else 1 if day and day < today else 3, day)
 
     todos = [r for r in rows if r['kind'] == 'note' and r.get('state') == 'active' and r.get('repeat') != 'weekly']
-    weekly = list(_weekly_open(rows, today, checks, reference))
-    todos.extend(weekly)
-    if recall_clues is not None:
-        recall_clues.extend(islice(_due_life_clues(rows, weekly, today), 3))
+    todos.extend(_weekly_open(rows, today, checks, reference))
     if todos:
         todos.sort(key=todo_order)
+        if recall_clues is not None:
+            for row in todos:
+                if row.get('repeat') == 'weekly':
+                    if row['_followup'] != 'snoozed':
+                        due = 'unconfirmed from yesterday' if row['_carryover'] else 'today'
+                        recall_clues.append(f"{row['title']} ({due})")
+                elif row.get('repeat') != 'daily' and row.get('date') == today:
+                    recall_clues.append(f"{row['title']} (today)")
         titles = ', '.join(_todo_text(row, today) for row in todos[:MAX_OPEN_TODOS])
-        extra = ', …' if len(todos) > MAX_OPEN_TODOS else ''
+        extra = ', … (life_record action=list)' if len(todos) > MAX_OPEN_TODOS else ''
         lines.append(f'open to-dos ({len(todos)}): {titles}{extra}')
     if finished:
         lines.append(f"done recently ({len(finished)}): " + '; '.join(finished))
@@ -309,18 +327,6 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
             mood_parts.append(f'{label}: {emoji} (updated {local_time_label(at, reference=reference)})' if _time(at) else f'{label} {emoji}')
     if mood_parts:
         lines.append('today: ' + ', '.join(mood_parts))
-    if not active and len(lines) == 1:
+    if not lines:
         return ''
     return prompts.fill(prompts.text('life.state.brief'), {'lines': '\n'.join(lines)})
-
-
-def _due_life_clues(rows, weekly, today):
-    for row in weekly:
-        if row['_followup'] != 'snoozed':
-            yield f"{row['title']} ({'unconfirmed from yesterday' if row['_carryover'] else 'today'})"
-    for r in rows:
-        if r.get('kind') == 'note' and r.get('state') == 'active' and r.get('repeat') not in ('daily', 'weekly') and r.get('date') == today:
-            yield f"{r['title']} (today)"
-        elif r.get('kind') == 'event' and r.get('state', 'active') == 'active' and r.get('date') == today:
-            when = f" {r['time']}" if r.get('time') else ''
-            yield f"{r['title']} ({today}{when})"

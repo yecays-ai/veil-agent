@@ -158,6 +158,22 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertEqual((record['result'], record['visual_status'], record['cost_cny']), ('被打断', 'not_sent', '0'))
         self.assertFalse(hub.autonomy_busy)
 
+    def test_stop_during_glance_does_not_report_completion(self):
+        chat = Chat(replace(self.cfg, glance={'enabled': True}), self.store, self.budget, self.model)
+        hub = Hub('Test', ActivityState(self.store.root / 'test/resident-state.json'))
+        glance = GlanceController(chat, hub, clock=object())
+        glance._observe = Mock(return_value=({}, 'Fictional window', None))
+        glance._desktop_is_open = lambda: True
+
+        def stop(*args, **kwargs):
+            chat.bg.stopped = True
+            return 'Finished', 100, 20, 0
+
+        self.model.side_effect = stop
+        glance.run()
+        self.model.assert_called_once()
+        self.assertEqual(glance.status()['glance_activity'][0]['result'], '被打断')
+
     def test_glance_model_account_is_saved_but_live_uia_is_not(self):
         cfg = replace(self.cfg, glance={'enabled': True})
         chat = Chat(cfg, self.store, self.budget, self.model)

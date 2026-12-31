@@ -227,6 +227,9 @@ class GlanceController:
             gturn = bg.turn if bg is not None else None
             if captured:
                 row['visual_status'] = 'rejected_by_model' if (gturn and gturn.transient_image_rejected) else 'seen'
+            if bg.stopped or (gturn and gturn.autonomy_interrupted):
+                row.update(result='被打断', result_reason='观察期间收到停止或中断请求。')
+                return
             decision = answer.strip()[:1000] or '这次安静离开。'
             row.update(decision=decision, note=decision, result_reason=decision, result='完成')
         except BudgetExceeded as exc:

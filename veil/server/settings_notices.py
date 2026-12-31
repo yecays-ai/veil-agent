@@ -30,7 +30,7 @@ def set_activity(hub, enabled, *, notify=True):
             return True
         hub.activity_transition(enabled)
         if not enabled and hub.autonomy is not None:
-            hub.autonomy.garden_wake_pending = False
+            hub.autonomy.garden_wake_pending.clear()
         if notify:
             notify_user_action(hub, '{user_name}刚刚开启了「自主活动」。' if enabled else '{user_name}刚刚关闭了「自主活动」。')
         return True
@@ -201,9 +201,9 @@ def stop_turn(hub, scope=None):
         active = stop_wake or (hub.busy and not hub.autonomy_busy)
         stop_all = scope == 'all' or (scope is None and not active)
         stopped_job = cancelled = False
-        cancelled_wake = scope != 'reply' and getattr(hub.autonomy, 'garden_wake_pending', False) is True
+        cancelled_wake = scope != 'reply' and bool(getattr(hub.autonomy, 'garden_wake_pending', None))
         if cancelled_wake:
-            hub.autonomy.garden_wake_pending = False
+            hub.autonomy.garden_wake_pending.clear()
         if stop_wake:
             if (bg := getattr(chat, 'bg', None)) is not None:
                 bg.stopped = True

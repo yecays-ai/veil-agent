@@ -21,14 +21,15 @@ class WorkspaceRoutes:
         return http_response(200, config_overview(self.hub.chat))
 
     def _post_garden_wake(self, body):
-        if set(body) != {'role_id', 'reason'} or body.get('reason') != 'game_turn_required':
+        if set(body) != {'role_id', 'reason'} or body['reason'] not in (
+                'game_turn_required', 'forum_notification_available', 'chat_notification_available'):
             return http_response(400, {'error': 'unsupported Garden wake request'})
         with self.hub.cond:
             controller = self.hub.autonomy
             if (self.hub.stopping or self.hub.stopped or not controller
                     or body['role_id'] != controller.chat.cfg.id):
                 return http_response(409, {'error': 'Garden wake target is not active'})
-            if self.hub.autonomy_interrupted.is_set() or (coalesced := controller.queue_garden_wake()) is None:
+            if self.hub.autonomy_interrupted.is_set() or (coalesced := controller.queue_garden_wake(body['reason'])) is None:
                 return http_response(409, {'error': 'Garden wake unavailable: check the current activity, quiet hours and wake limits'})
             self.hub.cond.notify_all()
             return http_response(202, {'accepted': True, 'coalesced': coalesced})

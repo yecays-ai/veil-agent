@@ -140,12 +140,16 @@ daily_budget_cny = "2"
             self.assertFalse(self.controller.due())
             self.assertFalse(self.controller.garden_wake_pending)
             self.assertEqual(signal()[0], 409)
-        self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
+        for reason in ('chat_notification_available', 'forum_notification_available', 'game_turn_required'):
+            deliver(endpoint, 'test', {**envelope, 'reason': reason})
         self.assertEqual(self.hub.input_fn(), AUTONOMY_WAKE)
 
         def next_turn_arrives(messages, **kwargs):
             self.assertTrue(self.controller.active)
             self.assertIn('External wake hint', str(messages))
+            for reason in ('game_turn_required', 'forum_notification_available', 'chat_notification_available'):
+                self.assertIn(reason, str(messages))
+            self.assertNotIn(envelope['message'], str(messages))
             self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
             self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': True}))
             return self.model.return_value
@@ -747,6 +751,24 @@ daily_budget_cny = "2"
         self.assertIn('Pack (today)', query)
         self.assertNotIn('Ship', query)
         self.assertIn('Ship (today)', self.controller._context().memory_query)
+
+    def test_mixed_due_items_and_unreadable_life_data(self):
+        today = datetime.now().astimezone().date().isoformat()
+        life = self.chat.life_records
+        for title in ('A', 'B', 'C', 'D'):
+            life.write(dict(kind='note', title=title, date=today, repeat='weekly'), 'user')
+        life.write(dict(kind='event', title='Special dinner', date=today, time='18:30'), 'user')
+        text, query = self.controller._context()
+        self.assertIn('Special dinner', query)
+        self.assertIn('D (today)', query)
+        self.assertIn('life_record', text)
+        life.path.write_text('bad', encoding='utf-8')
+        self.activity.set(True)
+        with self.assertLogs(level='WARNING') as logs:
+            self.controller.run()
+        self.assertIn('Wake life context unavailable', str(logs.output))
+        self.assertIn('life data could not be read', str(self.model.call_args.args[0]))
+        self.assertEqual(life.path.read_text(), 'bad')
 
     def test_full_wake_query_keeps_due_items_and_task_status(self):
         today = datetime.now().astimezone().date().isoformat()
@@ -1967,6 +1989,31 @@ daily_budget_cny = "2"
         shown, = activity_deliveries(self.store, self.cfg, [row])
         self.assertEqual(activity_actions(shown)[0]['state'], 'succeeded')
         self.assertEqual(row['tools'][0]['state'], '待确认')
+
+    def test_editing_paused_title_does_not_interrupt_unrelated_thought(self):
+        from veil.life.life_records import desktop_records, edit_desktop_record
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        tasks = self.chat.long_tasks
+        tasks.invoke('quest_update', dict(action='create', title='Work', goal='Pack'))
+        tasks.edit_from_desktop(tasks.read()['task_id'], {'state': 'paused'})
+        self.activity.set(True)
+
+        def rename(messages, **kwargs):
+            if self.model.call_count > 1:
+                return _text_message('Done'), 20, 5, 0
+            self.assertIn('thought', {t['function']['name'] for t in kwargs['tools']})
+            row = next(r for r in desktop_records(self.chat)['records'] if r.get('source') == 'long_task_update')
+            status, _ = edit_desktop_record(self.chat, dict(id=row['id'], title='Renamed', expected_revision=row['revision']))
+            self.assertEqual(status, 200)
+            return _tool_message(('idea', 'thought', dict(action='create', text='Watch the moon'))), 20, 5, 0
+
+        self.model.side_effect = rename
+        self.controller.run()
+        self.assertEqual(tasks.read()['status'], 'paused')
+        self.assertIn('Watch the moon', self.chat.thoughts.invoke(dict(action='list'))[0], self.controller.rows[-1])
 
     def test_user_pause_during_model_request_stops_the_returned_tool_call(self):
         from veil.life.life_records import desktop_records, edit_desktop_record

@@ -1884,6 +1884,70 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIsNone(restarted.paused_tasks.claim_due_paused_task(restarted))
         self.assertEqual(len(harness.calls), 1)
 
+    def test_resumed_activity_refreshes_task_calendar_and_keeps_alarm(self):
+        self.now_dt = datetime.now().astimezone()
+        resumed = []
+
+        def endpoint(req):
+            if not ready:
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            resumed.append(str(req['messages']))
+            return _ok_reply(req, 'Done.')
+
+        ready = False
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+        _, store, _, chat, _ = self._make_chat(harness)
+        runner = self._activity_runner(chat)
+        chat.long_tasks.invoke('quest_update', dict(action='create', title='OLD_TITLE', goal='OLD_GOAL'))
+        runner.claimed_wake_reason = 'Meet at the station'
+        yesterday = self.now_dt - timedelta(days=1)
+        chat.life_records.write(dict(kind='event', title='OLD_EVENT', date=yesterday.date().isoformat()), 'user')
+        with patch('veil.autonomy.autonomy.datetime', wraps=datetime) as clock:
+            clock.now.return_value = yesterday
+            runner.run()
+        task = chat.long_tasks.read()
+        chat.long_tasks.edit_from_desktop(task['task_id'], dict(title='NEW_TITLE', content='NEW_GOAL'))
+        chat.life_records.write(dict(kind='note', title='NEW_TODO', date=self.now_dt.date().isoformat()), 'user')
+        ready = True
+        self._advance(3600)
+        _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
+        reopened = self._activity_runner(restarted)
+        restarted.activity_enabled = reopened.activity.enabled
+        from veil.tools.user_notices import claim_due_scheduled_work
+        with patch.object(reopened, 'in_quiet', return_value=True):
+            self.assertIsNone(claim_due_scheduled_work(restarted))
+        kind, due = claim_due_scheduled_work(restarted)
+        self.assertEqual(kind, 'paused_task_resume')
+        with patch.object(reopened, 'in_quiet', return_value=True):
+            resume_claimed(restarted, due, reopened.hub.output, runner=reopened)
+        self.assertFalse(resumed)
+        waiting = restarted.paused_tasks.paused_task()
+        self.assertEqual((waiting['status'], waiting['resume_attempts']), ('waiting', 0))
+        _, due = claim_due_scheduled_work(restarted)
+        resume_claimed(restarted, due, reopened.hub.output, runner=reopened)
+        payload, = resumed
+        for expected in ('NEW_TITLE', 'NEW_GOAL', 'NEW_TODO', 'Meet at the station'):
+            self.assertIn(expected, payload)
+        self.assertNotIn('OLD_TITLE', payload)
+        self.assertNotIn('OLD_GOAL', payload)
+        self.assertNotIn('OLD_EVENT', payload)
+        self.assertNotIn('now: nothing active', payload)
+        wake, = store.read('test/autonomy.jsonl')
+        self.assertEqual(wake['started_at'], due['autonomy_run_id'])
+
+    def test_completed_goal_retires_waiting_wake_after_restart(self):
+        harness, _ = _offline_until_recovered('Should not replay')
+        _, _, _, chat, _ = self._make_chat(harness)
+        runner = self._activity_runner(chat)
+        chat.long_tasks.invoke('quest_update', dict(action='create', title='Packing', goal='Pack'))
+        runner.run()
+        self.assertTrue(chat.paused_tasks.has_paused_tasks())
+        chat.long_tasks.edit_from_desktop(chat.long_tasks.read()['task_id'], {'state': 'completed'})
+        _, _, _, reopened, _ = self._make_chat(harness, authorized=None)
+        self.assertIsNone(reopened.paused_tasks.claim_due_paused_task(reopened))
+        self.assertFalse(reopened.paused_tasks.has_paused_tasks())
+        self.assertEqual(reopened.paused_tasks.paused_task()['cancel_reason'], 'goal_completed')
+
     def test_user_paused_goal_holds_its_waiting_autonomous_continuation(self):
         harness, files = FakeProviderHarness({}), FakeTools()
         _, _, _, chat, _ = self._make_chat(harness, tools=files)

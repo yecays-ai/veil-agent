@@ -168,7 +168,7 @@ class AutonomyController:
         self._read_rhythm()
         self.active, self.claimed_wake_reason, self.missed_shown = False, None, set()
         self.claimed_alarm_ids = set()
-        self.garden_wake_pending = False
+        self.garden_wake_pending = set()
 
     def _validate_rows(self):
         str_fields = ('started_at', 'finished_at', 'decision', 'reason', 'result_reason', 'current_focus', 'next_step')
@@ -497,8 +497,9 @@ class AutonomyController:
                 and not activity_paused(self.chat.cfg, 'autonomy')
                 and not relationship_state(self.chat)['user']['blocked'])
 
-    def wake_count_text(self):
-        parts = [prompts.fill(prompts.text('autonomy.wake_count'), {'used': self._eligible_count(), 'max': self.daily_max_runs})]
+    def wake_count_text(self, day=None):
+        day = day or self._today()
+        parts = [prompts.fill(prompts.text('autonomy.wake_count'), {'used': self._eligible_count(day), 'max': self.activity.wake_limit(self.chat.cfg, day)})]
         if self.quiet_enabled():
             parts.append(prompts.fill(prompts.text('autonomy.wake_quiet'), {'hours': self.quiet_text()}))
         parts.append(prompts.fill(prompts.text('autonomy.wake_rhythm'), {'rhythm': self.rhythm_text()}))
@@ -531,15 +532,17 @@ class AutonomyController:
         return wake_context.routes_cooling(self.chat)
 
     def garden_wake_enabled(self):
-        return (self.chat.cfg.autonomy.get('garden_wake_enabled') is True
-                and self.chat.mcp_services.permission_for('mcp__galatea_garden__get_my_status', host_task=False) != 'deny')
+        return (self.chat.cfg.autonomy.get('garden_wake_enabled') is True and self.daily_max_runs > 0
+                and self.chat.mcp_services.available_for_chat('galatea_garden'))
 
-    def queue_garden_wake(self):
-        if (not self.garden_wake_enabled() or not self.activity.enabled()
-                or activity_paused(self.chat.cfg, 'autonomy')
-                or self._wake_blocked(datetime.now().astimezone(), [], garden=True)):
+    def wake_allowed(self):
+        return self.activity.enabled() and not activity_paused(self.chat.cfg, 'autonomy') and not self.in_quiet()
+
+    def queue_garden_wake(self, reason):
+        if not self.wake_allowed() or not self.garden_wake_enabled() or wake_context.routes_cooling(self.chat):
             return None
-        coalesced, self.garden_wake_pending = self.garden_wake_pending, True
+        coalesced = bool(self.garden_wake_pending)
+        self.garden_wake_pending.add(reason)
         return coalesced
 
     def due(self, *, allow_periodic=True):
@@ -550,14 +553,14 @@ class AutonomyController:
 
     def _scheduled_wake(self, allow_periodic, *, claim):
         if not self.activity.enabled() or activity_paused(self.chat.cfg, 'autonomy'):
-            self.garden_wake_pending = False
+            self.garden_wake_pending.clear()
             return False
         current = datetime.now().astimezone()
         alarms = [a for a in self._pending_alarms() if self._local_time(a['at']) <= current]
         if self.garden_wake_pending and not self.garden_wake_enabled():
-            self.garden_wake_pending = False
+            self.garden_wake_pending.clear()
         if self._wake_blocked(current, alarms, garden=self.garden_wake_pending):
-            self.garden_wake_pending = False
+            self.garden_wake_pending.clear()
             return False
         if alarms:
             if claim:
@@ -570,8 +573,9 @@ class AutonomyController:
         if self.garden_wake_pending:
             if claim:
                 self.claimed_alarm_ids.clear()
-                self.claimed_wake_reason = wake_context.GARDEN_WAKE_HINT
-                self.garden_wake_pending = False
+                self.claimed_wake_reason = {'source': 'garden', 'reasons': sorted(self.garden_wake_pending),
+                                            'uses_ordinary_wake_slot': False, 'cost_budget': 'shared_daily'}
+                self.garden_wake_pending.clear()
             return True
         next_at = self.next_wake() if allow_periodic else None
         if next_at is None or current < next_at:
@@ -599,6 +603,22 @@ class AutonomyController:
         return wake_context.build_wake_context(
             self, stamp=datetime.now().astimezone(), wake_reason=wake_reason,
             max_context_bytes=MAX_CONTEXT_BYTES)
+
+    def wake_turn(self, run_id, suspended, **kwargs):
+        return self.chat.background_turn(
+            run_id, background_state=self._background_state(),
+            message_lock=getattr(self.hub, 'cond', None),
+            composing_active=getattr(self.hub, 'is_user_composing', None),
+            should_yield=lambda: self.should_yield() or suspended(),
+            approval=self._capture_approval, **kwargs,
+        )
+
+    def send_wake(self, wake_reason, **send):
+        self.chat.bg.wake_reason = wake_reason
+        context = self._context(wake_reason)
+        answer = self.chat.send(context.text, autonomy=True, memory_query=context.memory_query, **send)
+        self._mark_missed_reported()
+        return answer
 
     def _missed_alarm_text(self):
         try:
@@ -634,9 +654,9 @@ class AutonomyController:
 
     def run(self):
         wake_reason, self.claimed_wake_reason = self.claimed_wake_reason, None
-        garden = wake_reason == wake_context.GARDEN_WAKE_HINT
+        garden = isinstance(wake_reason, dict) and wake_reason.get('source') == 'garden'
         ids, self.claimed_alarm_ids = self.claimed_alarm_ids, set()
-        if activity_paused(self.chat.cfg, 'autonomy'):
+        if not self.wake_allowed() or (garden and not self.garden_wake_enabled()):
             try:
                 if ids:
                     self._transition_alarms(ids, 'pending')
@@ -654,17 +674,8 @@ class AutonomyController:
         try:
             starting_task = self.chat.long_tasks.read()
 
-            def should_yield():
-                return self.should_yield() or self.chat.long_tasks.user_paused(starting_task)
-
-            bg = delivery.enter_context(self.chat.background_turn(
-                started_at,
-                background_state=self._background_state(),
-                message_lock=getattr(self.hub, 'cond', None),
-                composing_active=getattr(self.hub, 'is_user_composing', None),
-                should_yield=should_yield,
-                approval=self._capture_approval,
-            ))
+            bg = delivery.enter_context(self.wake_turn(
+                started_at, lambda: self.chat.long_tasks.user_paused(starting_task)))
             active = {'started_at': started_at}
             if garden:
                 active['wake_source'] = 'garden'
@@ -676,17 +687,13 @@ class AutonomyController:
                 delivery.enter_context(self.chat.budget.granted(grant))
             limits = self.activity.wake_budget(self.chat.cfg, self.chat.budget)
             run_budget = limits['remaining_cny' if garden else 'next_run_budget_cny'] + grant
-            if bg is not None:
-                bg.run_budget = run_budget
-                bg.wake_source = record.get('wake_source')
+            bg.run_budget = run_budget
             record['allocated_cny'] = str(run_budget)
-            interrupted = should_yield()
+            interrupted = bg.should_yield()
             if interrupted:
                 answer = ''
             else:
-                context = self._context(wake_reason)
-                answer = self.chat.send(context.text, autonomy=True, memory_query=context.memory_query)
-                self._mark_missed_reported()
+                answer = self.send_wake(wake_reason)
         except BudgetExceeded as exc:
             budget_exhausted = True
             record.update(result='搁置', result_reason=str(exc), decision='后台预算不足，本次没有继续调用。')

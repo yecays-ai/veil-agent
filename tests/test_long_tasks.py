@@ -39,6 +39,17 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(edited['progress'][0]['text'], 'Saved evidence.')
         self.assertEqual(self.tasks.read()['updated_by'], 'user')
 
+    def test_title_edit_does_not_take_ownership_of_a_character_pause(self):
+        task_id = self.create()
+        change = dict(action='update', task_id=task_id)
+        self.tasks.invoke('quest_update', dict(change, status='paused'))
+        self.tasks.edit_from_desktop(task_id, {'title': 'Renamed'})
+        reopened = LongTaskStore(self.store, 'peter')
+        self.assertEqual(reopened.invoke('quest_update', dict(change, status='active'))[1], '成功')
+        reopened.edit_from_desktop(task_id, {'state': 'paused'})
+        reopened.edit_from_desktop(task_id, {'title': 'Still paused'})
+        self.assertEqual(reopened.invoke('quest_update', dict(change, status='active'))[1], '被拒绝')
+
     def test_rejected_status_does_not_commit_a_partial_desktop_edit(self):
         from veil.life.life_records import edit_desktop_record
         task = self.create()
