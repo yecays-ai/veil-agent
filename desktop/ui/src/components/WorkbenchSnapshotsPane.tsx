@@ -119,7 +119,7 @@ export function WorkbenchSnapshotsPane(props: {
                   )}
                 </div>
                 <p className="text-xs mt-1 text-ink-muted">
-                  {formatShortTime(current.created_at)} · {current.sent === false ? "未发送" : current.sent === true ? "已发起" : "发送状态未记录"} · 约 {current.estimated_tokens ?? "—"} tokens
+                  {formatShortTime(current.created_at)} · {current.sent === false ? "未发送" : current.sent === true ? "已发起" : current.sent === null ? "发送结果未定" : "发送状态未记录"} · 约 {current.estimated_tokens ?? "—"} tokens
                 </p>
                 <RequestStepDetails
                   bundle={request}

@@ -110,6 +110,35 @@ def separate_heart(turn, text):
     return public
 
 
+def replay_visible_parts(parts, visible):
+    """Keep public text in its original output items after private notes are removed."""
+    source = ''.join(parts)
+    if source == visible:
+        return parts
+    kept, cursor = [], 0
+    for match in _HEART_RE.finditer(source):
+        kept.append((cursor, match.start()))
+        if '<heart' in (match['body'] or '').lower():
+            break
+        cursor = match.end()
+    else:
+        kept.append((cursor, len(source)))
+    pieces, offset = [], 0
+    for part in parts:
+        end = offset + len(part)
+        pieces.append(''.join(source[max(start, offset):min(stop, end)]
+                              for start, stop in kept if start < end and stop > offset))
+        offset = end
+    joined = ''.join(pieces)
+    start = len(joined) - len(joined.lstrip())
+    stop = start + len(joined.strip())
+    offset = 0
+    for index, part in enumerate(pieces):
+        pieces[index] = part[max(0, start - offset):max(0, min(len(part), stop - offset))]
+        offset += len(part)
+    return pieces if ''.join(pieces) == visible else [''] * len(parts)
+
+
 def delivery_heart(chat):
     fields = chat.turn.heart_fields()
     if fields and chat.turn.autonomy:

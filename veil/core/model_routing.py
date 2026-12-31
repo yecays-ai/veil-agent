@@ -557,6 +557,8 @@ class ModelRouter:
                         chat.budget, chat.model, model_msgs, cand_cfg, role, attempt_res, router=self, route_id=cid, source=source, run_id=run_id,
                         request_id=request_id, stopped=None if autonomy else chat.user_stop.is_set, input_bytes=sent_bytes or None,
                         previous_usage=previous_usage if tool_turn and same else (None, None), accept_unknown_usage=not tool_turn, **opts)
+                    if resp is None and err is None:
+                        sent = None  # Stop can return while the worker is still deciding whether to send.
                 except RequestNotSent:
                     sent = False
                     attempted.pop()

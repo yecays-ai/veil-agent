@@ -82,6 +82,24 @@ class ConversationConsistencyTests(ChatTestCase):
                 self.assertEqual((latest['steps'], latest['unsent']), (0, 1))
                 self.assertFalse(any(row['sent'] for row in self.store.read('test/context-log.jsonl')))
 
+    def test_stop_while_model_call_is_inflight_records_unknown_send_state(self):
+        from veil.system import request_snapshots
+
+        self.cfg = replace(self.cfg, tools={'enabled': False})
+        chat, _, _ = self.make_chat(Mock())
+
+        def stopped_call(*args, **kwargs):
+            chat.user_stop.set()
+            return None, None, None
+
+        with patch('veil.core.model_routing._run_reserved_call', side_effect=stopped_call):
+            with self.assertRaises(RequestFailed):
+                chat.send('Stop this request', message_id='stopped-input')
+        latest = request_snapshots.recent(self.store.root, 'test', include_unsent=True)[0]
+        self.assertEqual((latest['steps'], latest['unsent'], latest['unknown']), (0, 0, 1))
+        self.assertIsNone(self.store.read('test/context-log.jsonl')[-1]['sent'])
+        self.assertFalse(processing.latest_read_message_id(chat))
+
     def test_tool_followup_can_drop_background_without_losing_the_receipt(self):
         from veil.core.facts import request_byte_size
         from veil.system.request_snapshots import for_request

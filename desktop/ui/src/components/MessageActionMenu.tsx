@@ -380,7 +380,7 @@ export function MessageInspectorModal({
                 onToggle={() => setExpandedIndex(expandedIndex === i ? null : i)}
                 header={
                   <>
-                    <div className="text-[13px] font-medium truncate">第 {i + 1} 轮 · {r.sent === false ? "仅预检" : r.sent === true ? "已发起" : "发送状态未记录"} · {r.model || "未记录"}</div>
+                    <div className="text-[13px] font-medium truncate">第 {i + 1} 轮 · {r.sent === false ? "仅预检" : r.sent === true ? "已发起" : r.sent === null ? "发送结果未定" : "发送状态未记录"} · {r.model || "未记录"}</div>
                     <div className="font-mono-num text-[11px] mt-0.5 text-ink-muted">
                       约 {r.estimated_tokens ?? "—"} tok · {Array.isArray(r.tools) ? r.tools.length : 0} 项工具
                     </div>

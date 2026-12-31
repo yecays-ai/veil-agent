@@ -234,7 +234,7 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
     tool_data = serialized(tools or [])
     record = {
         'version': 5,
-        'sent': bool(sent),
+        'sent': sent,
         'request_id': str(request_id),
         'step': int(step),
         'kind': _safe(kind),
@@ -338,7 +338,7 @@ def _steps(root, role, request_id):
 
 def _sent(record):
     # Old records predate the flag and were real requests.
-    return record.get('sent', True) is not False
+    return record.get('sent', True) is True
 
 
 def for_request(root, role, request_id, *, include_unsent=False):
@@ -371,7 +371,9 @@ def recent(root, role, limit=12, *, include_unsent=False, raw=False):
         rows.append({'request_id': request_id, 'kind': latest.get('kind'),
                      'model': latest.get('model'), 'created_at': latest.get('created_at'),
                      'estimated_tokens': max(int(item.get('estimated_tokens') or 0) for item in (sent or records)),
-                     'steps': len(sent), 'unsent': len(records) - len(sent)})
+                     'steps': len(sent),
+                     'unsent': sum(item.get('sent') is False for item in records),
+                     'unknown': sum('sent' in item and item['sent'] is None for item in records)})
     return rows
 
 

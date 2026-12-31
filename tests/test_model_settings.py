@@ -249,6 +249,7 @@ class ModelSettingsTests(unittest.TestCase):
         store = Store(self.root / 'data')
         requests = []
         reasoning = {'type': 'reasoning', 'id': 'rs_1', 'summary': [], 'encrypted_content': 'opaque-fixture'}
+        later_reasoning = {'type': 'reasoning', 'id': 'rs_2', 'summary': [], 'encrypted_content': 'opaque-later'}
         lookup = {'type': 'function_call', 'id': 'fc_1', 'call_id': 'call_1',
                   'name': 'patch_notes', 'arguments': '{}', 'status': 'completed'}
 
@@ -257,14 +258,16 @@ class ModelSettingsTests(unittest.TestCase):
             body = _request_payload(request)
             requests.append(body)
             first = len(requests) == 1
-            text = 'Checking.<heart>Private fixture.</heart>' if first else 'Finished.'
+            text = 'Checking.<heart>Private' if first else 'Finished.'
             message = {'type': 'message', 'role': 'assistant', 'id': f'msg_{len(requests)}', 'status': 'completed',
                        'phase': 'commentary' if first else 'final_answer',
                        'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
+            continued = {**message, 'id': 'msg_continued',
+                         'content': [{'type': 'output_text', 'text': ' fixture.</heart>More.', 'annotations': []}]}
             progress = {**message, 'id': 'msg_update', 'phase': 'commentary',
                         'content': [{'type': 'output_text', 'text': 'Still checking.', 'annotations': []}]}
             result = {'id': 'resp_1', 'object': 'response', 'model': body['model'], 'status': 'completed',
-                      'output': [reasoning, message, lookup] if first else [progress, message],
+                      'output': [reasoning, message, later_reasoning, continued, lookup] if first else [progress, message],
                       'usage': {'input_tokens': 4500, 'output_tokens': 12, 'total_tokens': 4512,
                                 'input_tokens_details': {'cached_tokens': 40}, 'output_tokens_details': {'reasoning_tokens': 3}}}
             event = json.dumps({'type': 'response.completed', 'sequence_number': 1, 'response': result})
@@ -288,14 +291,24 @@ class ModelSettingsTests(unittest.TestCase):
         items = second['input']
         idx = items.index(reasoning)
         self.assertEqual(items[:idx], first['input'])
-        self.assertEqual(items[idx + 1]['phase'], 'commentary')
+        self.assertEqual(items[idx + 1], {'role': 'assistant', 'content': 'Checking.', 'phase': 'commentary'})
+        self.assertEqual(items[idx + 2], later_reasoning)
+        self.assertEqual(items[idx + 3], {'role': 'assistant', 'content': 'More.', 'phase': 'commentary'})
         self.assertNotIn('Private fixture.', str(second))
-        self.assertEqual(items[idx + 2], lookup)
-        self.assertEqual(items[idx + 3]['call_id'], 'call_1')
-        self.assertEqual(items[idx + 3]['type'], 'function_call_output')
-        self.assertTrue(items[idx + 4]['content'].startswith('Tool steps are finished.'))
+        self.assertEqual(items[idx + 4], lookup)
+        self.assertEqual(items[idx + 5]['call_id'], 'call_1')
+        self.assertEqual(items[idx + 5]['type'], 'function_call_output')
+        self.assertTrue(items[idx + 6]['content'].startswith('Tool steps are finished.'))
         self.assertNotIn('opaque-fixture', str((fresh, snapshots, store.read(chat.path))))
         self.assertNotIn('response_items', _portable_history([{'role': 'assistant', 'response_items': items}])[0])
+
+    def test_nested_private_note_replay_keeps_public_prefix(self):
+        from veil.chat.reply_text import replay_visible_parts, separate_heart
+
+        parts = ['Hi <heart>one', '<heart>two</heart> Bye']
+        visible = separate_heart(None, ''.join(parts))
+        self.assertEqual(visible, 'Hi')
+        self.assertEqual(replay_visible_parts(parts, visible), ['Hi', ''])
 
     def test_responses_tool_discovery_replays_declarations_in_place(self):
         from veil.core.model_client import _call_responses

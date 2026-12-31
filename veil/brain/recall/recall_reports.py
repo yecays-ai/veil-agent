@@ -128,7 +128,7 @@ def _load_recall_indexes(data_root, role_id, *, request_id=''):
     ctx_by_rid, latest_sent, costs_by_rid = {}, {}, {}
     for rid, row in ledger(role_dir / 'context-log.jsonl'):
         ctx_by_rid[rid] = row
-        if row.get('sent') is not False:
+        if row.get('sent', True) is True:
             latest_sent[rid] = row
     recall_by_rid = dict(ledger(role_dir / 'recall-diagnostics.jsonl'))
     for rid, row in ledger(Path(data_root) / 'costs.jsonl', cost=True):

@@ -51,13 +51,17 @@ class _ModelMessage(SimpleNamespace):
         if self.tool_calls and (response := getattr(self, 'response', None)):
             # A private note stripped before execution must not reappear through native replay.
             cleaned = self.content != response.output_text
-            remaining = self.content
+            if cleaned:
+                from veil.chat.reply_text import replay_visible_parts
+
+                messages = [item for item in response.output if item.type == 'message']
+                texts = [''.join(part.text for part in item.content if part.type == 'output_text') for item in messages]
+                visible_parts = iter(replay_visible_parts(texts, self.content or ''))
             items = list(getattr(self, 'response_declarations', ()))
             for item in response.output:
                 if item.type == 'message' and cleaned:
-                    if remaining:
-                        visible = {'role': 'assistant', 'content': remaining}
-                        remaining = None
+                    if content := next(visible_parts):
+                        visible = {'role': 'assistant', 'content': content}
                         if item.phase:
                             visible['phase'] = item.phase
                         items.append(visible)
