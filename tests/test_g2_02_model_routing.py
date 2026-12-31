@@ -1,13 +1,9 @@
-from tests.file_tool_fixture import file_tool_options
-from veil.chat.turn import BackgroundContext
-from veil.chat import tool_schemas as chat_tools
-from veil.server.chat_timeline import post_message_action
-from contextlib import nullcontext
-from datetime import datetime, timedelta
-from decimal import Decimal
 import json
 import tempfile
 import unittest
+from contextlib import nullcontext
+from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,16 +11,24 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
-from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent, UserError
+from tests.file_tool_fixture import file_tool_options
+from veil.chat import reply_cadence
+from veil.chat import tool_schemas as chat_tools
+from veil.chat.turn import BackgroundContext
+from veil.core.agent_types import (
+    BudgetExceeded,
+    RequestFailed,
+    RequestNotSent,
+    UserError,
+)
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import ActivityState, Chat, make_model, run_chat
-from veil.chat import reply_cadence
-from veil.tools import user_notices
+from veil.server.chat_timeline import post_message_action
 from veil.server.web_agent import ChatAction, Hub
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import Store
-
+from veil.tools import user_notices
 
 CHARACTER_TOML = '''name = "Peter"
 provider = "primary"
@@ -731,14 +735,14 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({
             'fake-primary': lambda _: _fixture_reply('fake-primary', 'Done.'),
         })
-        _, store, budget, chat, _ = self._make_chat(harness, daily=Decimal('0.03'), authorized=[])
+        _, store, budget, chat, _ = self._make_chat(harness, daily=Decimal('0.035'), authorized=[])
         self.assertEqual(chat.send('Hello.'), 'Done.')
         self.assertGreater(harness.calls[0]['max_tokens'], 128)
         self.assertLess(harness.calls[0]['max_tokens'], 9000)
         costs = store.read('costs.jsonl')
         request_id = next(r['id'] for r in costs if r['type'] == 'dispatch')
         reserve = next(Decimal(r['amount']) for r in costs if r['id'] == request_id and r['type'] == 'reserve')
-        self.assertLessEqual(reserve, Decimal('0.03'))
+        self.assertLessEqual(reserve, Decimal('0.035'))
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_plain_chat_supplement_refits_output_after_first_attempt_settles(self):
@@ -1808,8 +1812,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         pages = []
 
         def endpoint(req):
-            check = next(t['function'] for t in req['tools'] if t['function']['name'] == 'quest_check')
-            self.assertIn('wake', check['parameters']['properties'])
+            check = next(t['function'] for t in req['tools'] if t['function']['name'] == 'my_log')
+            self.assertIn('current', check['parameters']['properties']['view']['enum'])
             if len(harness.calls) > 1:
                 receipt = next(m['content'] for m in reversed(req['messages']) if m.get('role') == 'tool')
                 pages.append(json.loads(next(line for line in receipt.splitlines() if line.startswith('{'))))
@@ -1817,7 +1821,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             if offset is None and sum(p['next_offset'] is None for p in pages) < 2:
                 offset = 0
             if offset is not None:
-                call = _tool_call(f'history-{len(pages)}', 'quest_check', dict(action='detail', wake=True, offset=offset))
+                call = _tool_call(f'history-{len(pages)}', 'my_log', dict(view='current', offset=offset))
                 return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
             return _ok_reply(req, 'Finished.')
 
@@ -1884,6 +1888,120 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIsNone(restarted.paused_tasks.claim_due_paused_task(restarted))
         self.assertEqual(len(harness.calls), 1)
 
+    def test_resumed_activity_refreshes_task_calendar_and_keeps_alarm(self):
+        self.now_dt = datetime.now().astimezone()
+        resumed = []
+
+        def endpoint(req):
+            if not ready:
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            resumed.append(str(req['messages']))
+            return _ok_reply(req, 'Done.')
+
+        ready = False
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+        _, store, _, chat, _ = self._make_chat(harness)
+        runner = self._activity_runner(chat)
+        chat.long_tasks.invoke('quest_update', dict(action='create', title='OLD_TITLE', goal='OLD_GOAL'))
+        runner.claimed_wake_reason = 'Meet at the station'
+        yesterday = self.now_dt - timedelta(days=1)
+        chat.life_records.write(dict(kind='event', title='OLD_EVENT', date=yesterday.date().isoformat()), 'user')
+        with patch('veil.autonomy.autonomy.datetime', wraps=datetime) as clock:
+            clock.now.return_value = yesterday
+            runner.run()
+        task = chat.long_tasks.read()
+        chat.long_tasks.edit_from_desktop(task['task_id'], dict(title='NEW_TITLE', content='NEW_GOAL'))
+        chat.life_records.write(dict(kind='note', title='NEW_TODO', date=self.now_dt.date().isoformat()), 'user')
+        ready = True
+        self._advance(3600)
+        _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
+        reopened = self._activity_runner(restarted)
+        restarted.activity_enabled = reopened.activity.enabled
+        from veil.tools.user_notices import claim_due_scheduled_work
+        with patch.object(reopened, 'in_quiet', return_value=True):
+            self.assertIsNone(claim_due_scheduled_work(restarted))
+        kind, due = claim_due_scheduled_work(restarted)
+        self.assertEqual(kind, 'paused_task_resume')
+        with patch.object(reopened, 'in_quiet', return_value=True):
+            resume_claimed(restarted, due, reopened.hub.output, runner=reopened)
+        self.assertFalse(resumed)
+        waiting = restarted.paused_tasks.paused_task()
+        self.assertEqual((waiting['status'], waiting['resume_attempts']), ('waiting', 0))
+        _, due = claim_due_scheduled_work(restarted)
+        resume_claimed(restarted, due, reopened.hub.output, runner=reopened)
+        payload, = resumed
+        for expected in ('NEW_TITLE', 'NEW_GOAL', 'NEW_TODO', 'Meet at the station'):
+            self.assertIn(expected, payload)
+        self.assertNotIn('OLD_TITLE', payload)
+        self.assertNotIn('OLD_GOAL', payload)
+        self.assertNotIn('OLD_EVENT', payload)
+        self.assertNotIn('now: nothing active', payload)
+        wake, = store.read('test/autonomy.jsonl')
+        self.assertEqual(wake['started_at'], due['autonomy_run_id'])
+
+    def test_garden_continuation_is_not_owned_by_an_unrelated_goal(self):
+        harness, recover = _offline_until_recovered('Back in the forum.')
+        _, _, _, chat, _ = self._make_chat(harness)
+        runner = self._activity_runner(chat)
+        chat.long_tasks.invoke('quest_update', dict(action='create', title='Packing', goal='Pack'))
+        with patch.object(runner, 'garden_wake_enabled', return_value=True):
+            self.assertIsNotNone(runner.queue_garden_wake('forum_notification_available'))
+            self.assertTrue(runner.claim_due())
+            runner.run()
+            self.assertFalse(chat.paused_tasks.paused_task()['task_id'])
+            chat.long_tasks.edit_from_desktop(chat.long_tasks.read()['task_id'], {'state': 'completed'})
+            recover()
+            self._advance(3600)
+            due = chat.paused_tasks.claim_due_paused_task(chat)
+            resume_claimed(chat, due, runner.hub.output, runner=runner)
+        self.assertEqual(chat.paused_tasks.paused_task()['status'], 'completed')
+        self.assertEqual(runner._eligible_count(), 0)
+
+    def test_completed_goal_retires_waiting_wake_after_restart(self):
+        def endpoint(req):
+            if len(harness.calls) == 1:
+                content = next(msg['content'] for msg in req['messages'] if 'Current long-task state: ' in str(msg))
+                goal, _ = json.JSONDecoder().raw_decode(content.split('Current long-task state: ', 1)[1])
+                call = _tool_call('focus', 'quest_update', dict(action='focus', task_id=goal['task_id']))
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+            return httpx.Response(503, json={'error': {'message': 'offline'}})
+
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
+        _, _, _, chat, _ = self._make_chat(harness)
+        runner = self._activity_runner(chat)
+        chat.long_tasks.invoke('quest_update', dict(action='create', title='Packing', goal='Pack'))
+        runner.run()
+        self.assertTrue(chat.paused_tasks.has_paused_tasks())
+        chat.long_tasks.edit_from_desktop(chat.long_tasks.read()['task_id'], {'state': 'completed'})
+        _, _, _, reopened, _ = self._make_chat(harness, authorized=None)
+        self.assertIsNone(reopened.paused_tasks.claim_due_paused_task(reopened))
+        self.assertFalse(reopened.paused_tasks.has_paused_tasks())
+        self.assertEqual(reopened.paused_tasks.paused_task()['cancel_reason'], 'goal_completed')
+
+    def test_unassigned_resume_observes_a_new_pause_before_writing(self):
+        def endpoint(req):
+            chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
+            call = _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'Should not run.'})
+            return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+
+        harness = FakeProviderHarness(dict.fromkeys(('fake-primary', 'fake-backup'), endpoint))
+        files = FakeTools()
+        _, _, _, chat, _ = self._make_chat(harness, tools=files)
+        chat.activity_enabled = lambda: True
+        chat.long_tasks.invoke('quest_update', dict(action='create', title='Packing', goal='Packing list'))
+        goal = chat.long_tasks.read()
+        with chat.background_turn('fixture-wake'):
+            chat.paused_tasks.save_paused_task(
+                chat, request_id='original', goal='', input_text='Check on things.',
+                failure_reason='offline', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        self._advance(3600)
+        resume_claimed(chat, chat.paused_tasks.claim_due_paused_task(chat), lambda *_: None)
+        self.assertEqual(len(harness.calls), 1)
+        self.assertTrue(chat.turn.autonomy_interrupted)
+        self.assertEqual(files.invocations, [])
+        held = chat.paused_tasks.paused_task()
+        self.assertEqual((held['status'], held['resume_attempts']), ('waiting', 0))
+
     def test_user_paused_goal_holds_its_waiting_autonomous_continuation(self):
         harness, files = FakeProviderHarness({}), FakeTools()
         _, _, _, chat, _ = self._make_chat(harness, tools=files)
@@ -1928,7 +2046,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'active'})
         resume_claimed(chat, chat.paused_tasks.claim_due_paused_task(chat), lambda *_: None)
         self.assertEqual(len(harness.calls), 3)
-        self.assertEqual(chat.long_tasks.read()['status'], 'completed')
+        self.assertIsNone(chat.long_tasks.read())
+        self.assertEqual(chat.long_tasks.find(goal['task_id'])['status'], 'completed')
         self.assertEqual(chat.paused_tasks.paused_task(task['id'])['status'], 'completed')
 
     def test_legacy_foreground_resume_is_not_claimed_or_dispatched(self):
@@ -2304,8 +2423,10 @@ class G202ModelRoutingTests(unittest.TestCase):
 
     def test_candidate_image_cost_defaults_and_relay_override(self):
         from veil.core.facts import (
-            DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS,
-            estimate_message_tokens, image_tokens_for_provider,
+            DEEPSEEK_IMAGE_TOKENS,
+            DEFAULT_IMAGE_TOKENS,
+            estimate_message_tokens,
+            image_tokens_for_provider,
         )
 
         official = {'model': 'deepseek-flash', 'base_url': 'https://api.deepseek.com/v1'}

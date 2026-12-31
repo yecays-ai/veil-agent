@@ -21,6 +21,7 @@ class TurnState:
     read_message_id: str | None = None
     reply_route: Any = None
     reply_origin: str | None = None
+    goal_id: str | None = None
     reply_current: Callable[[], bool] | None = None
     persisted: bool = False
     delivery_rejected: bool = False
@@ -42,6 +43,7 @@ class TurnState:
     memory_kinds: dict = field(default_factory=dict)
     captures: dict = field(default_factory=dict)
     actual_model: Any = None
+    model_received_input: bool = False
     next_reservation: str | None = None
     transient_image_rejected: bool = False
     omit_chat_decoration: bool = False
@@ -161,9 +163,20 @@ class BackgroundContext:
     should_yield: Any = None
     glance_steps: Any = None
     run_budget: Any = None
-    wake_source: str | None = None
+    wake_reason: str | list | dict | None = None
+    goal_id: str | None = None
+    # None outside a write, empty string for a write without an explicit task.
+    write_goal: str | None = None
     turn: Any = None
     stopped: bool = False
+
+    @property
+    def effective_goal(self):
+        return self.write_goal or self.goal_id
+
+    @property
+    def wake_source(self):
+        return self.wake_reason.get('source') if isinstance(self.wake_reason, dict) else None
 
     @property
     def is_glance(self):

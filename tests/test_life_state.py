@@ -221,7 +221,7 @@ class ChatPlacementTests(unittest.TestCase):
 
     def test_two_day_gap_and_task_sit_in_the_tail_only(self):
         chat = self.chat('2026-11-10T08:30:00+08:00')
-        chat.long_tasks._save(task('active'))
+        chat.long_tasks._save(task('active'), {})
         chat.send('我回来了')
         messages = self.sent[-1]
         tail = messages[-2]['content']

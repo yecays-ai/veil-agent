@@ -47,10 +47,9 @@ class TurnJournal:
         self.checkpoint = chat.investigation
         self.retry_of_request_id = retry_of_request_id
         self.interrupted = False
-        task = chat.long_tasks.read() if self.turn.autonomy and not self.turn.dream else None
-        self.replay_task_id = task['task_id'] if task and task.get('status') == 'active' else None
+        self.background = chat.bg if self.turn.autonomy and not self.turn.dream else None
         self.turn.execution_task_id = (
-            current_execution_task() or self.replay_task_id or self.retry_of_request_id or self.turn.request_id
+            current_execution_task() or self.retry_of_request_id or self.turn.request_id
         )
         self.switched_at = 0
         self.resuming = (
@@ -67,9 +66,13 @@ class TurnJournal:
         self.replay_guard = self.checkpoint.tool_replay_guard(
             autonomy=self.turn.autonomy, checkpoint_resuming=self.resuming, history_events=chat.history_events,
             regeneration_parent_message_id=parent, retry_of_request_id=self.retry_of_request_id,
-            task_id=self.replay_task_id, resumed_receipts=resumed,
+            task_id=lambda: self.replay_task_id, resumed_receipts=resumed,
         )
         self.resumed_steps = len(resumed)
+
+    @property
+    def replay_task_id(self):
+        return self.background.effective_goal if self.background else None
 
     def route_changed(self):
         self.switched_at = len(self.results)
@@ -166,9 +169,10 @@ class ToolAttempt:
         self.replay_effect = replay_has_side_effect(name, self.effect)
         self.job = isinstance(self.args, dict) and (
             name == 'minime' or (name == 'quest_check' and (
-                'job_id' in self.args or 'task_id' in self.args or self.args.get('action') in ('list', 'history')))
+                'job_id' in self.args or 'task_id' in self.args or self.args.get('action') in ('list', 'history', 'current')))
         )
-        self.omit_detail = self.phone_lookup or name in ('dig_back', 'decorate_chat')
+        self.omit_detail = self.phone_lookup or name in ('dig_back', 'decorate_chat') or (
+            name == 'my_log' and isinstance(self.args, dict) and self.args.get('view') == 'current')
         self.private = self.journal.turn.dream or self.job or self.omit_detail or name == 'thought' or self.mcp_detail is not None
 
     def _checkpoint(self, state, summary, evidence, *, refused=False):
@@ -181,7 +185,7 @@ class ToolAttempt:
         args = {} if refused and not isinstance(self.args, dict) else self.args
         journal.checkpoint.record(
             journal.goal, journal.turn.request_id, self.name, args, state, summary, evidence,
-            journal.resuming, self.effect if refused else self.replay_effect, call_id=self.id,
+            journal.resuming, self.effect if refused else self.replay_effect, call_id=self.id, goal_id=journal.turn.goal_id,
         )
 
     def refuse(self, reason):

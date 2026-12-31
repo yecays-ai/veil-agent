@@ -197,7 +197,7 @@ class LifeRecordsTest(unittest.TestCase):
                 records.edit_period({'previous':None,'start':'2026-11-24','end':None})
             # Emulate an installation with record history but no separate old check log.
             records.checks_path.unlink(missing_ok=True)
-            chat=SimpleNamespace(life_records=records,long_tasks=SimpleNamespace(read=lambda:None,history=lambda:[]))
+            chat=SimpleNamespace(life_records=records,long_tasks=SimpleNamespace(read_all=dict,history=lambda:[]))
             with patch.object(records,'_document',wraps=records._document) as doc:
                 page=desktop_records(chat)
             self.assertEqual(doc.call_count,1)

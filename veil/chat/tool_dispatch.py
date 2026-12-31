@@ -6,6 +6,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
+from veil.autonomy.wake_record import read_activity
 from veil.chat import bubbles, message_actions, reply_text
 from veil.chat import reply_cadence as chat_cadence
 from veil.chat import tool_schemas as chat_tools
@@ -64,7 +65,7 @@ def local_mcp_tool(chat, arguments, autonomy):
 
 
 def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy):
-    if not (chat.cfg.tools or {}).get('enabled', True) or (chat.cfg.tools or {}).get('max_steps', 1) == 1:
+    if not (chat.cfg.tools or {}).get('enabled', True):
         return 'MCP tools are unavailable for this role.', '被拒绝', name
     if name == 'mcp__printer__preview_image':
         try:
@@ -263,7 +264,7 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
         'expand_capability': lambda: chat_tools.expand_capability(chat, args),
         'mcp_status': lambda: chat.mcp_services.status_tool(
             args, host_task=chat.host_turn.host_access(), should_stop=_stop_check(chat, autonomy),
-            can_request=not autonomy and any(s['function']['name'] == 'beg_lan' for s in offered)),
+            can_request=any(s['function']['name'] == 'beg_lan' for s in offered)),
         'mcp_local': lambda: local_mcp_tool(chat, args, autonomy),
         'swap_brain': lambda: chat.model_router.invoke_tool(
             chat.cfg, chat.budget, chat.model, args,
@@ -271,7 +272,7 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
             messages=messages, tools=offered, autonomy=chat.turn.autonomy, actual_model=chat.turn.actual_model,
             find_paused_task=chat.paused_tasks.find, hold=chat.turn.next_reservation),
         'patch_notes': lambda: (chat_tools.capability_history_record(chat) or 'No capability changes are recorded yet.', '成功', name),
-        'my_log': lambda: approval_requests.read_activity(chat, args),
+        'my_log': lambda: read_activity(chat, args),
         'beg_lan': lambda: approval_requests.request(chat, args),
         'thought': lambda: reply_text.manage_thought(chat, args),
         'minime': lambda: _invoke_subagent_tool(chat, args, autonomy),
@@ -312,7 +313,8 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                     activity_detail = result.detail
             elif chat.long_tasks.handles(name):
                 result, state, summary = chat.long_tasks.invoke(
-                    name, args, **chat_tools.task_access(chat, autonomy), should_stop=_stop_check(chat, autonomy),
+                    name, args, **chat_tools.task_access(chat, autonomy), turn=chat.bg if autonomy else chat.turn,
+                    should_stop=_stop_check(chat, autonomy),
                 )
             elif chat.tools:
                 if name == 'mem_shelf':

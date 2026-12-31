@@ -404,6 +404,13 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             backup_restore.restore_backup(backup, self.target, replace=True, desktop_dir=None)
         self.assertEqual((self.target / "keep.txt").read_bytes(), b"unchanged")
 
+    def test_a_pending_goal_among_other_goals_still_blocks_restore(self):
+        raw = b'{"tasks":[{"task_id":"one","pending_action":{"tool":"append_file"}},{"task_id":"two"}]}'
+        self._write_files(self.source, {"data/fixture/long-task.json": raw})
+        backup = self._create()
+        with self.assertRaisesRegex(backup_restore.BackupError, "322d299c"):
+            backup_restore.restore_backup(backup, self.target, desktop_dir=None)
+
     def test_anonymous_pending_task_record_still_requires_recovery(self):
         raw = b'{"pending_action":{"tool":"append_file"}}'
         self._write_files(self.source, {"data/fixture/long-task.json": raw})

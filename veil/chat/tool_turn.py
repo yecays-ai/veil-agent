@@ -93,7 +93,7 @@ class ToolTurn:
     def __init__(self, chat, context, *, retry_of_request_id, kind):
         self.chat, self.context = chat, context
         self.turn = context.turn
-        self.tools_enabled = chat.tool_mode
+        self.tools_enabled = chat.turn_tool_mode
         self.background = chat.bg if self.turn.autonomy else None
         self.snapshots = TurnSnapshots(chat, context, self.turn.request_id, kind)
         self.journal = TurnJournal(chat, context.current_text, retry_of_request_id)
@@ -204,6 +204,7 @@ class ToolTurn:
         chat = self.chat
         if chat.turn is not self.turn:
             return
+        self.turn.model_received_input = True
         self.accept_read_receipts(model_messages)
         if (not self.turn.autonomy and self.context.work_checkpoint and chat.investigation.pending_work_injection
                 and any(m.get('role') == 'system' and m.get('content') == self.context.work_checkpoint for m in model_messages)):
@@ -322,7 +323,8 @@ class ToolTurn:
             return None
         if switched:
             self.journal.route_changed()
-        self._confirm_delivery(model_messages)
+        if response is not None:
+            self._confirm_delivery(model_messages)
         if step_cfg.provider != self.context.cfg.provider:
             self.context.set_provider(step_cfg, self.chat.budget.input_token_ratio(step_cfg))
         else:
@@ -477,7 +479,6 @@ class ToolTurn:
         return {'kind': 'chat', 'run_id': self.turn.request_id} if mids else None
 
     def _run_batch_call(self, attempt, refusal, overflow, next_offered):
-        attempt.prepare(self.chat)
         if refusal and not overflow:
             attempt.refuse(refusal)
             return None
@@ -508,7 +509,8 @@ class ToolTurn:
         message = result_state = None
         if not overflow:
             result_state = self.context.append_tool_result(
-                attempt.call.id, execution, attempt.name, next_offered, private_browser=attempt.private_browser)
+                attempt.call.id, execution, attempt.name, next_offered, private_browser=attempt.private_browser,
+                args=attempt.args)
             message = self.messages[-1]
             if self.turn.dream and execution.state == '成功':
                 if writes:
@@ -584,7 +586,7 @@ class ToolTurn:
         name, args = attempt.name, attempt.args if isinstance(attempt.args, dict) else {}
         if name not in ('hold', 'trace_mem', 'jot_about_lan', 'ongoing', 'thought'):
             return
-        if name in ('ongoing', 'thought') and args.get('action') in ('list', 'list_closed'):
+        if name in ('ongoing', 'thought') and args.get('action') in ('list', 'list_closed', 'detail'):
             return
         self.context.dream_changes.append({
             'tool': name,
@@ -650,7 +652,7 @@ class ToolTurn:
                                          for slot in placeholders[idx:])
                     self._take_steer(steered)
                     return True
-            if self._stopped_by_user() or self._yielded('Stopped before dispatching the next tool.'):
+            if self._stopped_by_user():
                 return False
             if self.turn.ending == 'bubble' and attempt.offered_name != 'bubble_up':
                 if placeholders:
@@ -664,7 +666,18 @@ class ToolTurn:
                                              for slot in placeholders[idx:])
                     break
                 self.autonomy_tool_steps += 1
-            batch.append(self._run_batch_call(attempt, blocked, overflow, next_offered))
+            attempt.prepare(self.chat)
+            # A pause during an unassigned wake must stop pending writes, not private reflection.
+            if self.background and attempt.replay_effect and attempt.name != 'thought':
+                target = attempt.args.get('task_id') if attempt.name == 'quest_update' and isinstance(attempt.args, dict) else None
+                self.background.write_goal = target if isinstance(target, str) else ''
+            try:
+                if self._yielded('Stopped before dispatching the next tool.'):
+                    return False
+                batch.append(self._run_batch_call(attempt, blocked, overflow, next_offered))
+            finally:
+                if self.background:
+                    self.background.write_goal = None
             if self._yielded('Autonomous activity yielded after this step to let chat or a control action proceed.'):
                 break
         if budget_refusal:

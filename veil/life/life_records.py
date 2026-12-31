@@ -1040,11 +1040,10 @@ def desktop_records(chat):
         periods = document.get('periods', [])
     rows = [{**row, 'reminder_missed': missed[(row.get('id'), row.get('updated_at'))]}
             if (row.get('id'), row.get('updated_at')) in missed else row for row in rows]
-    task = chat.long_tasks.read()
-    if task:
-        rows.append(_desktop_active_task(task, read_only=True))
+    tasks = chat.long_tasks.read_all()
+    rows.extend(_desktop_active_task(task, read_only=True) for task in tasks.values())
     for old in chat.long_tasks.history():
-        if task and old['task_id'] == task['task_id']:
+        if old['task_id'] in tasks:
             continue
         status = old.get('status', 'completed')
         row = _desktop_active_task(old, read_only=True)

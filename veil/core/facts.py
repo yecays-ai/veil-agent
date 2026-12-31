@@ -619,6 +619,18 @@ def text_page(key, raw, offset, version, result_limit, *, id_field, limit=None, 
     return best
 
 
+def long_task_rows(document):
+    # Legacy role files contain a single task object.
+    if not isinstance(document, dict):
+        raise ValueError('Invalid long task document')
+    if 'tasks' not in document:
+        return [document]
+    rows = document['tasks']
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError('Invalid long task collection')
+    return rows
+
+
 def activity_history(store, cfg, count=3, query='', *, view='recent', after='', created_from='', created_to='',
                      activity_id='', offset=0, version='', limit=None, result_limit=8192, pending_ids=None,
                      include_unconfirmed=False):

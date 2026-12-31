@@ -16,6 +16,7 @@ import tempfile
 import tomllib
 import uuid
 
+from veil.core.facts import long_task_rows
 from veil.core.runtime_env import lock_file
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import RECOVERY_MARKER_NAME, utc_stamp
@@ -620,8 +621,8 @@ def _check_task_restore(payload):
                             row = json.loads(line)
                             latest[row.get("task_id") or object()] = row
             if (current := role / "long-task.json").is_file():
-                row = json.loads(current.read_text(encoding="utf-8"))
-                latest[row.get("task_id") or object()] = row
+                for row in long_task_rows(json.loads(current.read_text(encoding="utf-8"))):
+                    latest[row.get("task_id") or object()] = row
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             raise BackupError("Long-task backup is unreadable; restore stopped.") from exc
         if any(row.get("pending_action") is not None for row in latest.values()):

@@ -614,9 +614,9 @@ class ToolFirstDreamTests(unittest.TestCase):
         self.assertEqual(len(packets[-1]['new_memories']), 2)
 
     def test_my_log_directory_range_and_versioned_detail_use_shared_capacity(self):
+        from veil.autonomy.wake_record import read_activity
         from veil.brain.storage.primitives import json_fingerprint
         from veil.core.facts import activity_evidence
-        from veil.tools.pending_approvals import read_activity
 
         _, store, _, _, _, chat = self._build_env(lambda *_a, **_k: None)
         for i in range(15):

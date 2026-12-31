@@ -23,7 +23,7 @@ from veil.server.web_agent import ChatInput, Hub
 from veil.tools import pending_approvals, user_notices
 from veil.server import settings_notices
 from veil.tools.approvals import read_items, write_items
-from veil.tools.pending_approvals import read_activity
+from veil.autonomy.wake_record import read_activity
 from veil.tools.user_notices import UserNotices
 
 
@@ -393,19 +393,20 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 1)
         self.assertEqual(self.activity.autonomy_settings(self.cfg), before)
 
-    def test_last_real_wake_offers_extra_wake_before_first_model_call(self):
-        today = self.controller._today()
+    def test_wakes_can_request_but_not_grant_approval(self):
+        self.chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 4}), self.store, self.budget, self.model)
         self.chat.turn.autonomy = True
         self.chat.tool_groups = {'self'}
-        self.controller.rows = [{'started_at': today + 'T09:00:00'}] * 3
-        approval = lambda: [row['function'] for row in chat_tools.tool_schemas(self.chat)
-                            if row['function']['name'] == 'beg_lan']
-        self.assertEqual(approval(), [])
-        self.controller.rows.append({'started_at': today + 'T09:00:00'})
-        self.assertEqual(approval()[0]['parameters']['properties']['kind']['enum'], ['extra_wake'])
-        self.chat.bg = BackgroundContext(glance_steps=4)
-        self.assertEqual(approval(), [])
+        for bg in (BackgroundContext(), BackgroundContext(glance_steps=4)):
+            self.chat.bg = bg
+            approval, = [row['function'] for row in chat_tools.tool_schemas(self.chat)
+                         if row['function']['name'] == 'beg_lan']
+            self.assertEqual(set(approval['parameters']['properties']['kind']['enum']),
+                             {'action', 'budget', 'enable', 'extra_wake'})
         self.chat.bg = None
+        request = {'kind': 'budget', 'summary': 'Research', 'reason': 'Continue', 'amount_cny': 1}
+        self.assertEqual(pending_approvals.request(self.chat, request)[1], '成功')
+        self.assertEqual(self.chat.pending_approvals.pending_for('budget', 'autonomy')['status'], 'pending')
         forbidden = {'kind': 'enable', 'summary': 'Open printer', 'reason': 'Test'}
         self.assertEqual(pending_approvals.request(self.chat, forbidden)[1], '被拒绝')
         extra = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish the note'}

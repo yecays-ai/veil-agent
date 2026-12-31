@@ -10,7 +10,7 @@ def deliver(endpoint_file, role_id, event):
     if not isinstance(role_id, str) or not role_id:
         raise ValueError('A target role ID is required.')
     if (not isinstance(event, dict) or type(event.get('version')) is not int or event['version'] != 1
-            or event.get('type') != 'garden_wake' or event.get('reason') != 'game_turn_required'
+            or event.get('type') != 'garden_wake' or not isinstance(event.get('reason'), str)
             or not isinstance(event.get('message'), str)):
         raise ValueError('Unsupported Garden wake envelope.')
     endpoint = json.loads(Path(endpoint_file).read_text(encoding='utf-8'))
