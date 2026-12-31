@@ -6,7 +6,7 @@ import { ModalShell } from "./OverlayShells";
 import { HairlineSwitch, UnderlineTabs, useAsyncTask } from "./uiPrimitives";
 import { api, copyText } from "../liveChat";
 
-type Row = { title: string; time: string; detail: string; kind: string };
+type Row = { day?:string; title: string; time: string; detail: string; kind: string };
 type Activity = { pulse?: boolean; wifi?: boolean; wifi_status?: string; key?: string; rows: Row[]; yesterday?: Row[]; damaged?: boolean };
 const endpoint = "/api/mobile/activity";
 
@@ -114,7 +114,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
     items: rows.map((row, index) => ({
       key: row.time + row.kind + index, tool: row.title, timeText: row.time,
       status: row.title === row.kind ? "设备" : row.kind, snippet: row.detail,
-      onClick: row.kind==="快照" ? ()=>openSnapshot(row.title,day) : undefined,
+      onClick: row.kind==="快照" ? ()=>openSnapshot(row.title,row.day ?? day) : undefined,
     })),
   }]);
   const today = state?.rows || [];

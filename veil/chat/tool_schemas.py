@@ -235,7 +235,8 @@ def _available_schemas(chat, configurable):
             fn['parameters'] = deepcopy(fn['parameters'])
             props = fn['parameters']['properties']
             props['kind']['enum'].append('care')
-            props['followup_status']['enum'].append('paused')
+            props['followup_status']['enum'].extend(['paused', 'scheduled'])
+            props['care_id'] = _p('string', description='Care list: completed uses last.message_id. Snoozed uses due_items.id when multiple are due.')
             props.update(goal_minutes=_p('integer'), nights=_p('integer'))
             if autonomous:
                 for schema in schemas:

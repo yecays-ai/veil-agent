@@ -73,6 +73,10 @@ def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
     lines = []
     alternatives = []
     for stamp, kind, value in reversed(events):
+        if kind == '位置' and topic == '位置':
+            moment = datetime.fromtimestamp(stamp)
+            if index or str(moment.date()) == day:
+                lines.append(f'{moment:%Y-%m-%d %H:%M:%S} 位置 {value}')
         if kind not in ('记录', '快照'):
             continue
         label, _, content = value.partition(' ')
@@ -87,7 +91,7 @@ def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
             target = lines if label == topic or topic in _WEATHER_SNAPSHOTS else alternatives
             target.append(f'{moment:%Y-%m-%d %H:%M:%S} 快照 {detail}')
     # Exact custom names like “天气” still take precedence over the combined snapshot.
-    lines = lines or alternatives
+    lines = sorted(lines + alternatives, reverse=True) if topic == '位置' and not custom else lines or alternatives
     more = offset + limit < len(lines)
     lines = lines[offset : offset + limit]
     topics = ('心率', '步数') if topic == '心率步数' else (topic,)
@@ -105,7 +109,7 @@ def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
                     if index:
                         row.pop('apps', None)
                     lines.append(
-                        _daily_detail(name, row) if mobile else f'{name} 日记录 ' + json.dumps(row, ensure_ascii=False)
+                        _daily_detail(name, row) + ('（未结算）' if not row['complete'] else '') if mobile else f'{name} 日记录 ' + json.dumps(row, ensure_ascii=False)
                     )
     header = f'{topic} · 最近7个自然日，按日期展开详情（day=YYYY-MM-DD）' if index else f'{topic} · {day} 的上报记录'
     if index and (custom or (not lines and topic not in metrics.TOPICS and topic not in _WEATHER_QUERIES)):
