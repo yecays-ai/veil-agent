@@ -1,5 +1,6 @@
 """Assemble a chat session and route its turns."""
 import json
+import logging
 import threading
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -124,8 +125,8 @@ class Chat:
         self.life_records.on_lan_record_changed = self._notify_lan_record_changed
         try:
             self.life_records.ensure_checks_started()
-        except OSError:
-            pass
+        except (OSError, ValueError) as exc:
+            logging.warning('Calendar startup failed (%s). Original data retained.', type(exc).__name__)
         self.thoughts, self.autonomy_controller = ThoughtIndex(store, cfg.id), None
         # The configured tool loop also houses private life tools when host tools are off.
         self.task_tools_enabled = bool(cfg.tools)

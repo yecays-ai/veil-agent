@@ -833,11 +833,10 @@ def _runtime_facts(chat, request, stamp, system_event, events):
     if not chat.turn.autonomy and request.role != 'glance':
         tasks, life = chat.long_tasks, chat.life_records
         try:
-            rows = life.read()
-            blocks.append(state_brief(list(tasks.read_all().values()), tasks.history(MAX_FINISHED), rows, stamp[:10],
-                                      moods=life.moods(), reference=stamp, cfg=cfg, checks=life.daily_checks(rows)))
+            blocks.append(state_brief(list(tasks.read_all().values()), tasks.history(MAX_FINISHED),
+                                      reference=stamp, cfg=cfg, **life.context(stamp[:10])))
         except (OSError, ValueError, UserError, KeyError, TypeError):
-            pass
+            blocks.append('Some life data could not be read. Missing entries are unknown.')
         notices = [(identity_text('{user_name}的设置通知', cfg), lambda: chat.user_notices.chat_context(chat))]
         if not system_event:
             notices.append(('待审批记录', chat.pending_approvals.context))
@@ -897,7 +896,9 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(
         t['function']['name'] == 'jot_about_lan' for t in tool_schema or ())
-    targets = req if request.can_capture_relationship or chat.turn.input_message_ids else request.auxiliary_context
+    # Regeneration replays persisted user rows even without a retry batch.
+    replay = chat.turn.input_message_ids or chat.turn.regeneration_parent_message_id
+    targets = req if request.can_capture_relationship or replay else request.auxiliary_context
     request.quote_targets = request.add_quote_targets(targets, request.rows) if tool_schema else None
     if autonomy and chat.bg and chat.bg.run_id and chat.profile:
         request.add(req, ('memory.activity', f'Current activity reference: autonomy:{chat.bg.run_id}'))

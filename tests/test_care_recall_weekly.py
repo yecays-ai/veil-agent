@@ -133,7 +133,10 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             records.write({'id': row['id'], 'state': 'completed'}, 'user')
             records.write({'id': row['id'], 'title': 'Pack updated'}, 'user')
             # Before the check log existed, history provided the completion evidence.
-            records.checks_path.unlink()
+            old = records.read()
+            records = LifeRecords(records.store, 'copy')
+            records.path.parent.mkdir()
+            records.path.with_name('life-records.json').write_text(json.dumps({'records': old}))
             clock.return_value = '2026-12-26T10:00:00+08:00'
             records.on_lan_record_changed = Mock()
             args = {'id': row['id'], 'occurrence_day': '2026-12-25'}
@@ -161,7 +164,10 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             records = LifeRecords(Store(Path(tmp)), 'fixture')
             row = records.write({'kind': 'note', 'title': 'Pack', 'repeat': 'weekly', 'date': '2026-12-25',
                                  'state': 'completed'}, 'user')
-            records.checks_path.unlink()
+            old = records.read()
+            records = LifeRecords(records.store, 'copy')
+            records.path.parent.mkdir()
+            records.path.with_name('life-records.json').write_text(json.dumps({'records': old}))
             records.write({'id': row['id'], 'state': 'active', 'occurrence_day': '2026-12-25'}, 'user')
             checks = records.daily_checks()
             self.assertEqual(checks['days']['2026-12-25'][row['id']]['state'], 'unchecked')

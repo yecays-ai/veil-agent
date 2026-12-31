@@ -983,7 +983,9 @@ class WebTests(unittest.TestCase):
         archived = {'content': 'Old reply without an ID.', 'at': '2025-12-31T12:00:00+00:00'}
         rows = chat.life_records.read()
         rows[0]['replies'].insert(0, archived)
-        chat.life_records._save(rows)
+        from veil.life.calendar_db import save_record
+        with chat.life_records.transaction() as db:
+            save_record(db, rows[0])
 
         def withdraw(messages, **kwargs):
             responses = [str(m.get('content', '')) for m in messages if m.get('role') == 'tool']

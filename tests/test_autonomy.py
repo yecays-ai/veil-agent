@@ -811,8 +811,8 @@ daily_budget_cny = "2"
               patch.object(life, 'daily_checks', wraps=life.daily_checks) as checks,
               patch.object(self.chat.long_tasks, 'read_all', wraps=self.chat.long_tasks.read_all) as tasks):
             text, q = self.controller._context('9:00 PM bedtime check')
-        read.assert_called_once_with()
-        checks.assert_called_once_with(life_rows)
+        read.assert_called_once_with(history=False)
+        checks.assert_called_once_with(since='2026-12-25')
         tasks.assert_called_once_with()
         self.assertIn('快递发货', text)
         self.assertIn('Last user message: 我昨晚胃有点不舒服还没吃饭', q)
@@ -840,9 +840,9 @@ daily_budget_cny = "2"
         life.write(dict(kind='note', title='Ship', date='2026-12-26', repeat='weekly'), 'user')
         read = life.read
 
-        def cross_midnight():
+        def cross_midnight(**kwargs):
             clock.now.return_value = datetime(2026, 12, 26, 0, 0, 1).astimezone()
-            return read()
+            return read(**kwargs)
 
         with patch.object(life, 'read', side_effect=cross_midnight):
             text, query = self.controller._context()
@@ -1548,14 +1548,14 @@ daily_budget_cny = "2"
         self.assertTrue(all(not unknown for _, unknown in receipts))
 
         from veil.life.life_records import LifeRecords
-        save = LifeRecords._save_document
+        save = LifeRecords.write
 
-        def commit_then_fail(records, document):
-            save(records, document)
+        def commit_then_fail(records, *args, **kwargs):
+            save(records, *args, **kwargs)
             raise OSError('Isolated lost return after commit.')
 
         create = {'action': 'create', 'kind': 'plan', 'title': 'One plan, even after a lost return'}
-        with patch.object(LifeRecords, '_save_document', commit_then_fail):
+        with patch.object(LifeRecords, 'write', commit_then_fail):
             wake(('life_record', create))
         receipts = list(side_effect_receipts(r for r in self.store.read('peter/tools.jsonl') if r.get('autonomy_run_id')))
         self.assertTrue(receipts[-1][1])
@@ -2185,7 +2185,7 @@ daily_budget_cny = "2"
         self._thought_during_edit(paused=True)
 
     def _thought_during_edit(self, *, paused):
-        from veil.life.life_records import desktop_records, edit_desktop_record
+        from veil.life.life_desktop import desktop_records, edit_desktop_record
 
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
         self.chat = Chat(cfg, self.store, self.budget, self.model)
@@ -2225,7 +2225,7 @@ daily_budget_cny = "2"
         self.assertEqual([row['state'] for row in runner.rows[-1]['tools']], ['被拒绝', '成功'])
 
     def test_pausing_a_during_an_explicit_update_of_b_keeps_b_running(self):
-        from veil.life.life_records import desktop_records, edit_desktop_record
+        from veil.life.life_desktop import desktop_records, edit_desktop_record
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
         chat = Chat(cfg, self.store, self.budget, self.model)
         runner = AutonomyController(chat, self.hub)
@@ -2255,7 +2255,7 @@ daily_budget_cny = "2"
         self.assertEqual(receipt['task_id'], records['Second']['task_id'])
 
     def test_user_pause_during_model_request_stops_the_returned_tool_call(self):
-        from veil.life.life_records import desktop_records, edit_desktop_record
+        from veil.life.life_desktop import desktop_records, edit_desktop_record
         from veil.tools.tools_agent import FilesystemTools
 
         create = {'action': 'create', 'title': 'Finish the fixture', 'goal': 'Write HTML'}

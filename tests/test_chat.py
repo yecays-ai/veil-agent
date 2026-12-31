@@ -1179,7 +1179,7 @@ class ChatTests(unittest.TestCase):
                     due = records.claim_daily_reminder()
                 text = 'Diary is done.'
                 finish = _tool_message(('tick', 'life_record', dict(action='update', id=task['id'],
-                                                                    expected_revision=task['revision'], date=due['day'], state='completed')))
+                                                                    expected_revision=task['revision'], occurrence_day=due['day'], state='completed')))
                 reply = _tool_message(('msg', 'bubble_up', dict(text=text, done=True))) if bubble else _text_message(text)
                 chat.model, seen = _model_script(finish, reply)
                 stamp = '2026-12-02T00:05:00+08:00' if bubble else '2026-12-01T23:51:00+08:00'

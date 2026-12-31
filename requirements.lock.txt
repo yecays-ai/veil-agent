@@ -9,6 +9,7 @@ click==8.5.0
 comtypes==1.4.17; sys_platform == "win32"
 cryptography==50.0.2
 ddgs==9.16.1
+emoji==2.16.0
 h11==0.16.0
 httpcore2==2.14.0
 httpcore==1.0.9

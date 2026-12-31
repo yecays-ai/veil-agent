@@ -76,7 +76,6 @@ class Hub:
     def __init__(self, name, activity, media_root=None, data_root=None, config_root=None, *, starting=False):
         self.name, self.activity = name, activity
         self.data_root, self.config_root = Path(data_root) if data_root else ROOT / 'data', Path(config_root) if config_root else ROOT
-        self.life_path = self.data_root / 'life-records.json'
         self.started_at, self.last_interaction, self.next_calendar_poll = time.time(), time.monotonic() - 1200, 0.0
         self.chat = self.memory_tools = self.acceptance_limits = self.pending = self.autonomy = self.glance = None
         self.models_view = self.deferred_outputs = None
