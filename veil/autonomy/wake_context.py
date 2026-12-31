@@ -234,6 +234,12 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
         approvals_text = ''
     scheduled_reason = (('External wake hint: ' if isinstance(wake_reason, dict) else 'Scheduled wake note: ')
                         + json.dumps(wake_reason, ensure_ascii=False) + '\n') if wake_reason else ''
+    if isinstance(wake_reason, dict) and wake_reason.get('source') == 'garden':
+        reasons = wake_reason.get('reasons', ())
+        if 'game_turn_required' in reasons:
+            scheduled_reason += 'Garden game status is available through get_my_status.\n'
+        if {'forum_notification_available', 'chat_notification_available'}.intersection(reasons):
+            scheduled_reason += 'Garden notifications are available through list_notifications.\n'
     presence = presence_text(controller, rows, stamp)
     sections = {
         'start': (f'This autonomous activity started at {stamp.isoformat()}.\n'

@@ -587,6 +587,14 @@ class AutonomyController:
                 notes = [a['reason'] for a in alarms]
                 self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
             return True
+        next_at = self.next_wake() if allow_periodic else None
+        # If both are due, alternate using the last completed activity, not a new counter.
+        if next_at is not None and current >= next_at and (
+                not self.garden_wake_pending or not self.rows or self.rows[-1].get('wake_source') == 'garden'):
+            if claim:
+                self.claimed_alarm_ids.clear()
+                self.claimed_wake_reason = None
+            return True
         if self.garden_wake_pending:
             if claim:
                 self.claimed_alarm_ids.clear()
@@ -594,13 +602,7 @@ class AutonomyController:
                                             'uses_ordinary_wake_slot': False, 'cost_budget': 'shared_daily'}
                 self.garden_wake_pending.clear()
             return True
-        next_at = self.next_wake() if allow_periodic else None
-        if next_at is None or current < next_at:
-            return False
-        if claim:
-            self.claimed_alarm_ids.clear()
-            self.claimed_wake_reason = None
-        return True
+        return False
 
     def status(self):
         next_at = self.next_wake()

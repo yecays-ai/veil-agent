@@ -195,6 +195,8 @@ daily_budget_cny = "2"
             self.assertIn('External wake hint', str(messages))
             for reason in ('game_turn_required', 'forum_notification_available', 'chat_notification_available'):
                 self.assertIn(reason, str(messages))
+            self.assertIn('get_my_status', str(messages))
+            self.assertIn('list_notifications', str(messages))
             self.assertNotIn(envelope['message'], str(messages))
             self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
             self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': True}))

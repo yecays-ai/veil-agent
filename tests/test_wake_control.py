@@ -51,6 +51,33 @@ class WakeControlTests(unittest.TestCase):
         self.assertEqual(self.controller.next_wake(), first)
         self.assertEqual(self.controller._eligible_count(), 0)
 
+    def test_due_natural_wake_runs_before_another_pending_garden_batch(self):
+        self.controller.started_at -= timedelta(hours=10)
+        self.activity._save({**self.activity.snapshot(), 'enabled_at': self.controller.started_at.isoformat()})
+        self.assertLess(self.controller.next_wake(), datetime.now().astimezone())
+        reasons = {'game_turn_required', 'forum_notification_available', 'chat_notification_available'}
+        with patch.object(self.controller, 'garden_wake_enabled', return_value=True):
+            for reason in reasons:
+                self.controller.queue_garden_wake(reason)
+            self.assertTrue(self.controller.claim_due())
+            self.assertIsNone(self.controller.claimed_wake_reason)
+            self.assertEqual(self.controller.garden_wake_pending, reasons)
+            self.controller.run()
+            self.assertEqual(self.controller._eligible_count(), 1)
+            # A very short custom interval can be due again while Garden is waiting.
+            with patch.object(self.controller, 'next_wake', return_value=self.controller.started_at):
+                self.assertTrue(self.controller.claim_due())
+            self.assertEqual(set(self.controller.claimed_wake_reason['reasons']), reasons)
+            self.controller.run()
+            self.assertEqual(self.controller._eligible_count(), 1)
+            self.assertFalse(self.controller.garden_wake_pending)
+            self.assertEqual(self.controller.rows[-1].get('wake_source'), 'garden')
+            self.controller.queue_garden_wake('forum_notification_available')
+            with patch.object(self.controller, 'next_wake', return_value=self.controller.started_at):
+                self.assertTrue(self.controller.claim_due())
+            self.assertIsNone(self.controller.claimed_wake_reason)
+            self.assertEqual(self.controller.garden_wake_pending, {'forum_notification_available'})
+
     def test_long_range_alarms_can_be_found_and_cancelled_beyond_the_brief(self):
         from veil.autonomy.wake_record import read_activity
         for i in range(28):
