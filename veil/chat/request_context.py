@@ -807,8 +807,8 @@ def _private_context(chat, request):
 
 
 def _runtime_facts(chat, request, stamp, system_event, events):
-    from veil.life.wallet import context_line
     from veil.autonomy.wake_record import wake_quota_fact
+    from veil.life.wallet import context_line
 
     cfg = request.cfg
     stable, changing = self_facts(cfg, chat.budget, request.memory, request.tool_schema)

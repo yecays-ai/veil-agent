@@ -121,7 +121,11 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(saved['next_step'], 'Write part two.')
         self.assertEqual(self.tasks.read(second)['status'], 'paused')
         self.assertEqual(self.tasks.read(second)['progress'], [])
-        from veil.life.life_records import LifeRecords, desktop_records, edit_desktop_record
+        from veil.life.life_records import (
+            LifeRecords,
+            desktop_records,
+            edit_desktop_record,
+        )
         chat = SimpleNamespace(long_tasks=self.tasks, life_records=LifeRecords(self.store, 'peter'))
         visible = {row['title']: row for row in desktop_records(chat)['records'] if row.get('source') == 'long_task_update'}
         self.assertEqual(set(visible), {'Replacement', 'Three-part study'})
