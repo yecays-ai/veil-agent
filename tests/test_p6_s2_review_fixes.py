@@ -70,11 +70,12 @@ class TestEventWriteGuards(BrainMemoryFixture):
 
     def test_revise_reports_a_conflict_when_the_body_changed(self):
         saved = self._one_event()
-        stale = 'a stale body nobody stored'
-        with patch.object(self.memory, 'content_for', lambda *a, **k: stale):
-            ok = self.events.revise(saved['event_id'], 'a totally different story', 'Old harbour',
-                                    seen=stale)
-        self.assertEqual(ok, 'conflict')
+        mid = saved['memory_id']
+        native = NativeMemoryTools(self.memory)
+        self.assertEqual(native.invoke('read_memory', {'memory_id': mid})[1], '成功')
+        self.memory.surfaced_versions[mid] = 'a stale body nobody stored'
+        result = native.invoke('trace_mem', {'bucket_id': mid, 'content': 'a totally different story', 'title': 'Old harbour'})
+        self.assertNotEqual(result[1], '成功', result)
         with closing(sqlite3.connect(str(self.memory.brain_authority.db_path))) as connection:
             body = connection.execute('SELECT body FROM memories WHERE id=?',
                                       (saved['memory_id'],)).fetchone()[0]
@@ -243,10 +244,10 @@ class TestNativeHoldKeepsOldTitle(unittest.TestCase):
                 embedder=lambda _text: [0.5] * 1024)['memory_id']
         tools = NativeMemoryTools(memory)
         self.assertEqual(tools.invoke('read_memory', {'memory_id': target})[1], '成功')
-        result = tools._hold({'content': 'a rewritten body', 'title': 'New title', 'target_id': target})
+        result = tools.invoke('trace_mem', {'content': 'a rewritten body', 'title': 'New title', 'bucket_id': target})
         if result[1] == '待选择':
-            result = tools._hold({'content': 'a rewritten body', 'title': 'New title',
-                                  'target_id': target})
+            result = tools.invoke('trace_mem', {'content': 'a rewritten body', 'title': 'New title',
+                                  'bucket_id': target})
         self.assertIn(result[1], ('成功', '新建', '已更新'))
         versions = tools.panel_versions(target)
         self.assertTrue(versions, 'a version must be recorded for the rewrite')
@@ -262,11 +263,14 @@ class P6S2SecondReviewFixesTests(BrainMemoryFixture):
         rec = em.record('2026-11-25 went hiking', 'Old Event Title')
         mid = rec['memory_id']
         memory.brain_authority.call('trace_mem', {'bucket_id': mid, 'title': 'Panel Edited Title'})
-        ok = em.revise(rec['event_id'], '2026-11-25 went hiking with tea', title='')
-        self.assertEqual(ok, 'revised')
+        native = NativeMemoryTools(memory)
+        self.assertEqual(native.invoke('read_memory', {'memory_id': mid})[1], '成功')
+        ok = native.invoke('trace_mem', {'bucket_id': mid, 'content': '2026-11-25 went hiking with tea'})
+        self.assertEqual(ok[1], '成功', ok)
         self.assertEqual(memory.title_for(mid), 'Panel Edited Title')
-        ok2 = em.revise(rec['event_id'], '2026-11-25 went hiking with tea and cake', title='Explicit Title')
-        self.assertEqual(ok2, 'revised')
+        ok2 = native.invoke('trace_mem', {'bucket_id': mid, 'content': '2026-11-25 went hiking with tea and cake',
+                                         'title': 'Explicit Title'})
+        self.assertEqual(ok2[1], '成功', ok2)
         self.assertEqual(memory.title_for(mid), 'Explicit Title')
 
     def test_7_recover_interrupted_creates_body_and_quotes_together(self):

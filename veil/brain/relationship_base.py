@@ -34,13 +34,38 @@ def _normal(text):
     return ' '.join(str(text or '').split())
 
 
-def _note_line(line):
-    """One note line, normalized, without one markdown list marker."""
-    return _normal(_NOTE_MARKER.sub('', str(line).strip(), count=1))
+def paragraphs(text):
+    return [part.strip() for part in re.split(r'\n[ \t]*\n', str(text or '')) if part.strip()]
+
+
+def note_text(text):
+    """Normalize whole lines, removing a markdown list marker from each."""
+    return _normal(' '.join(_NOTE_MARKER.sub('', line.strip(), count=1)
+                            for line in str(text or '').splitlines()))
+
+
+def matching_note_lines(lines, targets, *, key=None):
+    """Match complete contiguous lines, normalizing each list marker only once."""
+    matched = set()
+    if not targets:
+        return matched
+    lines = [note_text(line) for line in lines]
+    limit = max(map(len, targets))
+    for start in range(len(lines)):
+        block = ''
+        for stop in range(start, len(lines)):
+            if lines[stop]:
+                block = block + ' ' + lines[stop] if block else lines[stop]
+            candidate = key(block) if key else block
+            if len(candidate) > limit or not any(t.startswith(candidate) for t in targets):
+                break
+            if candidate and candidate in targets:
+                matched.update(range(start, stop + 1))
+    return matched
 
 
 def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
-    notes_lines = {_note_line(line) for line in str(notes or '').splitlines() if line.strip()}
+    notes_lines = [part.splitlines() for part in paragraphs(notes)]
     kept = []
     seen_text = set()
     dropped = []
@@ -65,7 +90,8 @@ def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
         if not text:
             note(item_id, 'empty')
             continue
-        if text in notes_lines or text in seen_text:
+        target = {note_text(item['text'])}
+        if text in seen_text or any(matching_note_lines(lines, target) for lines in notes_lines):
             note(item_id, 'duplicate')
             continue
         line = _UNCERTAIN_PREFIX + text if status == 'uncertain' else text

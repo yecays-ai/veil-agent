@@ -16,9 +16,10 @@ from veil.brain.learned_evidence import (
     _resolve_evidence_budget,
 )
 from veil.brain.profile_maintenance import (
-    ProfileMaintenance, _lift_exact_veto, _owner_vetoes, _paragraphs, _veto_key, _veto_text,
+    ProfileMaintenance, _lift_exact_veto, _owner_vetoes, _veto_key, _veto_text,
     preserved_lan_text, set_paragraphs, text_entries,
 )
+from veil.brain.relationship_base import matching_note_lines, note_text, paragraphs as _paragraphs
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_migrate import profile_revisions
 from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
@@ -211,17 +212,30 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 item['prompt_vetoed'] = _veto_key(item['text']) in vetoes
         projection['relationship_items'] = data['relationship']['items']
 
+        # A model-written duplicate must not promote a tentative agreement to a fact.
+        def note_key(text):
+            return _veto_key(note_text(text))
+
+        uncertain = {note_key(item['text']) for item in projection['relationship_items']
+                     if item['status'] == 'uncertain' and not item.get('prompt_vetoed')}
+
         def notes(section):
             block, kept = data[section], []
             for i, part in enumerate(_paragraphs(block['text']), 1):
-                if part not in (block.get('lan_text') or []) and _veto_key(part) in vetoes:
-                    projection['cross_section_conflicts'].append(f'{section}:{i}')
-                else:
+                if part in (block.get('lan_text') or []):
                     kept.append(part)
+                    continue
+                lines = part.splitlines()
+                matched = matching_note_lines(lines, uncertain, key=_veto_key)
+                visible = [] if _veto_key(part) in vetoes else [line for idx, line in enumerate(lines) if idx not in matched]
+                if len(visible) != len(lines):
+                    projection['cross_section_conflicts'].append(f'{section}:{i}')
+                if visible:
+                    kept.append('\n'.join(visible))
             return '\n\n'.join(kept)
 
         growth, facts = notes('growth'), notes('facts')
-        projection['notes'] = facts + '\n' + growth
+        projection['notes'] = facts + '\n\n' + growth
         if growth or facts:
             projection['stable'] = '\n\n'.join(
                 prompts.text('memory.learned.' + key) + '\n' + value

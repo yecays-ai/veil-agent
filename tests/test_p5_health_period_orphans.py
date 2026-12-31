@@ -31,7 +31,6 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         CREATE TABLE event_sources(event_id TEXT, ord INTEGER, memory_id TEXT);
         CREATE TABLE quotes(memory_id TEXT, ord INTEGER, speaker TEXT, text TEXT);
         CREATE TABLE sources(memory_id TEXT, ord INTEGER, kind TEXT, ref TEXT, status TEXT);
-        CREATE TABLE relations(memory_id TEXT, ord INTEGER, target_id TEXT, type TEXT);
         """)
         conn.commit()
         conn.close()
@@ -108,7 +107,8 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         ):
             self.add_memory(memory, '2026-11-20T10:00:00+08:00', body)
         self.sql(
-            ("INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) VALUES('m_link', 0, ?, '[]', NULL)", (json.dumps(['gone']),)),
+            "INSERT INTO relations VALUES('m_link',0,'gone','continuation')",
+            "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) VALUES('m_link',0,'[]','[]',NULL)",
             "INSERT INTO events(event_id,title,first_at,last_at,memory_id,payload_json) VALUES('ev_link', '带事件的记忆', '2026-11-20', '2026-11-20', 'm_link', '{}')",
             "INSERT INTO event_stages(stage_id,event_id,at) VALUES('st1', 'ev_link', '2026-11-20T11:05:00')",
             "INSERT INTO events(event_id,title,first_at,last_at,memory_id,payload_json) VALUES('ev_iso', '孤立事件', '2026-11-21', '2026-11-21', NULL, '{}')",
@@ -139,8 +139,8 @@ class HealthPeriodOrphanTests(unittest.TestCase):
             ('four', 'archived original', 'Long superseded event story', 'archive'),
         ):
             self.add_memory(mid, '2026-12-29', projected, bucket=bucket)
-            self.sql(("INSERT INTO events(event_id,memory_id,status,payload_json) VALUES(?,?,'open',?)",
-                      ('event-' + mid, mid, json.dumps({'story': story}))))
+            self.sql(("INSERT INTO events(event_id,memory_id,status,story,payload_json) VALUES(?,?,'open',?,'{}')",
+                      ('event-' + mid, mid, story)))
         with closing(sqlite3.connect(self.db)) as db:
             size = sum(len(effective_memory_body(db, mid, body, archived=bucket == 'archive'))
                        for mid, body, bucket in db.execute('SELECT id,body,bucket FROM memories'))
@@ -222,7 +222,8 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.add_memory('gone', '2026-11-12T10:00:00+08:00', '期间创建，后来删除。')
         self.sql("UPDATE memories SET is_deleted=1 WHERE id='gone'")
         self.sql(
-            ("INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) VALUES('p_dup1', 0, ?, '[]', NULL)", (json.dumps(['missing_target']),)),
+            "INSERT INTO relations VALUES('p_dup1',0,'missing_target','continuation')",
+            "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) VALUES('p_dup1',0,'[]','[]',NULL)",
             "INSERT INTO events(event_id,title,first_at,last_at,memory_id,payload_json) VALUES('ev_bad', '期间事件', '2026-11-13', '2026-11-13', 'deleted_mem', '{}')",
             "INSERT INTO event_stages(stage_id,event_id,at) VALUES('st_bad', 'ev_bad', '2026-11-13T10:00:00')",
             "INSERT INTO versions(memory_id, time, old_content) VALUES('p_dup1', '2026-11-13T10:00:00+08:00', '旧')",
@@ -416,6 +417,21 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertEqual('unattributed', next(item['group'] for item in h8['evidences']
                                               if '原因不可考' in item['label']))
 
+    def test_h8_omits_retired_judge_wording_on_clean_logs(self):
+        rows = [
+            {'time': '2026-11-28T09:00:00+08:00', 'budget_dropped': 0},
+            {'time': '2026-11-28T09:05:00+08:00',
+             'degraded': {'stage': 'embedding', 'reason': 'embedding_error', 'detail': 'APITimeoutError'}},
+        ]
+        self.write_rows('recall-diagnostics.jsonl', rows)
+        report = self.run_scan(from_date='2026-11-28', to_date='2026-11-28')
+        h8 = self.check(report, 'H-8')
+        self.assertEqual('warn', h8['severity'])
+        self.assertIn('检索降级 1 次', h8['impact'])
+        self.assertNotIn('判官', h8['impact'])
+        self.assertNotIn('judge', h8['breakdown'])
+        self.assertEqual({'embedding:embedding_error:APITimeoutError': 1}, h8['breakdown']['degraded'])
+
     def test_h8_keeps_previous_process_failures_as_history_not_current_warning(self):
         rows = [
             {'time': '2026-11-28T09:00:00+08:00',
@@ -481,6 +497,17 @@ class HealthPeriodOrphanTests(unittest.TestCase):
             scan.assert_called_once()
         ok_status = brain_health.load_scheduler_status(self.root, 'peter')
         self.assertEqual(ok_status['status'], 'ok')
+
+    def test_period_slice_excludes_archived_memories_from_duplicates_and_index_anomalies(self):
+        body = '这段正文足够长，用于验证归档记忆不会污染期间重复和向量异常统计。'
+        self.add_memory('active_1', '2026-11-15T10:00:00+08:00', body, bucket='dynamic', vector_state='ready')
+        self.add_vector('active_1', 768)
+        self.add_memory('arch_dup', '2026-11-15T11:00:00+08:00', body, bucket='archive', vector_state='pending')
+        report = self.run_scan(from_date='2026-11-10', to_date='2026-11-20')
+        self.assertEqual(self.check(report, 'H-2')['severity'], 'good')
+        self.assertEqual(self.check(report, 'H-7')['severity'], 'good')
+        self.assertEqual(report['period']['duplicates']['count'], 0)
+        self.assertEqual(report['period']['index_anomalies']['count'], 0)
 
 
 if __name__ == '__main__':

@@ -119,8 +119,8 @@ class Veil03AcceptanceTests(unittest.TestCase):
         self.assertNotIn(permitted_phrase, captured_payloads[1])
         self.assertNotIn(forbidden_phrase, captured_payloads[1])
 
-    def test_isolated_process_legacy_db_query_events_sorting_and_visibility(self):
-        """Fresh process with NO Chat/Hub/model/network opens legacy DB missing optional tables."""
+    def test_isolated_process_db_query_events_sorting_and_visibility(self):
+        """Fresh process with NO Chat/Hub/model/network opens a DB with native continuation table."""
         legacy_db = self.root / 'legacy_brain.db'
         with closing(sqlite3.connect(str(legacy_db))) as db:
             db.executescript("""
@@ -131,6 +131,7 @@ class Veil03AcceptanceTests(unittest.TestCase):
                     why_remembered TEXT, body TEXT, body_sha256 TEXT, raw_markdown TEXT,
                     vector_state TEXT DEFAULT 'ready', is_tombstone INTEGER DEFAULT 0, is_deleted INTEGER DEFAULT 0
                 );
+                CREATE TABLE relations(memory_id TEXT, ord INTEGER, target_id TEXT, type TEXT);
                 CREATE TABLE sidecar_state(
                     memory_id TEXT PRIMARY KEY, locked INTEGER DEFAULT 0, links_json TEXT DEFAULT '[]',
                     sources_json TEXT DEFAULT '[]', merged_into TEXT DEFAULT '', lan_edited TEXT DEFAULT '',

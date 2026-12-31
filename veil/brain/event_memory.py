@@ -9,19 +9,18 @@ from datetime import datetime, timedelta
 
 from veil.brain.content_safety import redact_event_evidence_text
 from veil.brain.event_changes import (
-    close_event_tx, event_title, recover_stage_owner, regroup_stages,
-    repair_duplicate_events, replace_stage, standalone_event, withdraw_chat_drafts,
+    close_event_tx, recover_stage_owner, regroup_stages,
+    repair_duplicate_events, replace_stage, withdraw_chat_drafts,
 )
-from veil.brain.experience_memory import chat_source_guard, chat_source_version, stale_chat_drafts, visible_chat
+from veil.brain.experience_memory import chat_source_guard, stale_chat_drafts, visible_chat
 from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
 from veil.brain.memory_tool_protocol import MemoryToolResult, is_memory_tool_record
 from veil.brain.storage import brain_events, brain_read
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.brain.storage.brain_lock import event_write_lock
 from veil.brain.storage.brain_read import BrainRead, effective_memory_body, linked_events
-from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.storage.primitives import (
-    card_revision, event_clock_time, event_edit_state, is_finished, is_retired, normalize_paragraphs, public_memory_visible,
+    card_revision, event_clock_time, event_edit_state, event_title, is_retired, normalize_paragraphs, public_memory_visible,
     direct_source_key, json_fingerprint, record_time, render_stage, render_stages, reopened,
 )
 from veil.core.agent_types import UserError
@@ -184,8 +183,10 @@ class EventMemory:
                 if row is not None:
                     archived = row['bucket'] == 'archive'
                     body = effective_memory_body(reader.connection, mid, row['body'], archived=archived)
-                    archived_story = (event.get('story') or '') if archived and (event.get('story') or '').strip() and (event.get('story') or '').strip() != (row['body'] or '').strip() else ''
-                    return body, archived_story, card_revision({**row, 'body': body}) if public_memory_visible(row) else None
+                    story = event.get('story') or ''
+                    archived_story = story if archived and story.strip() and story.strip() != (row['body'] or '').strip() else ''
+                    revision = card_revision({**row, 'body': body}) if public_memory_visible(row) else None
+                    return body, archived_story, revision
         return event.get('story') or render_stages(committed), '', None
 
     def detail(self, event_id):
@@ -251,7 +252,9 @@ class EventMemory:
             if isinstance(src := stage.get('source'), dict) and src:
                 span = ' → '.join(str(src[k])[:16] for k in ('from', 'to') if src.get(k))
                 aid = f" [{src['activity_id']}]" if isinstance(src.get('activity_id'), str) and src['activity_id'] else ''
-                lines.append(f"  source: {src.get('kind') or 'unknown'}{aid}" + (f" {span}" if span else '') + (f" ({src['count']} 条)" if src.get('count') else ''))
+                count_note = f" ({src['count']} 条)" if src.get('count') else ''
+                span_note = f' {span}' if span else ''
+                lines.append(f"  source: {src.get('kind') or 'unknown'}{aid}{span_note}{count_note}")
             if stage.get('why'):
                 lines.append(f"  why I remembered: {stage['why']}")
             if stage.get('interpretation'):
@@ -412,7 +415,7 @@ class EventMemory:
         elif memory_id:
             with BrainRead(self.db_path) as reader:
                 reader.connection.execute('BEGIN')
-                initial = standalone_event(reader.connection, memory_id)
+                initial = brain_read.standalone_event(reader.connection, memory_id)
             if not initial or memory_id in self.memory.replacing_ids:
                 raise ProjectionLocked('The target is unavailable, locked or user-edited.')
             event, original, before = initial
@@ -431,79 +434,6 @@ class EventMemory:
             'at': stage.get('at'), 'at_known': stage.get('at_known'), 'saved_at': stage.get('saved_at'),
             'source': stage.get('source'), 'stage_id': stage['stage_id'],
         }
-
-    def _merged_source(self, memory_ids, source):
-        """A merge inherits the verified citations even if the caller also supplies a turn ID."""
-        source = dict(source or {})
-        refs = set(source.get('message_ids', ()))
-        for card in brain_read.read_dream_memories(self.db_path, memory_ids):
-            refs.update(ref[5:] for ref in card['chat_refs'] if ref.startswith('chat:'))
-        if refs:
-            rows = self.store.read_incremental(f'{self.cfg.id}/chat.jsonl')
-            versions = {r['id']: r['version'] for r in visible_chat(rows, ids=refs)}
-            if len(versions) != len(refs) or any(versions.get(k) != v for k, v in source.get('versions', {}).items()):
-                raise ProjectionConflict('merge source changed')
-            ids = list(versions)
-            source.update(kind='chat', message_ids=ids, versions=versions, version=chat_source_version(versions, ids))
-        return source
-
-    @_serialized
-    def revise(self, event_id, text, title='', seen=None, why='整理', *, why_remembered='', merge_sources=None,
-               source=None, archive_raw=False, source_key='', if_current=None, expected_revisions=None):
-        if source_key:
-            with BrainRead(self.db_path) as reader:
-                if brain_events.recorded_revision(reader.connection, source_key, event_id=event_id):
-                    return 'revised'
-        event = self.event(event_id)
-        if event is None or is_retired(event):
-            return 'closed'
-        state, old_body = self._projection(event)
-        if state == 'unknown':
-            return 'closed'
-        for mid in merge_sources or ():
-            candidate = self.event_row_for_memory(mid)
-            if candidate and candidate['event_id'] != event_id and (is_retired(candidate) or self._projection(candidate)[0]):
-                return 'merge_blocked'
-        memory_id = event.get('memory_id')
-        if state:
-            return 'locked'
-        if seen is not None and old_body is not None and old_body.strip() != str(seen).strip():
-            return 'conflict'
-        if not (text := normalize_paragraphs(text)):
-            return 'empty'
-        revision_id, stamp = 'r-' + uuid.uuid4().hex[:12], datetime.now().astimezone().isoformat()
-        explicit_title = title.strip()[:100] if isinstance(title, str) and title.strip() else ''
-        if not merge_sources and text == old_body and not why_remembered and (not explicit_title or explicit_title == event.get('title')):
-            return 'unchanged'
-        updated = {**(reopened(event) if is_finished(event) else dict(event)),
-                   'story': None, 'last_story_at': stamp, 'updated_at': stamp,
-                   'story_source': 'tidy', 'revision_id': revision_id,
-                   'title': (explicit_title or event.get('title') or '')[:100]}
-        if explicit_title:
-            updated['title_source'] = revision_id
-        try:
-            if merge_sources:
-                source = self._merged_source([memory_id, *merge_sources], source)
-            self.memory.brain_authority.commit_event_bundle(
-                event=updated, body=text if memory_id else None, title=explicit_title,
-                why_remembered=why_remembered,
-                if_current=if_current or chat_source_guard(self.memory, (source or {}).get('versions')),
-                embedder=self._embedder(), merge_sources=merge_sources,
-                archive_raw=archive_raw or bool(explicit_title), operation_reason='经历正文修订',
-                seen_body=old_body if memory_id else None, seen_event=event, expected_revisions=expected_revisions,
-                ledger_rows=(
-                    ('event-revision', {'state': 'done', 'event_id': event_id, 'revision_id': revision_id, 'at': stamp,
-                                        **({'merged': True} if merge_sources else {}),
-                                        **({'source_key': source_key} if source_key else {}),
-                                        'source': {k: v for k, v in (source or {}).items() if k != 'versions'}}),
-                    ('event-op', {'at': stamp, 'op': 'revise', 'event_id': event_id, 'why': why,
-                                  'before': (old_body or '')[:500], 'after': text[:500]}),
-                ))
-        except ProjectionLocked:
-            return 'locked'
-        except (ProjectionConflict, WriteConflict):
-            return 'conflict'
-        return 'revised'
 
     @_serialized
     def _regroup(self, stage_ids, why, **destination):

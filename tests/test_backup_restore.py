@@ -173,11 +173,10 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             _seed_memory(db, "control", "pineapple control memory\r\n原文\n")
             with BrainRead(path) as reader:
                 original_markdown = reader.raw("control")
-            db.execute("UPDATE memories SET raw_markdown=? WHERE id='control'", (original_markdown,))
             db.execute("UPDATE memories SET is_hidden=1,dont_surface=1,bucket='archive',type='archived' WHERE id='control'")
-            db.execute("DELETE FROM meta WHERE key='raw_card_prefix_v1'")
+            original_markdown = original_markdown.replace('type: dynamic', 'type: archived')
             refresh_digest(db)
-        backup = self._create()  # Captures the original, full TEXT format.
+        backup = self._create()  # Captures current SQLite data.
         store = Store(self.source / "data")
         migrate_role(store, "fixture")
         with BrainRead(path) as reader:
@@ -238,6 +237,36 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
                                           confirm=confirm, desktop_dir=None)
         confirm.assert_not_called()
         self.assertEqual(path.read_bytes(), damaged)
+
+    def test_cold_restore_rejects_unconverted_memory_before_replacement(self):
+        from contextlib import closing
+
+        from test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
+
+        from veil.brain.storage.brain_writer import refresh_digest
+
+        path = self.source / "data/fixture/brain.db"
+        with closing(_init_db(path)) as db:
+            _seed_memory(db, "fixture-memory", "original memory")
+            _seed_event(db, "fixture-event", "fixture-memory", "original story")
+            current = self._create()
+            db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.story_pending',1)")
+            refresh_digest(db)
+        legacy = self._create()
+        backup_restore.verify_backup(legacy)  # A historical snapshot is still a valid backup.
+
+        backup_restore.restore_backup(current, self.target, desktop_dir=None)
+        restored = self.target / "data/fixture/brain.db"
+        before = restored.read_bytes()
+        confirm = mock.Mock(return_value="RESTORE")
+        with self.assertRaisesRegex(backup_restore.BackupError, "55d371f5"):
+            backup_restore.restore_backup(legacy, self.target, replace=True,
+                                          confirm=confirm, desktop_dir=None)
+        confirm.assert_not_called()
+        self.assertEqual(restored.read_bytes(), before)
+        self.assertFalse((self.target / backup_restore.RECOVERY_MARKER_NAME).exists())
+        self.assertFalse(list(self.base.glob("restored-project.before-restore-*")))
+        backup_restore.verify_backup(legacy)
 
     def test_cold_restore_marker_does_not_fail_after_atomic_replace(self):
         self.target.mkdir(exist_ok=True)

@@ -253,6 +253,7 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
         for left, right in (('s2', 's1'), ('s3', 's2'), ('s4', 's3')):
             sidecar.link(left, right)
         from contextlib import closing
+
         from veil.brain.storage import brain_events, brain_writer
 
         with closing(brain_writer.connect_write(memory.brain_authority.db_path)) as db, db:
@@ -365,3 +366,155 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         chat2.send('还记得 video night 那次吗', message_id='seq-5')
         self.assertTrue(memory2.last_context_refs)
         self.assertIsNotNone(memory2.last_memory_budget)
+
+    def test_english_followup_recalls_prior_clue_as_full_context_not_truncated_association(self):
+        long_tail = 'the final shelf held a tiny brass astrolabe'
+        whale_body = (
+            'The ceramic blue whale sat beside the quiet reading table where we stacked notebooks every evening. '
+            + 'We kept catalog cards tucked behind each wooden rail, numbering every single shelf carefully. ' * 3
+            + f'At the end of the night we noticed {long_tail}.'
+        )
+        self.assertGreater(len(whale_body), 350)
+        self.rows = {
+            'whale': {'title': 'Window Ceramic', 'content': whale_body},
+            'noise': {'title': 'Bridge Walk', 'content': 'We stood by the bridge and then the bell rang.'},
+            'passport': {'title': 'Travel Papers', 'content': 'Passport renewal is due in September at city hall.'},
+        }
+        chat, model, memory = self.build(10000)
+        chat.send('ceramic blue whale')
+        chat.send('and then?')
+        self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+        injected = message_text(model.call_args.args[0])
+        self.assertIn('[bucket_id:whale]', injected)
+        self.assertIn(long_tail, injected)
+        self.assertNotIn('(Possible association)', injected)
+        whale_item = next(it for it in memory.last_recall_debug['items'] if it['id'] == 'whale')
+        self.assertEqual(whale_item['source'], 'followup')
+        self.assertTrue(whale_item['complete'])
+
+        from veil.server.chat_timeline import message_memory
+
+        chat.send('why?')
+        self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+        self.assertIn(long_tail, message_text(model.call_args.args[0]))
+        reply = next(row for row in reversed(chat.store.read(chat.path)) if row.get('role') == 'assistant')
+        _, labels = message_memory(SimpleNamespace(chat=chat), reply['message_id'])
+        self.assertEqual(labels['whale'], '追问延续')
+
+        chat.send('ceramic blue whale')
+        chat.send('when does my passport expire?')
+        self.assertNotIn('previous_candidate', memory.last_recall_debug['retrieval'])
+        switched = message_text(model.call_args.args[0])
+        self.assertIn('[bucket_id:passport]', switched)
+        self.assertNotIn('[bucket_id:whale]', switched)
+
+    def test_an_unmatched_message_does_not_turn_the_last_subject_into_a_followup(self):
+        self.rows = {'moon': {'title': 'Moon', 'content': 'The telescope arrived.'}}
+        chat, model, memory = self.build(10000)
+        for query in ('抱抱我', '我好累', '不聊了', 'I miss you', '嗯', 'okay'):
+            chat.send('Moon')
+            chat.send(query)
+            self.assertNotEqual(memory.last_recall_debug['retrieval'].get('previous_kind'), 'followup')
+            text = message_text(model.call_args.args[0])
+            if '[bucket_id:moon]' in text:
+                self.assertIn('(Possible association)', text)
+
+    def test_chinese_followup_keeps_full_prior_memory_without_association_downgrade(self):
+        long_tail = '最后我们把蓝鲸摆在了窗台最左边的木架上'
+        whale_body = (
+            '陶瓷蓝鲸托起了一座小小图书馆，那晚我们把每本旧书的书脊都仔细擦了一遍，又按颜色重新排好。' * 8
+            + long_tail + '。'
+        )
+        self.assertGreater(len(whale_body), 350)
+        self.rows = {
+            'whale': {'title': '窗台陶瓷', 'content': whale_body},
+            'noise': {'title': '晚饭闲聊', 'content': '当时聊完之后后来大家就各自回家了。'},
+        }
+        chat, model, memory = self.build(10000)
+        chat.send('陶瓷蓝鲸')
+        chat.send('后来呢？')
+        self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+        injected = message_text(model.call_args.args[0])
+        self.assertIn('[bucket_id:whale]', injected)
+        self.assertIn(long_tail, injected)
+        self.assertNotIn('(Possible association)', injected)
+        whale_item = next(it for it in memory.last_recall_debug['items'] if it['id'] == 'whale')
+        self.assertEqual(whale_item['source'], 'followup')
+        self.assertTrue(whale_item['complete'])
+
+    def test_english_punctuation_and_substrings_do_not_hide_the_prior_topic(self):
+        self.rows = {
+            'whale': {'title': 'Ceramic blue whale', 'content': 'A quiet library.'},
+            'noise': {'title': 'Kitchen notes', 'content': "My friend didn't use the hall cup this weekend."},
+        }
+        chat, _, memory = self.build(10000)
+        for query in ("what’s next?", "why didn't it?", "how did it end?", "tell me all about it", "what came up?"):
+            with self.subTest(query=query):
+                chat.send('ceramic blue whale')
+                chat.send(query)
+                self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+                self.assertIn('whale', chat.turn.memory_refs)
+
+    def test_followup_skips_recalled_filler_and_source_wrappers(self):
+        self.rows = {
+            'whale': {'title': '窗台陶瓷', 'content': '陶瓷蓝鲸托起了一座小小图书馆。'},
+            'desk': {'title': 'Desktop setup', 'content': 'Desktop monitor layout and cable notes.'},
+        }
+        chat, model, memory = self.build(10000)
+        chat.send('陶瓷蓝鲸')
+        chat.send('嗯')
+        for row in chat.model_history_events:
+            if row.get('role') == 'user':
+                row['source'] = 'desktop'
+        chat.history = [
+            {'role': 'user', 'content': '[2026-04-10 10:00] [from desktop] 陶瓷蓝鲸'},
+            {'role': 'user', 'content': '[2026-04-10 10:01] [from desktop] 嗯'},
+            {'role': 'user', 'content': '[2026-04-10 10:01] [from desktop] [Message recalled]'},
+        ]
+        chat.model_history_events.append({
+            'role': 'user', 'content': 'desktop monitor', 'source': 'desktop',
+            'recalled': True, 'time': memory.budget.clock(),
+        })
+        chat.send('后来呢？')
+        self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+        self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_kind'), 'followup')
+        injected = message_text(model.call_args.args[0])
+        self.assertIn('[bucket_id:whale]', injected)
+        self.assertNotIn('[bucket_id:desk]', injected)
+
+    def test_greetings_and_stale_turns_do_not_drag_in_previous_topic(self):
+        self.rows = {'whale': {'title': '窗台陶瓷', 'content': '陶瓷蓝鲸托起了一座小小图书馆。'}}
+        chat, _, memory = self.build(10000)
+        chat.send('陶瓷蓝鲸')
+        for greeting in ('早安', '早上好呀', '在吗？', 'good morning', 'hi!'):
+            with self.subTest(greeting=greeting):
+                chat.send(greeting)
+                self.assertNotIn('previous_candidate', memory.last_recall_debug['retrieval'])
+
+        memory.context(
+            '后来呢？',
+            include_opening=False,
+            recent=[{'role': 'user', 'content': '陶瓷蓝鲸', 'time': '2026-01-01T00:00:00+08:00'}],
+        )
+        self.assertNotIn('previous_candidate', memory.last_recall_debug['retrieval'])
+
+    def test_vague_bilingual_followup_phrases_stay_full_followup(self):
+        self.rows = {'whale': {'title': 'Ceramic blue whale', 'content': '陶瓷蓝鲸和 ceramic blue whale 的后续进展。'}}
+        chat, model, memory = self.build(10000)
+        for query in ('and then', 'why', 'Is it getting better?', 'Any update on that?', '那件事后来结果怎么样了？', '现在情况如何？'):
+            with self.subTest(query=query):
+                chat.send('ceramic blue whale')
+                chat.send(query)
+                self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_candidate'), 'whale')
+                self.assertEqual(memory.last_recall_debug['retrieval'].get('previous_kind'), 'followup')
+                self.assertNotIn('(Possible association)', message_text(model.call_args.args[0]))
+
+    def test_natural_association_runs_when_prior_candidate_is_already_surfaced(self):
+        self.rows = {
+            'whale': {'title': '窗台陶瓷', 'content': '陶瓷蓝鲸托起了一座小小图书馆。'},
+            'lantern': {'title': '纸灯笼', 'content': '院子里的旧纸灯笼会在起风时轻轻晃动。'},
+        }
+        _, _, memory = self.build(10000)
+        memory.recall_settings['association_enabled'] = True
+        memory.context('陶瓷蓝鲸后来呢', include_opening=False, recent=[{'role': 'user', 'content': '陶瓷蓝鲸'}])
+        self.assertEqual(memory.last_recall_debug['association']['sampled'], ['lantern'])

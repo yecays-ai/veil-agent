@@ -55,34 +55,6 @@ def record_memory(memory, fields, *, events, via, source=None, source_key=''):
     ) | {'separate_linked': locked}
 
 
-def revise_memory(memory, memory_id, text, seen, *, events, via, reason, title='', why='',
-                  sources=None, source=None, source_key='', archive_raw=False, expected_revisions=None):
-    """Revise event or standalone memory body directly without a second story copy."""
-    event_id = events.event_for_memory(memory_id) if events else None
-    if event_id:
-        status = events.revise(event_id, text, title, seen=seen, why=reason, why_remembered=why, merge_sources=sources,
-                               source=source, source_key=source_key, archive_raw=archive_raw,
-                               expected_revisions=expected_revisions)
-        return status, event_id, None
-    if not sources and seen.strip() == text:
-        if title or why:
-            text = None
-        elif memory.content_for(memory_id) == seen:
-            return 'unchanged', None, None
-    fields = {'bucket_id': memory_id, 'content': text, 'edit_reason': reason,
-              '_seen_bodies': {memory_id: seen, **(sources or {})}, 'archive_raw': archive_raw}
-    if expected_revisions:
-        fields['_seen_revisions'] = expected_revisions
-    if isinstance(source, dict):
-        if source.get('versions'):
-            fields['_source_versions'] = source['versions']
-        clean = {k: v for k, v in source.items() if k != 'versions'}
-        if clean or source_key:
-            fields['_revision'] = {**({'source_key': source_key} if source_key else {}), 'source': clean}
-    fields.update((k, v) for k, v in (('title', title), ('why_remembered', why)) if v)
-    return 'revised', None, memory.call('trace_mem', fields, via=via)
-
-
 class Memory(RecallLifecycle):
     def __init__(self, cfg, store, budget):
         try:
@@ -102,7 +74,6 @@ class Memory(RecallLifecycle):
             budget.reconcile_unsettled({'ombre-model-estimate', 'embedding-estimate', 'memory-extraction'})
         super().__init__(cfg, store, budget, authority)
         self._fingerprint_key = prepare_write_receipts(self)
-        self._retire_legacy_shadow()
 
     def event_memory(self):
         config = self.cfg.memory or {}
@@ -164,10 +135,7 @@ class Memory(RecallLifecycle):
             op_id = receipt.operation_id
             authority.acknowledge(receipt.seq, op_id)
         except Exception as exc:
-            tool = 'hold' if via == 'rewrite' else name
-            kind = self.tool_failure(tool, exc, getattr(exc, 'operation_id', op_id))
-            if via == 'rewrite':
-                exc.memory_failure_type = kind
+            self.tool_failure(name, exc, getattr(exc, 'operation_id', op_id))
             raise
         return MemoryToolResult(receipt.reply, receipt.memory_id) if name == 'hold' else receipt.reply
 
@@ -201,7 +169,7 @@ class Memory(RecallLifecycle):
 
     def tool_failure(self, tool, exc, operation_id=None):
         fields = {}
-        if tool == 'hold':
+        if tool in ('hold', 'trace_mem'):
             for frame, line in traceback.walk_tb(exc.__traceback__):
                 module = frame.f_globals.get('__name__', '')
                 if module.startswith('veil.'):
@@ -240,27 +208,6 @@ class Memory(RecallLifecycle):
             except (OSError, UserError) as exc:
                 self.messages.put(f'记忆已删除，关系依据暂时无法复核（{type(exc).__name__}）。')
         return True
-
-    def _retire_legacy_shadow(self):
-        relative = f'{self.cfg.id}/memory/_agent/state.jsonl'
-        path = self.store.root / relative
-        if not path.is_file():
-            return
-        rows = self.store.read(relative)
-        entries = rows[-1].get('state', {}).get('entries', {}) if rows else {}
-        if not isinstance(entries, dict):
-            raise UserError('无法核对旧记忆删除记录，已保留原文件。')
-        erased = 0
-        for key, row in entries.items():
-            if not isinstance(row, dict) or not row.get('deleted') or row.get('erased'):
-                continue
-            if row.get('delete_pending'):
-                self._mark_delete_retry(key)
-            else:
-                erased += self.erase(key)
-        path.unlink()
-        if erased:
-            self.messages.put(f'已彻底抹掉 {erased} 条之前删除的记忆。')
 
     def _mark_delete_retry(self, memory_id):
         with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.brain_authority.db_path)) as db:

@@ -40,7 +40,8 @@ def tool_activity_snapshot(hub, limit=240):
     counts = Counter()
     projected = []
     memory_names = {'hold', 'recall', 'trace_mem', 'dream', 'letter_write', 'letter_read',
-                    'letter_lock_update', 'I', 'memory_history', 'mem_shelf', 'read_memory'}
+                    'letter_lock_update', 'I', 'memory_checkup', 'memory_history', 'memory_timeline',
+                    'mem_shelf', 'read_memory'}
 
     def legacy_id(row):
         return 'legacy:' + ':'.join(str(row.get(key, '')) for key in ('request_id', 'time', 'tool', 'path'))

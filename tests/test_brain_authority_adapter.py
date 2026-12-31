@@ -94,9 +94,11 @@ class AuthorityTests(unittest.TestCase):
             source = seed_memory(connection, {'body': 'merge source'}, embedder=None)
         finally:
             connection.close()
-        text = self.authority.call('trace_mem', {'bucket_id': source['memory_id'],
-                                             'merge_into': target['memory_id']})
-        self.assertIn('已归档', text)
+        from veil.brain.storage.primitives import card_revision
+        revisions = {row['memory_id']: card_revision({'body': b}) for row, b in ((target, 'merge target'), (source, 'merge source'))}
+        text = self.authority.call('trace_mem', {'bucket_id': target['memory_id'], 'content': 'combined memories',
+                                                  '_seen_revisions': revisions})
+        self.assertIn('Merged and archived', text)
         connection = sqlite3.connect(self.db)
         try:
             bucket = connection.execute('SELECT bucket,type FROM memories WHERE id=?',
@@ -174,7 +176,8 @@ class AuthorityTests(unittest.TestCase):
         sidecar = Sidecar(self.store, self.cfg.id)
         sidecar.set_locked(target['memory_id'], True)
         with self.assertRaises(ProjectionLocked):
-            self.authority.call('trace_mem', {'bucket_id': source['memory_id'], 'merge_into': target['memory_id']})
+            self.authority.call('trace_mem', {'bucket_id': target['memory_id'], 'content': 'combined',
+                                              '_seen_revisions': {target['memory_id']: 'checked', source['memory_id']: 'checked'}})
         sidecar.set_locked(target['memory_id'], False)
 
         def lock_during_embed(_text):

@@ -43,6 +43,7 @@ class BrainRetrievalTests(unittest.TestCase):
         self.db = self.root / 'brain.db'
         with closing(sqlite3.connect(self.db)) as connection, connection:
             connection.executescript(veil_brain.SCHEMA)
+            brain_writer.ensure_schema(connection)
             def vector(first, second=0.0):
                 values = [0.0] * 1024
                 values[0], values[1] = first, second
@@ -60,7 +61,7 @@ class BrainRetrievalTests(unittest.TestCase):
                     'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,'
                     'type,is_tombstone,is_deleted,extra_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (mid, bucket, rel, title, title, body, brain_writer._sha(body),
-                     body, brain_writer._sha(body), '', '{}', created, imp, mtype, tomb, dele, '{}'))
+                     b'', brain_writer._sha(body), '', '{}', created, imp, mtype, tomb, dele, '{}'))
             connection.execute("UPDATE memories SET dont_surface=1 WHERE id='hidden'")
             for memory_id, blob in (('blue', vector(1.0)), ('fight', vector(0.9, 1.0)),
                                     ('dead', vector(1.0)), ('hidden', vector(1.0)),
@@ -79,6 +80,16 @@ class BrainRetrievalTests(unittest.TestCase):
         self.assertEqual(meta['ids'][0], 'blue')
         _, meta = self.search('我们因为记忆吵架')
         self.assertEqual(meta['ids'][0], 'fight')
+
+    def test_vector_only_search_normalizes_and_ignores_zero_and_opposite_directions(self):
+        index = brain_retrieval.BrainIndex(self.db)
+        query = [2.0] + [0.0] * 1023
+        hits = index.search('', query_vector=query, weights=(1, 0))
+        scores = {row['id']: row['score'] for row in hits}
+        self.assertAlmostEqual(scores['blue'], 1.0)
+        self.assertAlmostEqual(scores['fight'], 0.9 / (1.81 ** 0.5), places=6)
+        for scale in (0, -1):
+            self.assertEqual(index.search('', query_vector=[x * scale for x in query], weights=(1, 0)), [])
 
     def test_standalone_search_hides_pending_deletions_when_schema_supports_them(self):
         with closing(sqlite3.connect(self.db)) as db, db:

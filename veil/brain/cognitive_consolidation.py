@@ -269,6 +269,53 @@ class CognitiveConsolidator:
 
     # ---------- Model execution ----------
 
+    def _dispatch_dream_step(self, cfg, window, outbound, tools, size, stopped, usage):
+        try:
+            tokens, size = self.budget.fit_request(
+                cfg,
+                cfg.max_output_tokens,
+                messages=outbound,
+                tools=tools,
+                context_window=window,
+                estimated_input_tokens=size,
+            )
+            if tokens < 1:
+                raise BudgetExceeded('共享预算不足')
+            step = replace(cfg, max_output_tokens=tokens)
+            rid, _ = self.budget.reserve(
+                step, estimated_input_tokens=size, category=COST_CATEGORY, accounting=COST_CATEGORY,
+            )
+        except BudgetExceeded:
+            return None, {**usage, 'status': 'budget_exhausted', 'reason': 'budget_exhausted'}
+        except UserError:
+            return None, {**usage, 'status': 'failed', 'reason': 'ledger_unavailable'}
+
+        try:
+            response, settled = self.budget.dispatch_reserved_model(
+                rid, step, self.model, outbound, role='dream', stopped=stopped, tools=tools,
+                accounting=COST_CATEGORY, category=COST_CATEGORY, input_bytes=request_byte_size(outbound, tools),
+                accept_unknown_usage=False, message_output=True, detail=True,
+            )
+        except RequestNotSent:
+            self.budget.release_not_sent(rid)
+            return None, {**usage, 'status': 'failed', 'reason': 'request_not_sent'}
+        except Exception as exc:
+            self.budget.settle_upper_bound(rid, accounting=COST_CATEGORY + '-recovered')
+            usage['cost_cny'] += float(self.budget.settlement(rid)[0])
+            reason = (
+                'invalid_usage' if isinstance(exc, UsageUnavailable)
+                else 'timeout' if isinstance(exc, (TimeoutError, APITimeoutError))
+                else f'provider_error: {type(exc).__name__}: {redact_text(str(exc))[:160]}'
+            )
+            return None, {**usage, 'status': 'failed', 'reason': reason}
+
+        if response is None:
+            return None, {**usage, 'status': 'skipped', 'reason': 'stopped'}
+        usage['cost_cny'] += float(self.budget.settlement(rid)[0])
+        if settled is False:
+            return None, {**usage, 'status': 'failed', 'reason': 'settlement_conflict'}
+        return response, None
+
     def _run_model(self, materials, values, stopped, run_id):
         from veil.chat.tool_turn import ToolTurn
         from veil.core.model_request import prepare_request
@@ -290,12 +337,18 @@ class CognitiveConsolidator:
         turn.chat_versions.update(turn.turn.dream_pending['dig_back_versions'])
         _, window = native_token_limits(cfg.provider)
         limit = min(cfg.provider['max_input_tokens'], window - 1 if window else float('inf'))
-        usage = {'cost_cny': 0.0, 'prompt_tokens': 0, 'completion_tokens': 0, 'cached_tokens': 0,
-                 'model': cfg.provider['model'], 'changes': turn.context.dream_changes,
-                 'edited_memories': turn.context.dream_edited_memories,
-                 'read_memories': turn.context.dream_completed_reads,
-                 'read_activities': turn.context.dream_activity_reads,
-                 'read_chats': turn.context.dream_chat_reads}
+        usage = {
+            'cost_cny': 0.0,
+            'prompt_tokens': 0,
+            'completion_tokens': 0,
+            'cached_tokens': 0,
+            'model': cfg.provider['model'],
+            'changes': turn.context.dream_changes,
+            'edited_memories': turn.context.dream_edited_memories,
+            'read_memories': turn.context.dream_completed_reads,
+            'read_activities': turn.context.dream_activity_reads,
+            'read_chats': turn.context.dream_chat_reads,
+        }
         messages = None
 
         for index in turn.steps():
@@ -329,42 +382,10 @@ class CognitiveConsolidator:
             models = getattr(self.cfg, 'models', None)
             if self.settings() != values or (models and models.revision != cfg.provider['_settings_revision']):
                 return {**usage, 'status': 'skipped', 'reason': 'settings_changed'}
-            try:
-                tokens, size = self.budget.fit_request(
-                    cfg, cfg.max_output_tokens, messages=outbound, tools=tools,
-                    context_window=window, estimated_input_tokens=size,
-                )
-                if tokens < 1:
-                    raise BudgetExceeded('共享预算不足')
-                step = replace(cfg, max_output_tokens=tokens)
-                rid, _ = self.budget.reserve(step, estimated_input_tokens=size, category=COST_CATEGORY, accounting=COST_CATEGORY)
-            except BudgetExceeded:
-                return {**usage, 'status': 'budget_exhausted', 'reason': 'budget_exhausted'}
-            except UserError:
-                return {**usage, 'status': 'failed', 'reason': 'ledger_unavailable'}
 
-            try:
-                response, settled = self.budget.dispatch_reserved_model(
-                    rid, step, self.model, outbound, role='dream', stopped=stopped, tools=tools,
-                    accounting=COST_CATEGORY, category=COST_CATEGORY, input_bytes=request_byte_size(outbound, tools),
-                    accept_unknown_usage=False, message_output=True, detail=True,
-                )
-            except RequestNotSent:
-                self.budget.release_not_sent(rid)
-                return {**usage, 'status': 'failed', 'reason': 'request_not_sent'}
-            except Exception as exc:
-                self.budget.settle_upper_bound(rid, accounting=COST_CATEGORY + '-recovered')
-                usage['cost_cny'] += float(self.budget.settlement(rid)[0])
-                reason = ('invalid_usage' if isinstance(exc, UsageUnavailable) else
-                          'timeout' if isinstance(exc, (TimeoutError, APITimeoutError)) else
-                          f'provider_error: {type(exc).__name__}: {redact_text(str(exc))[:160]}')
-                return {**usage, 'status': 'failed', 'reason': reason}
-
-            if response is None:
-                return {**usage, 'status': 'skipped', 'reason': 'stopped'}
-            usage['cost_cny'] += float(self.budget.settlement(rid)[0])
-            if settled is False:
-                return {**usage, 'status': 'failed', 'reason': 'settlement_conflict'}
+            response, early = self._dispatch_dream_step(cfg, window, outbound, tools, size, stopped, usage)
+            if early is not None:
+                return early
             message, prompt, completion, cache, finish = response
             turn.accept_read_receipts(outbound)
             usage['prompt_tokens'] += prompt

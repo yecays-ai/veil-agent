@@ -35,6 +35,48 @@ class LearnedContextTests(unittest.TestCase):
         self.ctx = LearnedContext(self.root, 'test', {'file': 'learned-context.json'})
         self.ctx.save_section('facts', 'Lan likes blue.\n\nShe ships orders herself.')
 
+    def test_unconfirmed_relationship_keeps_its_qualifier_in_both_write_orders(self):
+        from veil.brain.relationship_base import build
+        for first in ('facts', 'relationship'):
+            text = f'We agreed to call every night ({first}).'
+            for section in (first, 'facts' if first == 'relationship' else 'relationship'):
+                options = {'status': 'uncertain'} if section == 'relationship' else {}
+                result, state, _ = add_note(self.ctx, section, text, **options)
+                self.assertEqual(state, '成功', result)
+            projection = self.ctx.build_prompt()
+            self.assertNotIn(text, projection['stable'])
+            self.assertIn('(not confirmed yet) ' + text, build(projection)['text'])
+
+    def test_uncertain_list_entry_does_not_hide_unrelated_facts_or_override_manual_text(self):
+        text = 'We agreed to call every night.'
+        add_note(self.ctx, 'relationship', text, status='uncertain')
+        add_note(self.ctx, 'facts', '- ' + text + '\n- We use video.')
+        stable = self.ctx.build_prompt()['stable']
+        self.assertNotIn(text, stable)
+        self.assertIn('We use video.', stable)
+        self.ctx.save_section('facts', text)
+        self.assertIn(text, self.ctx.build_prompt()['stable'])
+
+    def test_many_short_note_lines_do_not_hide_a_distinct_uncertain_claim(self):
+        from veil.brain.relationship_base import build
+        facts = '\n'.join(['a'] * 600)
+        tentative = 'a ' * 300 + 'b'
+        add_note(self.ctx, 'facts', facts)
+        add_note(self.ctx, 'relationship', tentative, status='uncertain')
+        projection = self.ctx.build_prompt()
+        self.assertIn(facts, projection['stable'])
+        self.assertIn('(not confirmed yet) ' + tentative, build(projection)['text'])
+
+    def test_contiguous_note_matching_keeps_internal_punctuation(self):
+        from veil.brain.relationship_base import build
+        tentative = 'FIRST. second'
+        add_note(self.ctx, 'facts', 'unrelated\n- First.\n2. Second!\nafter')
+        add_note(self.ctx, 'relationship', tentative, status='uncertain')
+        projection = self.ctx.build_prompt()
+        self.assertIn('unrelated\nafter', projection['stable'])
+        self.assertNotIn('First.', projection['stable'])
+        self.assertIn('(not confirmed yet) ' + tentative, build(projection)['text'])
+
     def test_profile_edit_protects_the_users_copy_of_a_duplicate_paragraph(self):
         stored = self.ctx.read()
         old = 'Same sentence.\n\nSame sentence.\n\nPeters note.'

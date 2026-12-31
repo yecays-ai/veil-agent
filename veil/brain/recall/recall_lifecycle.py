@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 
 from veil.brain.memory_tool_protocol import ReadPages
 from veil.brain.recall import brain_retrieval, recall_budget
@@ -15,11 +16,19 @@ from veil.brain.recall.recall_rotation import select_blocks
 from veil.brain.recall.recall_rotation import settings as recall_settings
 from veil.brain.storage import brain_events
 from veil.brain.storage.brain_read import BrainRead, event_bodies, resolved_event_body
-from veil.brain.storage.primitives import load_json_dict, recall_visible
-from veil.core.agent_types import UserError
+from veil.brain.storage.primitives import (
+    aware_record_time,
+    load_json_dict,
+    recall_visible,
+)
+from veil.core.agent_types import QQ_CHANNEL_TAG, UserError, whisper_payload
 from veil.paths import atomic_write_bytes
 
 RECALL_DIAGNOSTICS_KEEP = 200
+FOLLOWUP_MAX_GAP = timedelta(hours=6)
+_WRAPPED_PREFIX = re.compile(r'^(?:\[\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?\]\s*|\[from [^\]]+\]\s*|\[QQ\]\s*)+')
+_SKIP_ORIGINS = frozenset({'approval_receipt', 'tool_receipt', 'private_interaction_notice'})
+_PLACEHOLDER_TEXTS = frozenset({'', '[Message recalled]', '[图片]', '[视频]', '[PDF]'})
 
 
 class RecallLifecycle:
@@ -104,9 +113,10 @@ class RecallLifecycle:
             reader.connection.execute('BEGIN')
             rows = reader.memories(ids)
             try:
-                for key, (event_id, story, extra) in event_bodies(reader.connection, rows).items():
-                    eff = resolved_event_body(rows[key]['body'], story, extra, archived=rows[key]['bucket'] == 'archive')
+                for key, (event_id, story) in event_bodies(reader.connection, rows).items():
+                    eff = resolved_event_body(rows[key]['body'], story, archived=rows[key]['bucket'] == 'archive')
                     rows[key].update(body=eff, story=eff, event_id=event_id)
+                reader.add_reasons(rows)
             except (OSError, sqlite3.Error, UserError) as exc:
                 self.retrieval_failure('event_ownership', exc)
             return rows
@@ -203,27 +213,30 @@ class RecallLifecycle:
         debug.update(meta)
         return rows
 
-    def _select_cards(self, reader, query, normal, opening, sample, config):
-        ids = set(normal).union(opening, sample)
+    def _select_cards(self, reader, query, normal, opening, extra, config):
+        ids = set(normal).union(opening, extra)
         terms = brain_retrieval.match_terms(query)
         reader.connection.execute('BEGIN')
         rows = reader.memories(ids)
         try:
             for key, fields in reader.recall_ownership(rows).items():
                 rows[key].update(fields)
+            reader.add_reasons(rows)
         except (sqlite3.Error, OSError, ValueError) as exc:
             self.retrieval_failure('event_ownership', exc)
         visible = self._visible_rows(rows)
         debug = self.last_recall_debug
         debug['candidate_ids'] = [k for k in normal if not rows.get(k, {}).get('cold')]
-        debug['hidden'] = [{'id': k, 'reason': self._visibility_reason(rows.get(k))}
-                           for k in debug['candidate_ids'] if k not in visible]
+        debug['hidden'] = [
+            {'id': k, 'reason': self._visibility_reason(rows.get(k))}
+            for k in debug['candidate_ids'] if k not in visible
+        ]
         cards = {k: row for k, row in visible.items() if not row.get('cold')}
         for row in cards.values():
             if row.get('primary') and row.get('story'):
                 row['body'] = row['story']
             row['matches'] = terms
-        normal = [k for k in normal + sample if k in cards]
+        normal = [k for k in [*normal, *extra] if k in cards]
         if config['directory'] and normal:
             try:
                 chains = reader.experience_links(normal, chains=True)
@@ -236,12 +249,53 @@ class RecallLifecycle:
                 self.retrieval_failure('experience_directory', exc)
         return normal, cards
 
+    @staticmethod
+    def _strip_wrapped_user_text(text):
+        cleaned = _WRAPPED_PREFIX.sub('', text.strip().removeprefix(QQ_CHANNEL_TAG).strip()).strip()
+        return '' if cleaned in _PLACEHOLDER_TEXTS else cleaned
+
+    def _previous_user_text(self, recent):
+        now_dt = aware_record_time(self.budget.clock()) if callable(getattr(self.budget, 'clock', None)) else None
+        if now_dt is None:
+            now_dt = datetime.now().astimezone()
+        for row in reversed(recent or ()):
+            if (not isinstance(row, dict) or row.get('role') != 'user'
+                    or row.get('deleted') or row.get('recalled') or row.get('delivery_rejected')
+                    or row.get('virtual_card') or row.get('virtual_card_event') or row.get('private_notice')
+                    or row.get('origin') in _SKIP_ORIGINS or row.get('notice_kind') == 'interrupted_wake'):
+                continue
+            row_dt = aware_record_time(row.get('time'))
+            if row_dt is not None and (now_dt - row_dt) > FOLLOWUP_MAX_GAP:
+                break
+            content = row.get('content')
+            if isinstance(content, str):
+                if whisper_payload(content) is not None:
+                    continue
+                text = self._strip_wrapped_user_text(content)
+            elif isinstance(content, list):
+                parts = []
+                for part in content:
+                    if isinstance(part, dict) and part.get('type') == 'text' and isinstance(part.get('text'), str):
+                        if whisper_payload(part['text']) is None:
+                            cleaned = self._strip_wrapped_user_text(part['text'])
+                            if cleaned:
+                                parts.append(cleaned)
+                text = '\n'.join(parts)
+            else:
+                continue
+            text = text[-600:]
+            if text and brain_retrieval.match_terms(text):
+                return text
+        return ''
+
     def context(self, query, *, include_opening=True, recent=None, direct_only=False, wake=False, defer=False):
         self._turn_local.seen = set()
         self._shown.clear()
-        self._blocks, self._include_opening = [], include_opening
+        self._blocks = []
+        self._include_opening = include_opening
         self.last_recall_debug = {
-            'query_chars': len(query or ''), 'query_hash': hashlib.sha256((query or '').encode('utf-8')).hexdigest()[:12],
+            'query_chars': len(query or ''),
+            'query_hash': hashlib.sha256((query or '').encode('utf-8')).hexdigest()[:12],
             'candidate_ids': [], 'hidden': [],
             'dropped': [], 'injected': [], 'opening': [], 'budget_dropped': [], 'failure': '',
             'items': [], 'relationship_base': {}, 'relevant_recall': [], 'association': {}, 'retrieval': {},
@@ -250,38 +304,46 @@ class RecallLifecycle:
         recall_cfg = self.effective_recall_settings()
         opening = {row['id']: row['title'] for row in self.opening} if include_opening else {}
         chat = not wake and not direct_only and bool(query.strip())
-        previous = ''
-        if chat:
-            previous = next((row['content'][-600:] for row in reversed(recent or ())
-                             if row.get('role') == 'user' and not row.get('recalled')
-                             and isinstance(row.get('content'), str) and row['content'].strip()), '')
-        candidates = [r['id'] for r in self.search_candidates(
-            query, self.retrieval_settings['candidate_k'], previous=previous)]
+        previous = self._previous_user_text(recent) if chat else ''
+        candidates = [
+            r['id'] for r in self.search_candidates(
+                query, self.retrieval_settings['candidate_k'], previous=previous,
+            )
+        ]
         debug = self.last_recall_debug
         enabled = chat and recall_cfg['association_enabled'] and self._recall_enabled()
-        sample = []
+        extra = []
         prior = debug['retrieval'].get('previous_candidate')
-        if prior:
-            if prior not in candidates and prior not in opening and prior not in self.replacing_ids:
-                sample = [prior]
+        prior_used = bool(prior and prior not in candidates and prior not in opening and prior not in self.replacing_ids)
+        if prior_used:
+            extra = [prior]
         elif enabled:
             try:
-                sample = self.recall_index.association_candidate(self.rng, set(candidates).union(opening, self.replacing_ids))
+                excluded = set(candidates).union(opening, self.replacing_ids)
+                extra = self.recall_index.association_candidate(self.rng, excluded)
             except (OSError, sqlite3.Error, ValueError, ImportError) as exc:
                 self.retrieval_failure('natural_association', exc)
-        debug['association'].update(mode='main_model' if enabled else 'disabled', sampled=[] if prior else sample)
+        debug['association'].update(mode='main_model' if enabled else 'disabled', sampled=[] if prior_used else extra)
         try:
             with BrainRead(self.brain_authority.db_path) as reader:
-                normal, cards = self._select_cards(reader, query, candidates, opening, sample, recall_cfg)
+                normal, cards = self._select_cards(
+                    reader, query, candidates, opening, extra, recall_cfg,
+                )
         except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
             self.retrieval_failure('recall_visibility', exc)
             normal, cards = [], {}
             debug.update(candidate_ids=candidates, hidden=[{'id': k, 'reason': 'unavailable'} for k in candidates])
-        if prior in sample and prior in cards:
+        if prior_used and prior in cards:
             cards[prior]['matches'] = brain_retrieval.match_terms(previous)
         self._blocks, dropped = select_blocks(
-            normal, {k: v for k, v in opening.items() if k in cards}, cards, recall_cfg,
-            suggestions=sample, wake=wake)
+            normal,
+            {k: v for k, v in opening.items() if k in cards},
+            cards,
+            recall_cfg,
+            suggestions=extra,
+            followups=extra if (prior_used and debug['retrieval'].get('previous_kind') == 'followup') else (),
+            wake=wake,
+        )
         debug['dropped'].extend(dropped)
         return [] if defer else self.finish_recall()
 
@@ -313,7 +375,7 @@ class RecallLifecycle:
                     'paragraphs': it.get('paragraphs'), 'not_shown': bool(it.get('not_shown')), 'read_id': it['id'],
                     'event': it.get('event_id') or '', 'story': not it.get('not_shown') and bool(
                         it.get('primary_story') or it.get('related'))} for it in items],
-            relevant_recall=[it['id'] for it in recall_items if it.get('kind') in ('search', 'context', 'relevant')],
+            relevant_recall=[it['id'] for it in recall_items if it.get('kind') in ('search', 'context', 'relevant', 'followup')],
             lifecycle={'delivered': False, 'rolled_back': False, 'received': list(receipt['seen'])}, budget=plan,
         )
         return list(messages.values())

@@ -4,7 +4,6 @@ import json
 
 from veil.integrations.mcp_local import split_tool_name
 
-
 ALWAYS_ON = frozenset({
     # Everyday conversation and tangible gestures: keep these reachable before expanding.
     'bubble_up', 'unsend', 'nudge', 'stay_silent', 'reply_later', 'stickers', 'ambush_screen',

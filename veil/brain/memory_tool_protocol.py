@@ -5,100 +5,120 @@ from typing import NamedTuple
 
 from veil.brain.storage.primitives import MERGED_MEMORY_LIMIT_BYTES as MERGED_MEMORY_LIMIT_BYTES
 
-
 PINNED_LIMIT = 8
 CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500
 
 turn_provenance: ContextVar[dict | None] = ContextVar('turn_provenance', default=None)
 
-HOLD = SimpleNamespace(name='hold', inputSchema={
-    'type': 'object', 'required': ['content'], 'additionalProperties': False,
-    'properties': {
-        'content': {'type': 'string', 'description':
-            'Memory text in your own words, noting when it happened (e.g. 11-16). With link_to it appends '
-            'new progress directly to that memory; with target_id it rewrites the whole body.'},
-        'title': {'type': 'string', 'description':
-            'Short title; required for a new memory, optional with link_to or target_id.'},
-        'target_id': {'type': 'string', 'description':
-            'ID of a shown memory about the same event; rewrites its whole body.'},
-        'merge_ids': {'type': 'array', 'items': {'type': 'string'}, 'description':
-            'With target_id: duplicate shown memories to archive (restorable by user).'},
-        'link_to': {'type': 'string', 'description':
-            'ID of a shown memory this continues: appends new progress immediately to that memory (or links separately if locked).'},
-        'sources': {'type': 'array', 'items': {'type': 'string'}, 'description':
-            'Optional provenance refs (e.g. chat:<id>, autonomy:<id>).'},
-        'why_remembered': {'type': 'string', 'description': 'Optional: why this matters, in first person.'},
-        'interpretation': {'type': 'string', 'description':
-            'Optional: how you read it at the time; your own understanding, never a fact.'},
-        'importance': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'description':
-            'Optional, new memory only: 1-10, default 5; controls opening recall priority.'},
-        'pinned': {'type': 'boolean', 'description':
-            'Optional, new memory only: permanent core memory (at most ' + str(PINNED_LIMIT) + ', needs why_remembered).'},
-    }}, description=(
-        'Save a lasting memory when YOU judge it worth keeping; the user need not say "remember". Worth keeping: '
-        'shared experiences, decisions and why, the relationship, your own changes of mind, and talk about your '
-        'memory, abilities or upgrades. Not memories: small talk, game records, to-dos (use life_record), '
-        'status reports, transcripts, or just talking again about what you already remember. Write in first '
-        'person, keeping what changed or still matters. Use link_to to append later progress directly onto an '
-        'earlier memory of the same thing, or target_id to rewrite it whole. Only say you remembered if this succeeded.'))
+HOLD = SimpleNamespace(
+    name='hold',
+    inputSchema={
+        'type': 'object',
+        'required': ['content'],
+        'additionalProperties': False,
+        'properties': {
+            'content': {
+                'type': 'string',
+                'description': (
+                    'First-person memory text noting when it happened (e.g. 11-16). '
+                    'With link_to appends progress.'
+                ),
+            },
+            'title': {
+                'type': 'string',
+                'description': 'Short title; required for a new memory, optional with link_to.',
+            },
+            'link_to': {
+                'type': 'string',
+                'description': 'Shown memory ID this continues: appends new progress (or links separately if locked).',
+            },
+            'sources': {
+                'type': 'array',
+                'items': {'type': 'string'},
+                'description': 'Optional provenance refs (chat:<id>, autonomy:<id>).',
+            },
+            'why_remembered': {'type': 'string', 'description': 'Optional: why this matters, in first person.'},
+            'interpretation': {
+                'type': 'string',
+                'description': 'Optional: your own reading at the time (never treated as fact).',
+            },
+            'importance': {
+                'type': 'integer',
+                'minimum': 1,
+                'maximum': 10,
+                'description': 'New memory only: 1-10 (default 5); controls opening priority.',
+            },
+            'pinned': {
+                'type': 'boolean',
+                'description': f'New memory only: core memory (max {PINNED_LIMIT}, requires why_remembered, omit importance).',
+            },
+        },
+    },
+    description=(
+        'Save first-person experiences or append progress whenever you judge them worth keeping: shared moments, decisions and why, '
+        'relationship shifts, changes of mind or abilities. Not small talk, game logs, status reports, transcripts or to-dos (life_record). '
+        'Edit existing memories via trace_mem; say saved only when confirmed.'
+    ),
+)
 
-SEARCH = SimpleNamespace(name='recall', inputSchema={
-    'type': 'object', 'required': ['query'], 'additionalProperties': False,
-    'properties': {'query': {'type': 'string'},
-                   'limit': {'type': 'integer', 'minimum': 1, 'maximum': 32,
-                             'description': 'Omit to prefer full entries. Set a count to share space among previews, or 1 for a deeper look.'},
-                   'offset': {'type': 'integer', 'minimum': 0},
-                   'date_from': {'type': 'string', 'description': 'Created on or after YYYY-MM-DD.'},
-                   'date_to': {'type': 'string', 'description': 'Created on or before YYYY-MM-DD.'}}},
-    description='Find memories. Continue with next_offset as offset and the same query and dates. Use read_memory for full text.')
+SEARCH = SimpleNamespace(
+    name='recall',
+    inputSchema={
+        'type': 'object',
+        'required': ['query'],
+        'additionalProperties': False,
+        'properties': {
+            'query': {'type': 'string'},
+            'limit': {
+                'type': 'integer',
+                'minimum': 1,
+                'maximum': 32,
+                'description': 'Omit to prefer full entries. Set a count to share space among previews, or 1 for a deeper look.',
+            },
+            'offset': {'type': 'integer', 'minimum': 0},
+            'date_from': {'type': 'string', 'description': 'Created on or after YYYY-MM-DD.'},
+            'date_to': {'type': 'string', 'description': 'Created on or before YYYY-MM-DD.'},
+        },
+    },
+    description='Find memories. Continue with next_offset as offset and the same query and dates. Use read_memory for full text.',
+)
 
-TRACE = SimpleNamespace(name='trace_mem', inputSchema={
-    'type': 'object', 'required': ['bucket_id'], 'additionalProperties': False,
-    'properties': {
-        'bucket_id': {'type': 'string', 'description':
-            'ID of a shown memory. For edits to text or title/reason, read_memory again if its version is missing or changed.'},
-        'content': {'type': 'string', 'description':
-            'Replace the whole body with this text. Leave it empty with old_str/new_str.'},
-        'old_str': {'type': 'string', 'description':
-            'One exact, unique passage to replace; use with new_str.'},
-        'new_str': {'type': 'string', 'description':
-            'Replacement for old_str; an empty string removes the passage.'},
-        'title': {'type': 'string', 'description': 'New title for this memory.'},
-        'importance': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'description':
-            'How strongly this memory should surface (1-10).'},
-        'pinned': {'type': 'boolean', 'description':
-            'Pinning requires edit_reason and sets importance to 10. Set false to unpin.'},
-        'why_remembered': {'type': 'string', 'description':
-            'Optional first-person note on why this matters.'},
-        'edit_reason': {'type': 'string', 'description':
-            'Short reason for this change, kept in VEIL history.'},
-        'sources': {'type': 'array', 'items': {'type': 'string'}, 'description':
-            'Optional provenance refs (e.g. chat:<id>, autonomy:<id>).'},
-        'move_stage': {'type': 'string', 'description':
-            'Stage ID from memory_timeline to move to another shown memory/event (use with move_to).'},
-        'move_to': {'type': 'string', 'description':
-            'Target memory_id or event_id for move_stage.'},
-        'split_stages': {'type': 'array', 'items': {'type': 'string'}, 'description':
-            'Stage IDs from memory_timeline to split into a new standalone memory.'},
-        'merge_into': {'type': 'string', 'description':
-            'Archive this duplicate memory into another shown memory.'},
-        'restore': {'type': 'boolean', 'description':
-            'Bring an archived memory back into normal recall.'},
-        'archive': {'type': 'boolean', 'description':
-            'Move this memory to the archived list without deleting it.'},
-        'close_event': {'type': 'boolean', 'description':
-            'Mark this finished experience event closed (stays searchable and reopens on new stages). Requires edit_reason.'},
-        'delete': {'type': 'boolean', 'description':
-            'Ask the user to delete this memory; during autonomous activity it becomes a pending request.'},
-        'delete_reason': {'type': 'string', 'description': 'Why this memory should be deleted.'},
-    }}, description=(
-        'Correct or rethink an existing memory by its exact bucket_id; never guess an ID. '
-        'For new later progress on the same thing, prefer hold with link_to. content replaces the whole body; '
-        'or old_str/new_str replaces one exact passage; not both. title renames it. importance 1-10 affects '
-        'opening order; pinned=true keeps it in the opening front row. move_stage+move_to or split_stages '
-        'fixes mis-grouped timeline stages while keeping provenance. merge_into archives a duplicate; '
-        'restore=true unarchives; close_event=true closes a finished event; delete=true asks the user '
-        '(autonomous activity creates a pending request). edit_reason is kept in VEIL history.'))
+TRACE = SimpleNamespace(
+    name='trace_mem',
+    inputSchema={
+        'type': 'object',
+        'required': ['bucket_id'],
+        'additionalProperties': False,
+        'properties': {
+            'bucket_id': {
+                'type': 'string',
+                'description': 'Exact shown memory ID; read_memory first if its version is missing or changed.',
+            },
+            'old_str': {'type': 'string', 'description': 'Exact unique passage to replace (pair with new_str).'},
+            'new_str': {'type': 'string', 'description': 'Replacement for old_str (empty string removes it).'},
+            'content': {'type': 'string', 'description': 'Replace the whole body (do not combine with old_str/new_str).'},
+            'title': {'type': 'string', 'description': 'New title.'},
+            'why_remembered': {'type': 'string', 'description': 'Why this matters to you. Empty text clears the current reason.'},
+            'edit_reason': {'type': 'string', 'description': 'Short reason kept in VEIL history (required for pin/close_event).'},
+            'importance': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'description': 'Opening priority (1-10).'},
+            'pinned': {'type': 'boolean', 'description': 'true pins (importance=10, needs edit_reason); false unpins.'},
+            'sources': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional provenance refs (chat:<id>, autonomy:<id>).'},
+            'move_stage': {'type': 'string', 'description': 'Stage ID from memory_timeline to move (use with move_to).'},
+            'move_to': {'type': 'string', 'description': 'Target shown memory_id or event_id for move_stage.'},
+            'split_stages': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Stage IDs to split into a new standalone memory.'},
+            'merge_ids': {'type': 'array', 'items': {'type': 'string'}, 'description': 'With content: merge these fully read memories into bucket_id, preserving sources and archiving duplicates.'},
+            'archive': {'type': 'boolean', 'description': 'Move to archive (restorable).'},
+            'restore': {'type': 'boolean', 'description': 'Bring an archived memory back to active recall.'},
+            'close_event': {'type': 'boolean', 'description': 'Close a finished event (alone, with edit_reason; reopens on new stages).'},
+            'delete': {'type': 'boolean', 'description': 'Request user approval to erase (queued during autonomous activity).'},
+            'delete_reason': {'type': 'string', 'description': 'Required reason when delete=true.'},
+        },
+    },
+    description=(
+        'Edit or manage an existing memory by exact ID. Read the complete current version before replacing its body, '
+        'changing title/why, or merging. For later progress, use hold(link_to) instead.'
+    ),
+)
 
 MEMORY_CATALOG = SimpleNamespace(name='mem_shelf', description=(
     'List visible memory IDs, titles and creation dates, up to count and result capacity. order: "id" '
@@ -129,7 +149,7 @@ _PAGE_SCHEMA = {
                        'version': {'type': 'string'}}}
 _PAGE_HINT = 'Use limit to choose a reading range. Pass next_offset as offset (Unicode characters) and version to continue or use another offset in the same version. Restart if version changes.'
 MEMORY_READ = SimpleNamespace(name='read_memory', inputSchema=_PAGE_SCHEMA, description=(
-    'Read a visible memory by memory_id. Use its event_id with memory_timeline for stages and provenance. ' + _PAGE_HINT))
+    'Read a visible memory by memory_id. For stages and provenance, use its event_id with memory_timeline (expand memory_admin if needed). ' + _PAGE_HINT))
 MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema=_PAGE_SCHEMA, description=(
     'Read older versions of a visible memory by memory_id, newest first. ' + _PAGE_HINT))
 

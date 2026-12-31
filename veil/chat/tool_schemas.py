@@ -100,7 +100,7 @@ LOCAL_TOOL = _fn(
     props={'action': _p('string', enum=['install', 'disable', 'enable', 'remove']), 'id': _p('string', description='self_<short_lowercase_name>'), 'revision': _p('integer')})
 SECTION_PARAM = _p('string', description='facts=preferences/routines; growth=my reflections; relationship=agreements or my understanding.', enum=['facts', 'growth', 'relationship'])
 RELATIONSHIP_STATUS = _p('string', description='relationship only: confirmed needs user evidence (chat:/event:/memory:); else uncertain.', enum=['confirmed', 'uncertain'])
-RELATIONSHIP_SOURCES = _p('array', description='Per entry: chat:<id> (dig_back), memory:/event: (read_memory or memory_timeline), autonomy: (my_log), long_task:.', items=_p('string'))
+RELATIONSHIP_SOURCES = _p('array', description='Per entry: chat:<id> (dig_back), memory:/event: (read_memory or expand memory_admin for memory_timeline), autonomy: (my_log), long_task:.', items=_p('string'))
 PROFILE_MANIFEST = _fn(
     'profile_sheet',
     description="Current entries with IDs, text, sources, author, locks, approval and byte budgets.",

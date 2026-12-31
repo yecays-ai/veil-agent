@@ -44,6 +44,159 @@ class FormationFlowTests(unittest.TestCase):
         self.chat.output = self.output.append
         self.cons = self.chat.consolidation
 
+    def test_recall_uses_the_current_reason_and_never_treats_it_as_body(self):
+        self.env(None)
+        reason = 'It was our first reunion.'
+        self.native.invoke('hold', {'content': 'I saw the Moon.', 'title': 'Moon', 'why_remembered': reason})
+        page = json.loads(self.native.invoke('mem_shelf', {})[0])
+        mid = page['items'][0]['memory_id']
+        self.assertIn(reason, self.native.invoke('recall', {'query': 'reunion'})[0])
+        self.assertIn(reason, str(self.memory.context('reunion', include_opening=False)))
+
+        def change(value):
+            return self.native.invoke('trace_mem', {'bucket_id': mid, 'why_remembered': value})
+
+        self.assertEqual(change('A promise.')[1], '成功')
+        self.assertNotIn(mid, self.native.invoke('recall', {'query': 'reunion'})[0])
+        self.assertIn(mid, self.native.invoke('recall', {'query': 'promise'})[0])
+        self.assertEqual(change('')[1], '成功')
+        card = json.loads(self.native.invoke('read_memory', {'memory_id': mid})[0])
+        self.assertNotIn('why_remembered:', card['text'])
+        self.assertTrue(card['text'].endswith('I saw the Moon.'))
+        reopened = Memory(self.memory.cfg, self.store, self.memory.budget)
+        self.addCleanup(reopened.__exit__, None, None, None)
+        reopened.embedder = lambda: None
+        tools = NativeMemoryTools(reopened)
+        for word in ('promise', 'reunion'):
+            self.assertNotIn(mid, tools.invoke('recall', {'query': word})[0])
+        self.assertTrue(tools.panel_edit(mid, {'why_remembered': 'A new perspective.'})[0])
+        self.assertIn(mid, tools.invoke('recall', {'query': 'perspective'})[0])
+        self.assertTrue(tools.panel_edit(mid, {'why_remembered': ''})[0])
+        self.assertNotIn('why_remembered:', json.loads(tools.invoke('read_memory', {'memory_id': mid})[0])['text'])
+
+    def test_memory_tools_have_distinct_jobs_and_merge_needs_both_complete_versions(self):
+        self.env(None)
+        call = self.native.invoke
+        schemas = {t.name: t.inputSchema['properties'] for t in self.native.tools}
+        self.assertTrue({'title', 'content', 'link_to'} <= schemas['hold'].keys())
+        self.assertFalse({'target_id', 'merge_ids', 'merge_into'} & schemas['hold'].keys())
+        self.assertTrue({'bucket_id', 'content', 'merge_ids'} <= schemas['trace_mem'].keys())
+        self.assertNotIn('merge_into', schemas['trace_mem'])
+        a, b = [call('hold', {'title': v, 'content': v + ' long paragraph.' * 20})[0].memory_receipt[0]
+                for v in ('Moon', 'River')]
+        before = self.memory.content_for(a), self.memory.content_for(b)
+        self.memory.surfaced_versions.clear()
+        call('read_memory', {'memory_id': a, 'limit': 15})
+        call('read_memory', {'memory_id': b})
+        merge = {'bucket_id': a, 'merge_ids': [b], 'content': 'Both memories combined.'}
+        self.assertEqual(call('trace_mem', merge)[1], '被拒绝')
+        self.assertEqual((self.memory.content_for(a), self.memory.content_for(b)), before)
+        self.assertFalse(self.memory.is_archived(b))
+        call('read_memory', {'memory_id': a})
+        self.assertEqual(call('hold', {'target_id': a, 'content': 'Old path'})[1], '被拒绝')
+        self.assertEqual(call('trace_mem', {'bucket_id': b, 'merge_into': a})[1], '被拒绝')
+        self.assertEqual(call('trace_mem', {'bucket_id': a, 'merge_ids': [b]})[1], '被拒绝')
+        stage_ids = {stage['stage_id'] for mid in (a, b) for stage in self.native.events.detail(
+            self.native.events.event_for_memory(mid))['stages']}
+        self.assertEqual(call('trace_mem', merge)[1], '成功')
+        self.assertEqual(self.memory.content_for(a), merge['content'])
+        self.assertTrue(self.memory.is_archived(b))
+        self.assertEqual({stage['stage_id'] for stage in self.native.events.detail(
+            self.native.events.event_for_memory(a))['stages']}, stage_ids)
+
+    def test_merge_event_into_standalone_preserves_its_stages_and_sources(self):
+        from test_memory import seed_brain_memory
+
+        self.env(None)
+        call = self.native.invoke
+        seed_brain_memory(self.memory, 'standalone', 'A note before the event.', title='Notebook')
+        self.store.append(self.chat.path, _msg_row('arrival', 'user', 'The parcel arrived.', datetime.now().astimezone()))
+        source = call('hold', {'title': 'Parcel', 'content': 'The parcel arrived.',
+                              'sources': ['chat:arrival']})[0].memory_receipt[0]
+        original_event = self.native.events.event_for_memory(source)
+        original_stage = self.native.events.stages(original_event)[0]['stage_id']
+        for mid in ('standalone', source):
+            self.assertEqual(call('read_memory', {'memory_id': mid})[1], '成功')
+        result, status, _ = call('trace_mem', {'bucket_id': 'standalone', 'merge_ids': [source],
+                                             'content': 'A note before the event. The parcel arrived.'})
+        self.assertEqual(status, '成功', result)
+        event_id = self.native.events.event_for_memory('standalone')
+        self.assertIn(original_stage, {s['stage_id'] for s in self.native.events.stages(event_id)})
+        self.assertEqual(len(self.native.events.stages(event_id)), 2)
+        self.assertIn('[chat:arrival]', call('read_memory', {'memory_id': 'standalone'})[0])
+        self.assertTrue(self.memory.is_archived(source))
+        self.assertTrue(any(v['body'] == 'A note before the event.' for v in self.native.panel_versions('standalone')))
+
+    def test_merge_archive_and_restore_keep_each_source_reason(self):
+        self.env(None)
+        call = self.native.invoke
+        target = call('hold', {'title': 'Moon', 'content': 'I saw the Moon.', 'why_remembered': 'Moon reason.'})[0].memory_receipt[0]
+        sources = []
+        for title in ('River', 'Lake', 'Sea'):
+            mid = call('hold', {'title': title, 'content': 'A little water.'})[0].memory_receipt[0]
+            self.assertEqual(call('hold', {'link_to': mid, 'content': 'I saw a boat.',
+                                          'why_remembered': 'Boat reason.'})[1], '成功')
+            self.assertIn('Boat reason.', call('read_memory', {'memory_id': mid})[0])
+            sources.append(mid)
+        fallback, cleared, explicit = sources
+        self.assertEqual(self.memory._brain_read(lambda r: r.memory(fallback))['why_remembered'], '')
+        self.assertEqual(call('trace_mem', {'bucket_id': cleared, 'why_remembered': ''})[1], '成功')
+        self.assertEqual(call('trace_mem', {'bucket_id': explicit, 'why_remembered': 'Sea reason.'})[1], '成功')
+        bodies = {mid: self.memory.content_for(mid) for mid in sources}
+        histories = {mid: {v['old_content'] for v in self.memory._brain_read(lambda r: r.versions(mid))}
+                     for mid in sources}
+        stages = {s['stage_id'] for mid in (target, *sources)
+                  for s in self.native.events.stages(self.native.events.event_for_memory(mid))}
+        for mid in (target, *sources):
+            self.assertEqual(call('read_memory', {'memory_id': mid})[1], '成功')
+        result, status, _ = call('trace_mem', {'bucket_id': target, 'merge_ids': sources, 'content': 'A combined memory.'})
+        self.assertEqual(status, '成功', result)
+        self.assertEqual({s['stage_id'] for s in self.native.events.stages(
+            self.native.events.event_for_memory(target))}, stages)
+        for mid, reason in ((fallback, 'Boat reason.'), (cleared, ''), (explicit, 'Sea reason.')):
+            self.assertTrue(self.memory.is_archived(mid))
+            card = self.memory._brain_read(lambda r: r.memory(mid))
+            self.assertEqual(card['why_remembered'] or '', reason)
+            self.assertEqual(card['body'], bodies[mid])
+            versions = {v['old_content'] for v in self.memory._brain_read(lambda r: r.versions(mid))}
+            self.assertTrue(histories[mid] <= versions)
+            self.assertTrue(self.native.panel_unarchive(mid)[0])
+            text = call('read_memory', {'memory_id': mid})[0]
+            if reason:
+                self.assertIn(reason, text)
+            else:
+                self.assertNotIn('Boat reason.', text)
+            self.assertNotIn('Moon reason.', text)
+
+    def test_merge_protects_user_edited_source_even_when_both_are_fully_read(self):
+        self.env(None)
+        call = self.native.invoke
+        a, b = [call('hold', {'title': name, 'content': 'I saw the ' + name})[0].memory_receipt[0]
+                for name in ('Moon', 'River')]
+        self.assertTrue(self.native.panel_edit(a, {'content': 'My handwritten recollection'})[0])
+        for key in (a, b):
+            call('read_memory', {'memory_id': key})
+        self.assertEqual(call('trace_mem', {'bucket_id': b, 'merge_ids': [a], 'content': 'Both details'})[1], '被拒绝')
+        self.assertIn('My handwritten recollection', call('read_memory', {'memory_id': a})[0])
+        self.assertEqual(self.memory.content_for(b), 'I saw the River')
+        self.assertEqual(json.loads(call('mem_shelf', {})[0])['total'], 2)
+
+    def test_restore_reason_after_clear_preserves_empty_and_nonempty_history(self):
+        self.env(None)
+        call = self.native.invoke
+        mid = call('hold', {'title': 'Moon', 'content': 'I saw the Moon.', 'why_remembered': 'First reunion.'})[0].memory_receipt[0]
+        self.assertTrue(self.native.panel_edit(mid, {'why_remembered': ''})[0])
+        old = self.native.panel_versions(mid)[0]
+        self.assertEqual(old['why_remembered'], 'First reunion.')
+        self.assertTrue(self.native.panel_restore_version(mid, old['index'])[0])
+        self.assertIn('First reunion.', call('read_memory', {'memory_id': mid})[0])
+        self.assertIn(mid, call('recall', {'query': 'reunion'})[0])
+        empty = self.native.panel_versions(mid)[0]
+        self.assertEqual(empty['why_remembered'], '')
+        self.assertTrue(self.native.panel_restore_version(mid, empty['index'])[0])
+        self.assertNotIn(mid, call('recall', {'query': 'reunion'})[0])
+        self.assertNotIn('why_remembered:', call('read_memory', {'memory_id': mid})[0])
+
     def test_chat_appends_to_the_visible_order_before_dream(self):
         calls = []
 
@@ -98,11 +251,13 @@ class FormationFlowTests(unittest.TestCase):
         wrong = {'bucket_id': c, 'move_stage': stage, 'move_to': b}
         self.assertEqual(self.native.invoke('trace_mem', wrong)[1], '被拒绝')
         self.assertNotIn('Errand', self.memory.content_for(b))
-        save(target_id=a, content='Corrected to red, including a separate errand.')
+        self.assertEqual(self.native.invoke('read_memory', {'memory_id': a})[1], '成功')
+        self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': a, 'content': 'Corrected to red, including a separate errand.'})[1], '成功')
         split = {'bucket_id': a, 'split_stages': [stage]}
         self.assertEqual(self.native.invoke('trace_mem', split)[1], '被拒绝')
         self.assertIn('Corrected to red', self.memory.content_for(a))
-        save(target_id=a, content='Corrected to red\n\nErrand')
+        self.assertEqual(self.native.invoke('read_memory', {'memory_id': a})[1], '成功')
+        self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': a, 'content': 'Corrected to red\n\nErrand'})[1], '成功')
         self.assertEqual(self.native.invoke('trace_mem', split)[1], '成功')
         self.assertEqual(self.memory.content_for(a), 'Corrected to red')
 
@@ -139,7 +294,8 @@ class FormationFlowTests(unittest.TestCase):
         self.env(model)
         for n in 'AB':
             self.store.append(self.chat.path, _msg_row(n, 'user', 'Delivery ' + n, datetime.now().astimezone()))
-        self.assertTrue(self.cons.run_once()['ok'])
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertEqual(len(self.native.events.visible_events()), 2)
         edit_message(self.chat, 'A', 'In transit')
         delete_messages(self.chat, ['B'])
@@ -149,7 +305,7 @@ class FormationFlowTests(unittest.TestCase):
 
     def test_correction_retires_only_the_sourced_revision_even_after_restart(self):
         self.env(None)
-        for tool, field in [('trace_mem', 'bucket_id'), ('hold', 'target_id')]:
+        for tool, field in [('trace_mem', 'bucket_id')]:
             self.store.append(self.chat.path, _msg_row(tool, 'user', 'Arrived', datetime.now().astimezone()))
             saved = self.native.invoke('hold', {'title': tool, 'content': 'Order placed'})[0]
             key = re.search(r'memory ([\w-]+)', saved)[1]
@@ -182,7 +338,8 @@ class FormationFlowTests(unittest.TestCase):
         stamp = datetime.fromisoformat('2026-12-28T16:00:00+08:00')
         self.store.append(self.chat.path, _msg_row('plans', 'user', 'New headphones and a baking plan.', stamp))
         self.native.invoke('hold', {'title': 'Headphones', 'content': 'New headphones.', 'sources': ['chat:plans']})
-        self.assertTrue(self.cons.run_once()['ok'])
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertEqual(self.cons.status()['effective']['pending_chat'], 0)
         self.assertEqual(len(self.native.events.visible_events()), 2)
         self.store.append(self.chat.path, _msg_row('later', 'user', 'First scones!', stamp + timedelta(weeks=3)))
@@ -273,11 +430,13 @@ class FormationFlowTests(unittest.TestCase):
         self.chat.profile.invoke('jot_about_lan', {'section': 'facts', 'ops': [{'op': 'add', 'text': 'She prefers orchids.'}]})
         self.store.append(self.chat.path, _msg_row('long', 'user', 'long message ' * 1400 + 'TAIL: for a friend. I prefer roses.',
                                                    datetime.fromisoformat('2026-12-28T10:00:00+08:00')))
-        self.assertTrue(self.cons.run_once()['ok'])
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertNotIn('TAIL', pages[0])
         self.cons._now = lambda: '2027-01-02T23:45:00+08:00'
         self.assertEqual(self.cons.status()['effective']['pending_chat'], 1)
-        self.assertTrue(self.cons.run_once()['ok'])
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertIn('TAIL', pages[-1])
         self.assertIn('Saved', receipts[-1])
         self.assertEqual(self.chat.profile.read()['facts']['text'], 'She prefers roses.')
@@ -313,7 +472,8 @@ class FormationFlowTests(unittest.TestCase):
         self.env(model)
         self.native.invoke('hold', {'title': 'Note', 'content': 'Opening ' * 40 + 'UNSEEN'})
         for pending in (1, 1, 0):
-            self.assertTrue(self.cons.run_once()['ok'])
+            result = self.cons.run_once()
+            self.assertTrue(result['ok'], result)
             self.assertEqual(self.cons.status()['effective']['pending_memories'], pending)
 
     def test_appending_after_an_excerpt_never_unlocks_an_unread_remainder(self):
@@ -323,28 +483,28 @@ class FormationFlowTests(unittest.TestCase):
         self.memory.surfaced_versions.clear()
         self.assertEqual(self.native.invoke('read_memory', {'memory_id': key, 'limit': 15})[1], '成功')
         self.assertEqual(self.native.invoke('hold', {'link_to': key, 'content': 'new paragraph'})[1], '成功')
-        rewrite = {'target_id': key, 'content': 'revised full article'}
-        self.assertEqual(self.native.invoke('hold', rewrite)[1], '被拒绝')
+        rewrite = {'bucket_id': key, 'content': 'revised full article'}
+        self.assertEqual(self.native.invoke('trace_mem', rewrite)[1], '被拒绝')
         shown = self.native.invoke('read_memory', {'memory_id': key})[0]
         self.assertIn('original tail', shown)
         self.assertIn('new paragraph', shown)
-        self.assertEqual(self.native.invoke('hold', rewrite)[1], '成功')
+        self.assertEqual(self.native.invoke('trace_mem', rewrite)[1], '成功')
         self.assertTrue(any('original tail' in v['body'] for v in self.native.panel_versions(key)))
 
     def test_removing_a_stage_keeps_independent_sourced_edits(self):
         self.env(None)
-        for tool in ('trace_mem', 'hold'):
-            a, b = tool + 'A', tool + 'B'
-            first = self.native.invoke('hold', {'title': tool, 'content': 'Blue label.'})[0]
+        for mode in ('patch', 'full'):
+            a, b = mode + 'A', mode + 'B'
+            first = self.native.invoke('hold', {'title': mode, 'content': 'Blue label.'})[0]
             for mid, content in [(a, 'Arrived.'), (b, 'Green label.')]:
                 self.store.append(self.chat.path, _msg_row(mid, 'user', content, datetime.now().astimezone()))
             key = re.search(r'memory ([\w-]+)', first)[1]
             eid = re.search(r'event ([\w-]+)', first)[1]
             self.native.invoke('hold', {'link_to': key, 'content': 'Arrived.', 'sources': ['chat:' + a]})
             old = json.loads(self.native.invoke('read_memory', {'memory_id': key})[0])['text'].split('---\n')[-1]
-            args = ({'bucket_id': key, 'old_str': 'Blue', 'new_str': 'Green'} if tool == 'trace_mem'
-                    else {'target_id': key, 'content': old.replace('Blue', 'Green')})
-            reply, status, _ = self.native.invoke(tool, dict(args, sources=['chat:' + b]))
+            args = ({'bucket_id': key, 'old_str': 'Blue', 'new_str': 'Green'} if mode == 'patch'
+                    else {'bucket_id': key, 'content': old.replace('Blue', 'Green')})
+            reply, status, _ = self.native.invoke('trace_mem', dict(args, sources=['chat:' + b]))
             self.assertEqual(status, '成功', reply)
             self.assertIn('[chat:' + b + ']', self.native.invoke('memory_timeline', {'event_id': eid})[0])
             edit_message(self.chat, a, 'In transit')
@@ -375,7 +535,7 @@ class FormationFlowTests(unittest.TestCase):
         self.assertIn('12-07 08:45', body)
         self.assertIn('elated', body)
         self.assertNotIn('happy', body)
-        rewrite, status, _ = self.native.invoke('hold', {'target_id': key, 'content': 'I was elated that it arrived.'})
+        rewrite, status, _ = self.native.invoke('trace_mem', {'bucket_id': key, 'content': 'I was elated that it arrived.'})
         self.assertEqual(status, '成功', rewrite)
         self.assertIn('elated', self.native.invoke('memory_timeline', {'event_id': eid})[0])
         self.assertTrue(any('happy' in v['body'] for v in self.native.panel_versions(key)))
@@ -385,13 +545,13 @@ class FormationFlowTests(unittest.TestCase):
         self.store.append(self.chat.path, _msg_row('parcel', 'user', 'Arrived!', datetime.now().astimezone()))
         args = {'title': 'Order', 'content': 'The parcel arrived.', 'sources': ['chat:parcel'], 'interpretation': 'relieved'}
         key = self.native.invoke('hold', args)[0].memory_receipt[0]
-        rewrite = {'target_id': key, 'content': 'replacement'}
+        rewrite = {'bucket_id': key, 'content': 'replacement'}
         self.memory.surfaced_versions.clear()
         self.native.invoke('read_memory', {'memory_id': key, 'limit': 5})
         for feeling in ('relieved', 'surprised'):
             reply, status, _ = self.native.invoke('hold', dict(args, interpretation=feeling, link_to=key))
             self.assertEqual(status, '成功', reply)
-            self.assertEqual(self.native.invoke('hold', rewrite)[1], '被拒绝')
+            self.assertEqual(self.native.invoke('trace_mem', rewrite)[1], '被拒绝')
 
         self.native.invoke('read_memory', {'memory_id': key})
         commit = self.native.events.record
@@ -404,7 +564,7 @@ class FormationFlowTests(unittest.TestCase):
         with patch.object(self.native.events, 'record', side_effect=edit_before_receipt):
             reply, status, _ = self.native.invoke('hold', dict(args, interpretation='curious'))
         self.assertEqual(status, '成功', reply)
-        self.assertEqual(self.native.invoke('hold', rewrite)[1], '被拒绝')
+        self.assertEqual(self.native.invoke('trace_mem', rewrite)[1], '被拒绝')
         self.assertEqual(self.memory.title_for(key), 'My corrected title')
 
     def test_daytime_source_outside_history_is_available_until_deleted(self):
@@ -444,7 +604,7 @@ class FormationFlowTests(unittest.TestCase):
         tea, status, _ = self.native.invoke('hold', dict(args, title='Tea', content='Made tea.'))
         self.assertEqual(status, '成功')
         tea_id = re.search(r'memory ([\w-]+)', tea)[1]
-        for tool, field in [('trace_mem', 'bucket_id'), ('hold', 'target_id')]:
+        for tool, field in [('trace_mem', 'bucket_id')]:
             self.assertEqual(self.native.invoke(tool, {**args, field: tea_id})[1], '被拒绝')
         self.assertEqual(self.memory.content_for(tea_id), 'Made tea.')
 
@@ -486,7 +646,7 @@ class FormationFlowTests(unittest.TestCase):
         self.env(None)
         receipt = self.native.invoke('hold', {'title': 'Parcel', 'content': 'Pending.'})[0]
         key = re.search(r'memory ([\w-]+)', receipt)[1]
-        for tool in ('trace_mem', 'hold'):
+        for tool in ('trace_mem',):
             body = f'Arrived via {tool}.'
             self.store.append(self.chat.path, _msg_row(tool, 'user', body, datetime.now().astimezone()))
             args = {'content': body, 'sources': ['chat:' + tool]}
@@ -513,7 +673,7 @@ class FormationFlowTests(unittest.TestCase):
         self.env(None)
         reply = self.native.invoke('hold', {'title': 'Letter', 'content': 'Posted.'})[0]
         key = re.search(r'memory ([\w-]+)', reply)[1]
-        self.native.invoke('hold', {'target_id': key, 'content': 'Posted. I am proud.'})
+        self.native.invoke('trace_mem', {'bucket_id': key, 'content': 'Posted. I am proud.'})
         with closing(brain_writer.connect_write(self.memory.brain_authority.db_path)) as db, brain_writer._write_tx(db):
             brain_events.upsert_event(db, {'event_id': 'other', 'memory_id': key, 'status': 'open', 'stage_count': 2},
                                       commit=False, ensure=False)
@@ -543,7 +703,7 @@ class FormationFlowTests(unittest.TestCase):
         first = self.native.invoke('hold', {'title': 'Parcel', 'content': 'Waiting. Blue.'})[0]
         key = re.search(r'memory ([\w-]+)', first)[1]
         for ref, new in [('A', 'Arrived. Blue.'), ('B', 'Arrived. Green.')]:
-            self.assertEqual(self.native.invoke('hold', {'target_id': key, 'content': new, 'sources': ['chat:' + ref]})[1], '成功')
+            self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': key, 'content': new, 'sources': ['chat:' + ref]})[1], '成功')
         self.native.invoke('hold', {'link_to': key, 'content': 'Free stickers.'})
         edit_message(self.chat, 'A', 'Waiting')
         with Memory(self.chat.cfg, self.store, self.chat.budget) as reopened:
@@ -562,8 +722,8 @@ class FormationFlowTests(unittest.TestCase):
             result, status, _ = self.native.invoke('trace_mem', {'bucket_id': key, 'old_str': old, 'new_str': new,
                                                                  'sources': ['chat:' + ref]})
             self.assertEqual(status, '成功', result)
-        repeated = {'target_id': key, 'content': 'They have arrived. Green.', 'sources': ['chat:C']}
-        self.assertIn('nothing was written', self.native.invoke('hold', repeated)[0])
+        repeated = {'bucket_id': key, 'content': 'They have arrived. Green.', 'sources': ['chat:C']}
+        self.assertIn('nothing was written', self.native.invoke('trace_mem', repeated)[0])
         edit_message(self.chat, 'C', 'Changed')
         self.assertEqual(self.memory.content_for(key), 'They have arrived. Green.')
         edit_message(self.chat, 'A', 'Correction')
@@ -610,9 +770,9 @@ class FormationFlowTests(unittest.TestCase):
                 return dream._tool_msg([(k, 'read_memory', {'memory_id': v}) for k, v in ids.items()]), 100, 10, 0, 'tool_calls'
             if messages[-1]['tool_call_id'] != 'merge':
                 self.assertIn('[chat:arrival]', str(messages))
-                return dream._tool_msg([('merge', 'hold', {'target_id': ids['Gift'], 'merge_ids': [ids['Order']],
+                return dream._tool_msg([('merge', 'trace_mem', {'bucket_id': ids['Gift'], 'merge_ids': [ids['Order']],
                                         'content': 'Picked a gift. The parcel arrived.'})]), 100, 10, 0, 'tool_calls'
-            self.assertIn('rewritten', messages[-1]['content'])
+            self.assertIn('Merged and archived', messages[-1]['content'])
             return dream._text_msg('Merged.'), 100, 10, 0, 'stop'
         self.env(model)
         keys = {}
@@ -620,8 +780,9 @@ class FormationFlowTests(unittest.TestCase):
             reply = self.native.invoke('hold', {'title': title, 'content': 'Picked a ' + title})[0]
             keys[title] = re.search(r'memory ([\w-]+)', reply)[1]
         self.store.append(self.chat.path, _msg_row('arrival', 'user', 'Arrived!', datetime.now().astimezone()))
-        self.native.invoke('hold', {'target_id': keys['Order'], 'content': 'The parcel arrived.', 'sources': ['chat:arrival']})
-        self.assertTrue(self.cons.run_once()['ok'])
+        self.native.invoke('trace_mem', {'bucket_id': keys['Order'], 'content': 'The parcel arrived.', 'sources': ['chat:arrival']})
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertIn('[chat:arrival]', self.native.invoke('read_memory', {'memory_id': keys['Gift']})[0])
         edit_message(self.chat, 'arrival', 'Still waiting.')
         with Memory(self.chat.cfg, self.store, self.chat.budget) as reopened:
@@ -631,11 +792,11 @@ class FormationFlowTests(unittest.TestCase):
         self.env(None)
         for ref, message in [('A', 'Delivered Tuesday'), ('B', 'My favorite is blue')]:
             self.store.append(self.chat.path, _msg_row(ref, 'user', message, datetime.now().astimezone()))
-        for field in ('link_to', 'target_id'):
+        for field in ('link_to', 'bucket_id'):
             receipt = self.native.invoke('hold', {'title': 'Order', 'content': 'Ordered.'})[0]
             key = re.search(r'memory ([\w-]+)', receipt)[1]
-            self.native.invoke('hold', {field: key, 'content': 'My stickers were delivered on Tuesday.', 'sources': ['chat:A']})
-            self.native.invoke('hold', {'target_id': key, 'content': 'On Tuesday, the stickers were delivered. I like blue.',
+            self.native.invoke('hold' if field == 'link_to' else 'trace_mem', {field: key, 'content': 'My stickers were delivered on Tuesday.', 'sources': ['chat:A']})
+            self.native.invoke('trace_mem', {'bucket_id': key, 'content': 'On Tuesday, the stickers were delivered. I like blue.',
                                         'sources': ['chat:B']})
             edit_message(self.chat, 'A', 'In transit: ' + field)
             text = self.native.invoke('read_memory', {'memory_id': key})[0]
@@ -672,9 +833,10 @@ class FormationFlowTests(unittest.TestCase):
         for ref, content in [('A', 'Arrived'), ('B', 'My favorite is blue')]:
             self.store.append(self.chat.path, _msg_row(ref, 'user', content, datetime.now().astimezone()))
         self.native.invoke('hold', {'link_to': key, 'content': 'Arrived.', 'sources': ['chat:A']})
-        self.native.invoke('hold', {'target_id': key, 'content': 'The blue ones she likes were delivered.', 'sources': ['chat:B']})
+        self.native.invoke('trace_mem', {'bucket_id': key, 'content': 'The blue ones she likes were delivered.', 'sources': ['chat:B']})
         edit_message(self.chat, 'A', 'Still in transit.')
-        self.assertTrue(self.cons.run_once()['ok'])
+        result = self.cons.run_once()
+        self.assertTrue(result['ok'], result)
         self.assertIn('Blue is her favorite.', self.memory.content_for(key))
         self.assertNotIn('delivered', self.memory.content_for(key))
 
@@ -886,7 +1048,7 @@ class Stage1AcceptanceTests(unittest.TestCase):
 
     def test_legacy_db_story_pending_archived_divergence_locks_and_interruption(self):
         db_path = self.memory.brain_authority.db_path
-        # 4a. Seed a legacy active event with story_pending=True and an uncovered stage.
+        # 4a. Seed the normalized legacy story and both original stages.
         r1, _, _ = self.native.invoke('hold', {'title': '旧库事件', 'content': '旧阶段一：出发。'})
         mid_legacy = r1.memory_receipt[0]
         eid_legacy = self.events.event_for_memory(mid_legacy)
@@ -901,7 +1063,7 @@ class Stage1AcceptanceTests(unittest.TestCase):
                 }
                 brain_events.upsert_stage(db, s2, commit=False, ensure=False)
                 brain_events.upsert_event(db, {
-                    **ev, 'story': '旧阶段一：出发。', 'story_pending': True, 'dirty': True,
+                    **ev, 'story': '旧阶段一：出发。\n\n旧阶段二：未合并的新进展。',
                     'story_coverage': [s1['stage_id']], 'stage_count': 2,
                 }, commit=False, ensure=False)
 
@@ -936,7 +1098,7 @@ class Stage1AcceptanceTests(unittest.TestCase):
         self.assertEqual(item['archived_story'], '旧归档故事原稿B')
         self.assertTrue(self.native.panel_unarchive(mid_arch)[0])
         self.native.invoke('read_memory', {'memory_id': mid_arch})
-        self.assertEqual(self.native.invoke('hold', {'target_id': mid_arch, 'content': '新正文C'})[1], '成功')
+        self.assertEqual(self.native.invoke('trace_mem', {'bucket_id': mid_arch, 'content': '新正文C'})[1], '成功')
         self.assertTrue({'归档原始正文A', '旧归档故事原稿B'} <= {v['body'] for v in self.native.panel_versions(mid_arch)})
 
         # 4c. Locked memory: cannot overwrite via trace_mem; hold(link_to=locked, title=...) creates separate linked memory!

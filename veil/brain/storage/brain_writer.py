@@ -8,16 +8,15 @@ from __future__ import annotations
 
 import array
 from contextlib import closing, contextmanager
-import hashlib
 import json
 import sqlite3
 import time
 import uuid
 
 from veil.brain.storage import brain_events
-from veil.brain.storage.brain_read import effective_memory_body, header_value, raw_markdown
+from veil.brain.storage.brain_read import effective_memory_body, header_value, linked_events, raw_markdown, register_stage_reason, stage_reasons, standalone_event
 from veil.brain.storage.primitives import (
-    ACTIVE_MEMORY_SQL, DIGEST_TABLES, MERGED_MEMORY_LIMIT_BYTES, digest_matches, memory_edit_revision, sha256_hex as _sha, split_frontmatter, table_fingerprints,
+    ACTIVE_MEMORY_SQL, DIGEST_TABLES, MERGED_MEMORY_LIMIT_BYTES, digest_matches, memory_edit_revision, parse_frontmatter, sha256_hex as _sha, split_frontmatter, table_fingerprints,
 )
 
 SCHEMA_ADDITIONS = ("ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",)
@@ -145,19 +144,8 @@ def connect_write(path, *, timeout=30):
     try:
         row = db.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
         if not row or not row[0].startswith('{'):
-            with db:
-                db.execute('BEGIN IMMEDIATE')
-                current = db.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
-                stored = current[0] if current else None
-                if stored and not stored.startswith('{'):
-                    legacy = hashlib.sha256(b'[')
-                    fingerprints = table_fingerprints(db, legacy=legacy)
-                    legacy.update(b']')
-                    if stored != legacy.hexdigest():
-                        raise sqlite3.DatabaseError('Brain integrity fingerprint does not match the legacy baseline')
-                    db.execute("UPDATE meta SET value=? WHERE key='digest'", (json.dumps(fingerprints, sort_keys=True),))
-                elif not stored:
-                    raise sqlite3.DatabaseError('Brain integrity fingerprint is missing')
+            raise sqlite3.DatabaseError('旧记忆指纹需要先使用 55d371f5 完成升级。')
+        register_stage_reason(db)
         db.watch()
         return db
     except BaseException:
@@ -300,7 +288,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
 
 
 def apply_update_memory(connection, memory_id, changes, *, vector=None, state=None, operation_reason='',
-                        archive_raw=False, embedder_model='', event_id='', restoring=False):
+                        archive_raw=False, embedder_model='', event_id='', restoring=False, force_version=False):
     cursor = connection.cursor()
     cursor.row_factory = sqlite3.Row
     row = cursor.execute('SELECT id,title,type,created,importance,pinned,why_remembered,meaning,body,raw_markdown,vector_state '
@@ -326,7 +314,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     rejected = ''
     if body_changed:
         vector, eff_state, rejected = _vector_compat(connection, vector, eff_state, embedder_model)
-    if not changes:
+    if not changes and not force_version:
         return {
             'status': 'saved' if old_state == 'ready' else 'saved_index_pending',
             'memory_id': memory_id,
@@ -339,6 +327,9 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     if event_id:
         fields.append(f'event:{event_id}')
     archived_old = (raw_markdown(row) or old_body) if archive_raw or previous != old_body else old_body
+    reason = row['why_remembered'] or (stage_reasons(connection, [event_id]).get(event_id, '') if event_id else '')
+    if reason != (parse_frontmatter(archived_old)[0].get('why_remembered') or ''):
+        archived_old = _with_metadata(raw_markdown(row) or archived_old, {'why_remembered': reason})
     snapshots = [archived_old]
     if previous != old_body:
         fields.append('story')
@@ -352,11 +343,10 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     body_sha, raw_hash = _sha(body), ''
     if card != b'':
         metadata = {k: changes[k] for k in ('title', 'importance', 'pinned', 'why_remembered') if k in changes}
-        if isinstance(card, bytes) and not metadata:
+        if not metadata:
             raw_hash = _sha(card + body.encode('utf-8'))
         else:
-            raw = _with_metadata(card.decode('utf-8') if isinstance(card, bytes) else card, metadata,
-                                 body=body if isinstance(card, bytes) or body_changed else None)
+            raw = _with_metadata(card.decode('utf-8'), metadata, body=body)
             card, raw_hash = card_storage(raw, body), _sha(raw)
     connection.execute(
         'UPDATE memories SET body=?,body_sha256=?,raw_markdown=?,raw_sha256=?,title=COALESCE(?,title),importance=COALESCE(?,importance),'
@@ -393,17 +383,15 @@ def _store_vector(connection, memory_id, body_sha, values):
 
 
 def _check_expected_sha(connection, memory_id, expected_sha256, *, story=None, require_full=False):
-    if not expected_sha256 and not require_full:
+    if require_full and not (isinstance(expected_sha256, str) and expected_sha256.startswith('v2:')):
+        raise WriteConflict(memory_id)
+    if not expected_sha256:
         return
     row = connection.execute('SELECT body, body_sha256, title, why_remembered FROM memories WHERE id=?', (memory_id,)).fetchone()
     current = None
     if row is not None:
         projection, stored_sha, title, why = row
         body = story or projection or ''
-        if require_full and body != projection and not expected_sha256.startswith('v2:'):
-            raise WriteConflict(memory_id)
-        if not expected_sha256:
-            return
         current = (memory_edit_revision(body, title, why) if expected_sha256.startswith('v2:')
                    else (stored_sha if body == projection and stored_sha else _sha(body)))
     if current != expected_sha256:
@@ -438,8 +426,6 @@ def _store_state(db, memory_id, **fields):
 
 def save_sidecar(connection, row):
     with _write_tx(connection):
-        if row.get('kind') in ('link', 'unlink'):
-            migrate_continuations(connection)
         apply_sidecar(connection, row)
 
 
@@ -512,10 +498,16 @@ def _erase_memory(connection, memory_id, tables):
     if 'relations' in tables:
         connection.execute("DELETE FROM relations WHERE type='continuation' AND target_id=?", (memory_id,))
     if 'delete_requests' in tables:
-        for req_id, status, created_at in connection.execute('SELECT request_id,status,created_at FROM delete_requests WHERE memory_id=?', (memory_id,)).fetchall():
-            connection.execute('UPDATE delete_requests SET reason=?,raw_json=? WHERE request_id=?',
-                               ('', json.dumps({'request_id': req_id, 'memory_id': memory_id, 'reason': '', 'status': status, 'created_at': created_at},
-                                               ensure_ascii=False, sort_keys=True), req_id))
+        req_rows = connection.execute(
+            'SELECT request_id,status,created_at FROM delete_requests WHERE memory_id=?',
+            (memory_id,),
+        ).fetchall()
+        for req_id, status, created_at in req_rows:
+            cleaned = json.dumps(
+                {'request_id': req_id, 'memory_id': memory_id, 'reason': '', 'status': status, 'created_at': created_at},
+                ensure_ascii=False, sort_keys=True,
+            )
+            connection.execute('UPDATE delete_requests SET reason=?,raw_json=? WHERE request_id=?', ('', cleaned, req_id))
     owned = (" AND (kind!='stage-evidence' OR NOT EXISTS (SELECT 1 FROM event_stages s WHERE s.stage_id=event_ledger.stage_id))"
              if 'event_stages' in tables else '')
     if 'event_ledger' in tables:
@@ -534,7 +526,11 @@ def _erase_memory(connection, memory_id, tables):
             if 'event_ledger' in tables:
                 connection.execute('DELETE FROM event_ledger WHERE event_id=?' + owned, (eid,))
                 if 'event_stages' in tables:
-                    connection.execute("DELETE FROM event_ledger WHERE kind='stage-evidence' AND stage_id IN (SELECT stage_id FROM event_stages WHERE event_id=?)", (eid,))
+                    connection.execute(
+                        "DELETE FROM event_ledger WHERE kind='stage-evidence' "
+                        "AND stage_id IN (SELECT stage_id FROM event_stages WHERE event_id=?)",
+                        (eid,),
+                    )
             if 'event_stages' in tables:
                 connection.execute('DELETE FROM event_stages WHERE event_id=?', (eid,))
             if 'event_sources' in tables and connection.execute('SELECT 1 FROM event_sources WHERE event_id=?', (eid,)).fetchone():
@@ -675,24 +671,6 @@ def add_source(connection, memory_id, via, when=None):
     _store_state(connection, memory_id, sources_json=json.dumps(sources, ensure_ascii=False))
 
 
-def migrate_continuations(db):
-    key = 'continuations_v1'
-    if db.execute('SELECT 1 FROM meta WHERE key=?', (key,)).fetchone():
-        return
-    verify_trusted_digest(db)
-    db.execute("""INSERT INTO relations(memory_id,ord,target_id,type)
-        SELECT s.memory_id, j.key + 1 + coalesce((SELECT max(ord) FROM relations WHERE memory_id=s.memory_id),-1),
-               j.value,'continuation'
-        FROM sidecar_state s JOIN json_each(CASE WHEN json_valid(s.links_json)
-            THEN CASE WHEN json_type(s.links_json)='array' THEN s.links_json END END) j
-        WHERE j.type='text' AND NOT EXISTS(SELECT 1 FROM tombstones WHERE memory_id IN (s.memory_id,j.value))
-        ORDER BY s.memory_id,j.key""")
-    db.execute("UPDATE sidecar_state SET links_json='[]' WHERE links_json!='[]'")
-    db.execute("CREATE INDEX relations_continued_by ON relations(target_id,memory_id) WHERE type='continuation'")
-    db.execute('INSERT INTO meta(key,value) VALUES(?,?)', (key, '1'))
-    return True
-
-
 def _set_link(connection, memory_id, target_id, *, present):
     args, where = (memory_id, target_id), " WHERE memory_id=? AND target_id=? AND type='continuation'"
     if present:
@@ -703,3 +681,22 @@ def _set_link(connection, memory_id, target_id, *, present):
         _sidecar(connection, memory_id, 'link', {'memory_id': memory_id, 'kind': 'link', 'to': target_id})
     else:
         connection.execute('DELETE FROM relations' + where, args)
+
+
+def resolve_or_promote_target(db, target_id):
+    if not target_id:
+        return None
+    direct = next(iter(brain_events.read_rows(db, 'events', target_id)), None)
+    if direct is not None:
+        return direct
+    linked = linked_events(db, (target_id,)).get(target_id)
+    if linked:
+        return next(iter(brain_events.read_rows(db, 'events', linked[0])), None)
+    if not (seed := standalone_event(db, target_id)):
+        return None
+    event, stage, _ = seed
+    brain_events.upsert_event(db, event, commit=False, ensure=False)
+    brain_events.upsert_stage(db, stage, commit=False, ensure=False)
+    db.execute('INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)',
+               (event['event_id'], 0, target_id, 'projection'))
+    return event

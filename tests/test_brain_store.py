@@ -6,11 +6,8 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from test_brain_writer import seed_memory
-
 from veil.brain.storage import brain_writer, veil_brain
 from veil.brain.storage.brain_authority import Sidecar
-from veil.brain.storage.brain_migrate import reconcile_sidecar_state
 
 
 class FakeStore:
@@ -57,19 +54,6 @@ class BrainStoreTests(unittest.TestCase):
         self.assertEqual(sidecar.get('m1')['links'], [])
         self.assertFalse(sidecar.locked('m1'))
 
-    def test_unlink_on_first_write_to_a_legacy_sidecar_does_not_resurrect_it(self):
-        side = Sidecar(self.store, 'fake', lambda: 't')
-        with closing(sqlite3.connect(self.db)) as db, db:
-            db.execute("INSERT INTO sidecar_state(memory_id,links_json,sources_json) VALUES('m1',?, '[]')",
-                       ('["m2","keep"]',))
-            brain_writer.apply_digest(db)
-        self.assertEqual(side.get('m1')['links'], ['m2', 'keep'])
-        self.save_sidecar({'memory_id': 'm1', 'kind': 'unlink', 'to': 'm2'})
-        self.save_sidecar({'memory_id': 'm1', 'kind': 'link', 'to': 'added'})
-        self.assertEqual(side.get('m1')['links'], ['keep', 'added'])
-        with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("SELECT links_json FROM sidecar_state WHERE memory_id='m1'").fetchone(), ('[]',))
-
     def state(self, memory_id):
         connection = sqlite3.connect(self.db)
         try:
@@ -104,47 +88,6 @@ class BrainStoreTests(unittest.TestCase):
             connection.close()
         self.save_sidecar( {'memory_id': memory_id, 'kind': 'unarchived'})
         self.assertIsNone(self.state(memory_id)[2])
-
-    def test_a_legacy_merge_event_is_still_folded(self):
-        raw = json.dumps({'memory_id': 'a', 'kind': 'merged', 'merged_into': 'b'})
-        connection = sqlite3.connect(self.db)
-        try:
-            connection.execute('INSERT INTO sidecar_events(memory_id,kind,time,raw_json) '
-                               'VALUES(?,?,?,?)', ('a', 'merged', 't', raw))
-            brain_writer.refresh_digest(connection)
-            from veil.brain.storage.brain_migrate import reconcile_sidecar_state
-            reconcile_sidecar_state(connection)
-        finally:
-            connection.close()
-        self.assertEqual('b', Sidecar(self.store, 'fake', lambda: 't').get('a')['merged_into'])
-
-
-    def test_sidecar_migration_never_rebases_unrelated_tampering(self):
-        with closing(sqlite3.connect(self.db)) as connection:
-            memory = seed_memory(connection, {'body': 'original'})['memory_id']
-            connection.execute(
-                "INSERT INTO sidecar_events(memory_id,kind,time,raw_json) VALUES(?,?,?,?)",
-                ('a', 'link', 't', json.dumps({'to': 'b'})))
-            brain_writer.refresh_digest(connection)
-            original = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()[0]
-            connection.execute("UPDATE memories SET body='changed outside Brain' WHERE id=?", (memory,))
-            connection.commit()
-            self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
-            reconcile_sidecar_state(connection)
-            self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
-            self.assertEqual(connection.execute(
-                "SELECT value FROM meta WHERE key='digest'").fetchone()[0], original)
-            connection.execute("DELETE FROM meta WHERE key='p7_sidecar_state_v1'")
-            connection.execute(
-                "INSERT INTO sidecar_events(memory_id,kind,time,raw_json) VALUES(?,?,?,?)",
-                ('a', 'merged', 't', json.dumps({'merged_into': 'b'})))
-            connection.commit()
-            with self.assertRaises(sqlite3.DatabaseError):
-                reconcile_sidecar_state(connection)
-            self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
-            self.assertIsNone(connection.execute(
-                "SELECT 1 FROM sidecar_state WHERE memory_id='a'").fetchone())
-
 
 if __name__ == '__main__':
     unittest.main()

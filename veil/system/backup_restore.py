@@ -667,6 +667,22 @@ def _stage_restore(backup, stage, manifest):
     _verify_restored_files(stage, manifest["files"], "备份在校验后发生变化，恢复已取消。")
 
 
+def _check_brain_restore(stage):
+    from contextlib import closing
+
+    from veil.brain.storage.brain_migrate import UPGRADE_REQUIRED, require_current
+    from veil.brain.storage.brain_read import connect_readonly
+
+    for path in (stage / "data").glob("*/brain.db"):
+        try:
+            with closing(connect_readonly(path, row_factory=None)) as db:
+                require_current(db, path.parent)
+        except ValueError as exc:
+            raise BackupError(str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise BackupError(UPGRADE_REQUIRED) from exc
+
+
 def _prepare_destination(target, manifest, replace, confirm):
     existing_components, safety = [], None
     if replace and target.exists():
@@ -727,6 +743,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
     try:
         with cold_lock(target, create_session=True) as lock:
             _stage_restore(backup, stage, manifest)
+            _check_brain_restore(stage)
             tombstone_sources = [target]
             if original_safety is not None:
                 tombstone_sources.append(original_safety)

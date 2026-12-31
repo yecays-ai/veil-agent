@@ -397,9 +397,10 @@ def raw_tool_call_text_format(content):
 class TurnContext:
     """Single owner of a turn's message payload, token calibration, fitting, and tool-result budget."""
 
-    def __init__(self, text, *, role, cfg, memory, history, observed_ratio, opening_turn, turn, memory_query):
+    def __init__(self, text, *, role, cfg, memory, history, observed_ratio, opening_turn, turn, memory_query, recent=None):
         self.turn = turn
         self.memory, self.opening_turn, self.role = memory, opening_turn, role
+        self._recent = recent
         self.current_text, self.skip_recall = str(text), role == 'glance'
         wake = turn.autonomy and isinstance(memory_query, str)
         self.recall_mode = {'wake': True} if wake else {'direct_only': turn.autonomy}
@@ -432,7 +433,8 @@ class TurnContext:
     def _recall(self, query, history):
         if not self.memory or self.skip_recall:
             return []
-        return list(self.memory.context(query, include_opening=self.opening_turn, recent=history[-8:], **self.recall_mode))
+        recent = self._recent if self._recent is not None else history
+        return list(self.memory.context(query, include_opening=self.opening_turn, recent=recent[-8:], **self.recall_mode))
 
     def add(self, target, *blocks):
         for label, content in blocks:
@@ -764,8 +766,10 @@ class TurnContext:
 def start_request(chat, text, *, opening_turn, memory_query):
     role = 'glance' if chat.bg and chat.bg.is_glance else 'autonomy' if chat.turn.autonomy else 'peter'
     cfg = chat.model_router.primary_config(chat, role)
+    recent = getattr(chat, 'model_history_events', None) or chat.history
     return TurnContext(text, role=role, cfg=cfg, memory=chat.memory, history=chat.history,
-                       observed_ratio=chat.budget.input_token_ratio(cfg), opening_turn=opening_turn, turn=chat.turn, memory_query=memory_query)
+                       observed_ratio=chat.budget.input_token_ratio(cfg), opening_turn=opening_turn,
+                       turn=chat.turn, memory_query=memory_query, recent=recent)
 
 
 def _identity_context(request, stable, profile, user_persona, voice_style):

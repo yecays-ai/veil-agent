@@ -77,10 +77,10 @@ class QQBrainTest(QQFixture):
         ])
         self.restart_product()
         wake([
-            expand,
+            ('expand_capability', {'groups': ['mcp_qq', 'memory_admin']}, None),
             ('recall', {'query': contact}, None),
             ('mcp__qq__browse', browse_source, check_recall),
-            ('hold', lambda: {'target_id': memory_id, 'content': body(after)}, check_source),
+            ('trace_mem', lambda: {'bucket_id': memory_id, 'content': body(after)}, check_source),
         ])
         self.assertEqual(self.chat.memory.content_for(memory_id).strip(), body(after))
         versions = self.chat.memory._brain_read(lambda reader: reader.versions(memory_id))

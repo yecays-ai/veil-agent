@@ -119,8 +119,8 @@ class ToolFirstDreamTests(unittest.TestCase):
                 dup = by_title['Morning walk follow-up']['memory_id']
                 umbrella = by_title['Lost umbrella']['memory_id']
                 return _tool_msg([
-                    ('c4', 'hold', {
-                        'target_id': primary,
+                    ('c4', 'trace_mem', {
+                        'bucket_id': primary,
                         'merge_ids': [dup],
                         'content': 'We walked by the canal at dawn and later agreed to keep weekend mornings quiet.',
                     }),
@@ -195,7 +195,7 @@ class ToolFirstDreamTests(unittest.TestCase):
 
         # Real changes and note are recorded in the run log.
         changed_tools = [c['tool'] for c in out['changes']]
-        self.assertEqual(changed_tools, ['hold', 'trace_mem', 'jot_about_lan', 'jot_about_lan', 'jot_about_lan', 'thought'])
+        self.assertEqual(changed_tools, ['trace_mem', 'trace_mem', 'jot_about_lan', 'jot_about_lan', 'jot_about_lan', 'thought'])
         self.assertIn('Merged walk memories', out['note'])
         self.assertEqual(cons.recent_runs(1)[0]['changes'], out['changes'])
 

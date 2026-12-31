@@ -85,11 +85,18 @@ class TestLockedRecordRecheck(LockRecheckFixture):
 class TestLockedReviseRecheck(LockRecheckFixture):
     def test_a_lock_taken_before_the_bundle_makes_revise_refuse(self):
         body_before = self.memory.content_for(self.memory_id)
-        with self._race():
-            ok = self.events.revise(self.event_id,
-                                    'we walked to the old harbour and saw the ferry timetable',
-                                    'Old harbour', seen=body_before)
-        self.assertEqual(ok, 'locked')
+        from veil.brain.memory_native import NativeMemoryTools
+        native = NativeMemoryTools(self.memory)
+        self.assertEqual(native.invoke('read_memory', {'memory_id': self.memory_id})[1], '成功')
+        original = self.memory.brain_authority.call
+        def lock_before_write(*args, **kwargs):
+            self.sidecar.set_locked(self.memory_id, True)
+            return original(*args, **kwargs)
+        with patch.object(self.memory.brain_authority, 'call', side_effect=lock_before_write):
+            ok = native.invoke('trace_mem', {'bucket_id': self.memory_id,
+                'content': 'we walked to the old harbour and saw the ferry timetable', 'title': 'Old harbour'})
+        self.assertNotEqual(ok[1], '成功', ok)
+        self.assertIn('locked', ok[0])
         self.assertEqual(self.memory.content_for(self.memory_id), body_before)
         self.assertEqual(self._scalar("SELECT COUNT(*) FROM event_ledger "
                                       "WHERE kind='event-revision'"), 0,

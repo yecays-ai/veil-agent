@@ -116,9 +116,9 @@ class Phase4M2MemoryTests(unittest.TestCase):
         for key in (main_id, copy_id):
             self.assertEqual(native.invoke('read_memory', {'memory_id': key})[1], '成功')
         story = 'It was a quick reminder, not anger.'
-        merge = {'target_id': main_id, 'merge_ids': [copy_id], 'title': primary['title'], 'content': story}
+        merge = {'bucket_id': main_id, 'merge_ids': [copy_id], 'title': primary['title'], 'content': story}
         with patch.object(brain_writer, 'apply_merge_into', side_effect=OSError('test archive failure')):
-            reply, state, _ = native.invoke('hold', merge)
+            reply, state, _ = native.invoke('trace_mem', merge)
             self.assertEqual(state, '出错', reply)
             self.assertIn('nothing was written', reply)
             self.assertNotIn('test archive failure', reply)
@@ -127,7 +127,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
         self.assertEqual([len(native.events.stages(e['event_id'])) for e in (primary, copy)], [1, 1])
 
         self.assertEqual(native.invoke('read_memory', {'memory_id': copy_id})[1], '成功')
-        result, state, _ = native.invoke('hold', merge)
+        result, state, _ = native.invoke('trace_mem', merge)
         self.assertEqual(state, '成功', result)
         self.assertTrue(memory.is_archived(copy_id))
         self.assertEqual(native.events.events()[copy['event_id']]['status'], 'merged')
@@ -143,7 +143,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
 
         native.sidecar.set_locked(main_id, True)
         self.assertEqual(native.invoke('read_memory', {'memory_id': main_id})[1], '成功')
-        self.assertEqual(native.invoke('hold', {'target_id': main_id, 'content': 'Attempt when locked'})[1], '被拒绝')
+        self.assertEqual(native.invoke('trace_mem', {'bucket_id': main_id, 'content': 'Attempt when locked'})[1], '被拒绝')
 
     def test_retired_p7_cannot_return_even_when_old_config_was_enabled(self):
         with tempfile.TemporaryDirectory() as tmp:

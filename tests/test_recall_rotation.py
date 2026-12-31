@@ -20,12 +20,12 @@ from veil.core.veil_agent import Budget, Character, Store
 
 def seed_brain_rows(db_path, rows, vectors=None):
     """Populate a Brain SQLite database with fictional test memories and optional vectors."""
-    from veil.brain.storage import brain_events, brain_writer, veil_brain
+    from veil.brain.storage import brain_authority, brain_events, brain_writer
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    if not db_path.is_file():
+        brain_authority.initialize(db_path)
     with closing(sqlite3.connect(db_path, timeout=30)) as conn:
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
-            conn.executescript(veil_brain.SCHEMA)
         brain_writer.ensure_schema(conn)
         brain_events.ensure_schema(conn)
         for key, row in rows.items():
@@ -48,7 +48,7 @@ def seed_brain_rows(db_path, rows, vectors=None):
                 'type,is_hidden,is_tombstone,is_deleted,extra_json,pinned,why_remembered,dont_surface) '
                 'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (key, bucket, f'{bucket}/{key}.md', title, title, body, brain_writer._sha(body),
-                 raw, brain_writer._sha(raw), '', fm_json, row.get('created', '2026-10-20T10:00:00'),
+                 brain_writer.card_storage(raw, body), brain_writer._sha(raw), '', fm_json, row.get('created', '2026-10-20T10:00:00'),
                  row.get('importance', 5), mtype, 0, int(bool(row.get('tombstone'))),
                  int(bool(row.get('deleted'))), '{}', bool(row.get('pinned')),
                  row.get('why_remembered', ''), bool(row.get('dont_surface'))))
@@ -116,7 +116,7 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
     def test_previous_topic_never_boosts_a_weaker_vector_above_the_current_hit(self):
         from unittest.mock import patch
 
-        memory = self.memory({'rose': {'content': '玫瑰花 开了吗 玫瑰'}, 'flight': {'content': '关西航空票务'}},
+        memory = self.memory({'rose': {'content': '玫瑰花 开了吗 玫瑰。' * 80}, 'flight': {'content': '关西航空票务'}},
                              recall={'association_enabled': False})
         recent = [{'role': 'user', 'content': '玫瑰花开了吗？'}]
         query = '帮我估算一下下个月去大阪的往返机票价格。'
@@ -124,9 +124,17 @@ class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
             memory.context(query, recent=recent, include_opening=False)
             self.assertEqual(memory.last_context_refs, ['flight', 'rose'])
             memory.retrieval_settings['candidate_k'] = 1
-            memory.context(query, recent=recent, include_opening=False)
+            sent = memory.context(query, recent=recent, include_opening=False)
+            self.assertIn('(Possible association)', sent[0]['content'])
+            self.assertFalse(next(item for item in memory.last_recall_debug['items'] if item['id'] == 'rose')['complete'])
+            self.assertEqual(memory.last_recall_debug['association']['sampled'], [])
             self.assertEqual(memory.last_recall_debug['relevant_recall'], ['flight'])
             self.assertEqual(memory.last_context_kinds['rose'], 'suggestion')
+            memory.context('准备起飞', recent=recent, include_opening=False)
+            self.assertEqual(memory.last_context_kinds, {'flight': 'search', 'rose': 'suggestion'})
+            self.assertFalse(next(item for item in memory.last_recall_debug['items'] if item['id'] == 'rose')['complete'])
+            memory.finish_recall(read_tools={})
+            self.assertFalse(next(item for item in memory.last_recall_debug['items'] if item['id'] == 'rose')['complete'])
         memory.context(query, recent=recent, include_opening=False)
         self.assertEqual(memory.last_context_kinds, {'rose': 'suggestion'})
         self.assertFalse(memory.last_recall_debug['relevant_recall'])
