@@ -331,7 +331,8 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                     require(ident != DEFAULT_ACCOUNT['id'], 'This item is used by chat transfers.')
                     for tx in state['transactions']:
                         if tx.get('accountId') == ident:
-                            save(db, 'transactions', {**tx, 'accountId': None})
+                            tx['accountId'] = None
+                            save(db, 'transactions', tx)
                 elif table == 'categories':
                     require(ident not in TRANSFER_TYPES, 'This item is used by chat transfers.')
                     require(not any(t['category'] == ident for t in state['transactions']), 'This item is used by transactions.')
@@ -349,13 +350,13 @@ def execute(chat, body=None, *, actor='user', record_id=None):
                 save(db, table, item)
             if table == 'transactions':
                 notice = current if deleting else item
-                if current is not None:
-                    state['transactions'].remove(current)
-                if not deleting:
-                    state['transactions'].append(item)
-                recalculate_balances(state)
-            else:
-                state = get_state(db, wallet)
+            if current is not None:
+                state[table].remove(current)
+            if not deleting:
+                state[table].append(item)
+            if table != 'transactions':
+                state[table].sort(key=lambda row: row['id'])
+            recalculate_balances(state)
         db.commit()
         mark_ledger_changed(chat)
         result = receipt(state)
@@ -371,7 +372,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
 
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'ledger','description':'Shared ledger: filtered totals, balances and current budgets (independent of the history filter). Record only real transactions with known amounts (lan=user, peter=character). Exclude virtual allowance and API usage.',
+    'name':'ledger','description':'Shared ledger: filtered history/totals, balances, current budgets regardless of filter. Record known real amounts only (lan=user, peter=character). Exclude virtual allowance and API usage.',
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction']},
         'memberId':{'type':'string','enum':['lan','peter']},

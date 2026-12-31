@@ -51,6 +51,7 @@ class BookkeepingTests(unittest.TestCase):
         original = next(c for c in self.api()['categories'] if c['id'] == 'daily')
         renamed = dict(original, label='Meals')
         saved = self.api('save_category', renamed, expected=original)
+        self.assertEqual(saved, self.api())
         self.api('save_category', dict(original, label='Other'), expected=original, status=400)
         self.api('delete_category', id='daily', expected=original, status=400)
         self.assertEqual(self.api(), saved)
@@ -125,6 +126,7 @@ class BookkeepingTests(unittest.TestCase):
         self.api('add_transaction',tx)
         result=self.api('delete_account',id='cash')
         self.assertEqual((result['transactions'][0]['accountId'],result['transactions'][0]['accountName']), (None,'Cash'))
+        self.assertEqual(result, self.api())
         self.api('save_account',dict(id='cash',name='New account',kind='cash',balance_cents=500))
         self.assertEqual(next(a['balance_cents'] for a in self.api()['accounts'] if a['id']=='cash'),500)
         token=self.api('import_preview',result)['token']
@@ -179,6 +181,7 @@ class BookkeepingTests(unittest.TestCase):
         self.api('add_transaction', tx)
         result = self.api('save_account', dict(id='alipay', name='支付宝', kind='alipay', balance_cents=3000))
         self.assertEqual(result['transactions'][0]['amount_cents'], 1730)
+        self.assertEqual(result, self.api())
         result = self.api('edit_transaction', dict(tx, accountId='alipay', amount_cents=1000))
         self.assertEqual(result['accounts'][0]['balance_cents'], 3730)
         result = self.api('delete_transaction', id='ordinary')
