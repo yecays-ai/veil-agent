@@ -57,6 +57,26 @@ class LearnedContextTests(unittest.TestCase):
         self.ctx.save_section('facts', text)
         self.assertIn(text, self.ctx.build_prompt()['stable'])
 
+    def test_many_short_note_lines_do_not_hide_a_distinct_uncertain_claim(self):
+        from veil.brain.relationship_base import build
+        facts = '\n'.join(['a'] * 600)
+        tentative = 'a ' * 300 + 'b'
+        add_note(self.ctx, 'facts', facts)
+        add_note(self.ctx, 'relationship', tentative, status='uncertain')
+        projection = self.ctx.build_prompt()
+        self.assertIn(facts, projection['stable'])
+        self.assertIn('(not confirmed yet) ' + tentative, build(projection)['text'])
+
+    def test_contiguous_note_matching_keeps_internal_punctuation(self):
+        from veil.brain.relationship_base import build
+        tentative = 'FIRST. second'
+        add_note(self.ctx, 'facts', 'unrelated\n- First.\n2. Second!\nafter')
+        add_note(self.ctx, 'relationship', tentative, status='uncertain')
+        projection = self.ctx.build_prompt()
+        self.assertIn('unrelated\nafter', projection['stable'])
+        self.assertNotIn('First.', projection['stable'])
+        self.assertIn('(not confirmed yet) ' + tentative, build(projection)['text'])
+
     def test_profile_edit_protects_the_users_copy_of_a_duplicate_paragraph(self):
         stored = self.ctx.read()
         old = 'Same sentence.\n\nSame sentence.\n\nPeters note.'

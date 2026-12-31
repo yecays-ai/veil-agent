@@ -44,19 +44,23 @@ def note_text(text):
                             for line in str(text or '').splitlines()))
 
 
-def matching_note_lines(lines, targets, *, key=note_text):
-    """Match complete contiguous lines only, never a substring of another claim."""
+def matching_note_lines(lines, targets, *, key=None):
+    """Match complete contiguous lines, normalizing each list marker only once."""
     matched = set()
     if not targets:
         return matched
+    lines = [note_text(line) for line in lines]
     limit = max(map(len, targets))
     for start in range(len(lines)):
-        for stop in range(start + 1, len(lines) + 1):
-            candidate = key('\n'.join(lines[start:stop]))
-            if len(candidate) > limit:
+        block = ''
+        for stop in range(start, len(lines)):
+            if lines[stop]:
+                block = block + ' ' + lines[stop] if block else lines[stop]
+            candidate = key(block) if key else block
+            if len(candidate) > limit or not any(t.startswith(candidate) for t in targets):
                 break
             if candidate and candidate in targets:
-                matched.update(range(start, stop))
+                matched.update(range(start, stop + 1))
     return matched
 
 

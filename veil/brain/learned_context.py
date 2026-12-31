@@ -226,7 +226,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     kept.append(part)
                     continue
                 lines = part.splitlines()
-                matched = matching_note_lines(lines, uncertain, key=note_key)
+                matched = matching_note_lines(lines, uncertain, key=_veto_key)
                 visible = [] if _veto_key(part) in vetoes else [line for idx, line in enumerate(lines) if idx not in matched]
                 if len(visible) != len(lines):
                     projection['cross_section_conflicts'].append(f'{section}:{i}')
