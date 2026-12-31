@@ -149,10 +149,9 @@ class StdioWorker:
     def _thread(self):
         async def run():
             from anyio import BrokenResourceError, ClosedResourceError, EndOfStream
-            from mcp import ClientSession, StdioServerParameters
+            from mcp import ClientSession, StdioServerParameters, types
             from mcp.client.stdio import stdio_client
             from mcp.shared.exceptions import McpError
-            from mcp.types import CONNECTION_CLOSED, INVALID_PARAMS, METHOD_NOT_FOUND, PaginatedRequestParams
             self.loop, self.main_task, self.jobs = asyncio.get_running_loop(), asyncio.current_task(), asyncio.Queue()
             if self.closing.is_set():
                 raise RequestNotSent('MCP 服务已停用，请求未发出。')
@@ -176,7 +175,7 @@ class StdioWorker:
                         if cursor in cursors:
                             raise MCPConfigError('MCP tool discovery returned a repeated cursor.')
                         cursors.add(cursor)
-                        page = await session.list_tools(params=PaginatedRequestParams(cursor=cursor))
+                        page = await session.list_tools(params=types.PaginatedRequestParams(cursor=cursor))
                         tools.extend(page.tools)
                     self.tools = tools
                 self.ready.set_result(True)
@@ -201,39 +200,16 @@ class StdioWorker:
                     try:
                         async with asyncio.timeout(self.call_timeout or CALL_TIMEOUT):
                             resp = await session.call_tool(name, args)
-                        private = self.service['id'] == 'printer' and name in ('preview_note', 'preview_image', 'read_print')
-                        text = _mcp_content_text(resp.content)
-                        if resp.isError:
-                            if (self.service['id'] == 'printer' and name == 'submit_print'
-                                    and (resp.meta or {}).get('veil/printSubmitted') is False):
-                                raise ToolRejected(text)
-                            if private:
-                                reason = text.removeprefix(f'Error executing tool {name}: ') if name != 'read_print' else ''
-                                raise RuntimeError(_PRINTER_PREVIEW_ERRORS.get(reason, 'The printer could not return a proof.'))
-                            raise RuntimeError(('MCP 工具返回错误：' + text)[:300])
-                        structured = resp.structuredContent
-                        if structured is not None and (not text or requests_write_confirmation(structured)):
-                            text = json.dumps(structured, ensure_ascii=False)
-                        confirmation = False
-                        if self.result_limit is not None and len(text) > self.result_limit:
-                            confirmation = requests_write_confirmation(mcp_result_object(text))
-                            marker = '\n[已截断，请缩小查询范围。]'[:self.result_limit]
-                            text = TruncatedToolResult(text[:self.result_limit - len(marker)] + marker)
-                        screenshot = self.service.get('managed') == CHROME_BRIDGE_SERVICE and name == 'browser_screenshot'
-                        result = (printer_image_result(text, resp.content) if private
-                                  else _mcp_result_value(text, resp.content, browser_capture=screenshot))
-                        if confirmation and not private:
-                            result.fact_status = 'confirmation_required'
-                        reply.set_result(result)
+                        reply.set_result(self._tool_result(name, resp))
                     except TimeoutError:
                         reply.set_exception(MCPCallUncertain('MCP 工具调用超时，执行结果未知。'))
                         if not self.survive_timeout:
                             self.closing.set()
                             return
                     except McpError as exc:
-                        if exc.error.code == CONNECTION_CLOSED:
+                        if exc.error.code == types.CONNECTION_CLOSED:
                             exc = MCPCallUncertain('MCP 服务在回包前断开，执行结果未知。')
-                        elif exc.error.code in (INVALID_PARAMS, METHOD_NOT_FOUND):
+                        elif exc.error.code in (types.INVALID_PARAMS, types.METHOD_NOT_FOUND):
                             exc = ToolRejected(str(exc))
                         reply.set_exception(exc)
                     except (ConnectionError, EOFError, BrokenResourceError, ClosedResourceError, EndOfStream):
@@ -254,6 +230,32 @@ class StdioWorker:
             if self.stderr_tail:
                 self.stderr_tail.close()
             self.stop()
+
+    def _tool_result(self, name, resp):
+        printer = self.service['id'] == 'printer'
+        private = printer and name in ('preview_note', 'preview_image', 'read_print')
+        text = _mcp_content_text(resp.content)
+        if resp.isError:
+            if printer and name == 'submit_print' and (resp.meta or {}).get('veil/printSubmitted') is False:
+                raise ToolRejected(text)
+            if private:
+                reason = text.removeprefix(f'Error executing tool {name}: ') if name != 'read_print' else ''
+                raise RuntimeError(_PRINTER_PREVIEW_ERRORS.get(reason, 'The printer could not return a proof.'))
+            raise RuntimeError(('MCP 工具返回错误：' + text)[:300])
+        structured = resp.structuredContent
+        if structured is not None and (not text or requests_write_confirmation(structured)):
+            text = json.dumps(structured, ensure_ascii=False)
+        confirmation = False
+        if self.result_limit is not None and len(text) > self.result_limit:
+            confirmation = requests_write_confirmation(mcp_result_object(text))
+            marker = '\n[已截断，请缩小查询范围。]'[:self.result_limit]
+            text = TruncatedToolResult(text[:self.result_limit - len(marker)] + marker)
+        screenshot = self.service.get('managed') == CHROME_BRIDGE_SERVICE and name == 'browser_screenshot'
+        result = (printer_image_result(text, resp.content) if private
+                  else _mcp_result_value(text, resp.content, browser_capture=screenshot))
+        if confirmation and not private:
+            result.fact_status = 'confirmation_required'
+        return result
 
     def call(self, name, args, should_stop=None):
         if self.closing.is_set() or not self.loop or (should_stop and should_stop()):

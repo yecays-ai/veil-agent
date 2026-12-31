@@ -399,12 +399,16 @@ class MCPServices:
         return mcp_policy.approval_prompt(sid, tool, args, info, who=identity_text('{character_name}', self.cfg),
                                           login=getattr(worker, 'github_login', ''))
 
-    def _read_hint(self, service, tool):
-        if not service or service.get('managed') != GITHUB_SERVICE:
-            return False
-        worker = self._link(service['id']).worker
-        return bool(worker and any(t.name == tool and getattr(getattr(t, 'annotations', None), 'readOnlyHint', None) is True
-                                   for t in worker.tools))
+    def _stdio_readable(self, service, name):
+        sid, tool = split_tool_name(name)
+        provider = service.get('managed') if service else None
+        if provider not in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE):
+            return sid != GITHUB_SERVICE and name in READ_ONLY_TOOLS
+        worker = self._link(sid).worker
+        hint = provider == GITHUB_SERVICE and worker and any(
+            t.name == tool and getattr(getattr(t, 'annotations', None), 'readOnlyHint', None) is True
+            for t in worker.tools)
+        return mcp_policy.readable(provider, tool, hint)
 
     def available_for_chat(self, service_id):
         with self.lock:
@@ -418,18 +422,11 @@ class MCPServices:
                 return 'deny'
             if svc.get('builtin'):
                 return 'allow'
-            policy = mcp_policy.tool_policy(svc.get('managed'), tool, read_hint=self._read_hint(svc, tool))
+            policy = mcp_policy.tool_policy(svc.get('managed'), tool, read_hint=self._stdio_readable(svc, name))
             return policy[0] if policy is not None else ('allow' if svc['permission'] == 'direct' else 'ask')
 
-    @staticmethod
-    def _stdio_readable(name, provider=None, read_hint=False):
-        sid, tool = split_tool_name(name)
-        if provider in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE):
-            return mcp_policy.readable(provider, tool, read_hint=read_hint)
-        return sid != GITHUB_SERVICE and name in READ_ONLY_TOOLS
-
     def subagent_readable(self, name):
-        sid, tool = split_tool_name(name)
+        sid, _ = split_tool_name(name)
         with self.lock:
             svc = self._service(sid)
             if not self._service_available(svc, False):
@@ -437,17 +434,17 @@ class MCPServices:
             if svc.get('builtin'):
                 adapter = self._adapter(svc)
                 return bool(adapter and getattr(adapter, 'subagent_readable', True))
-            return self._stdio_readable(name, svc.get('managed'), self._read_hint(svc, tool))
+            return self._stdio_readable(svc, name)
 
     def needs_checkpoint(self, name, args=None):
         sid, tool = split_tool_name(name)
         with self.lock:
             svc = self._service(sid)
-            if svc and svc.get('managed') in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE):
-                return mcp_policy.needs_checkpoint(svc['managed'], tool, args, read_hint=self._read_hint(svc, tool))
+            if svc and svc.get('managed') == CHROME_BRIDGE_SERVICE:
+                return mcp_policy.needs_checkpoint(CHROME_BRIDGE_SERVICE, tool, args)
             if adapter := self._adapter(svc):
                 return adapter.needs_checkpoint(tool, args)
-            return not self._stdio_readable(name)
+            return not self._stdio_readable(svc, name)
 
     def _stateful_services(self):
         return [r for r in self.config['services'] if not r.get('builtin') and self._service_available(r, True)]
@@ -672,12 +669,11 @@ class MCPServices:
             if not self._service_available(svc, host_task):
                 return failure('MCP 服务已停用。')
             link = self._link(sid)
+            adapter = self._adapter(svc)
             if svc.get('builtin'):
-                adapter = self._adapter(svc)
                 if not adapter or not any(t.name == tool_name for t in adapter.tools):
                     return failure('MCP 工具不可用。')
             else:
-                adapter = None
                 if self._worker_status(svc, link) != 'connected':
                     if provider == CHROME_BRIDGE_SERVICE:
                         return failure(mcp_policy.CHROME_NOT_CONNECTED)
@@ -688,7 +684,7 @@ class MCPServices:
                 catalog = self._catalog(svc, worker)
                 if name not in catalog:
                     return failure('MCP 工具不可用。')
-                read_hint = self._read_hint(svc, tool_name)
+                read_only = self._stdio_readable(svc, name)
         if should_stop and should_stop():
             return failure('MCP 调用未发出。')
         if adapter:
@@ -701,7 +697,7 @@ class MCPServices:
                         link.report()
             return result
         call_args = args if isinstance(args, dict) else {}
-        policy = mcp_policy.tool_policy(provider, tool_name, call_args, worker=worker, read_hint=read_hint,
+        policy = mcp_policy.tool_policy(provider, tool_name, call_args, worker=worker, read_hint=read_only,
                                         github_work=self.github_work, checkout_grants=self.checkout_grants, should_stop=should_stop)
         if should_stop and should_stop():
             return failure('已停止，MCP 调用未发出。', '已停止')
@@ -709,11 +705,7 @@ class MCPServices:
         if policy is None and isinstance(required := catalog[name][1].get('required'), list):
             missing = [key for key in required if isinstance(key, str) and key not in call_args]
             if missing:
-                detail = 'MCP 调用未发出，缺少参数：' + ', '.join(missing)[:240]
-                with self.lock:
-                    if link.worker is worker and not worker.retired:
-                        self._report(svc, link, detail)
-                return failure(detail, '出错')
+                return failure('MCP 调用未发出，缺少参数：' + ', '.join(missing)[:240], '出错')
         if policy_info.get('observation_failed'):
             return failure('浏览器观察失败，请检查连接并重新观察。未发送操作。')
         if provider == CHROME_BRIDGE_SERVICE and tool_name == 'browser_click' and call_args.get('text') and not policy_info.get('point'):
@@ -765,21 +757,20 @@ class MCPServices:
                 return err, '被拒绝', name
         try:
             result = worker.call(tool_name, forward, should_stop=should_stop)
-            with self.lock:
-                if link.error and self.links.get(sid) is link and link.worker is worker and not worker.retired:
-                    link.report()
-            return self._attach_garden_capture(result, name, floor) if capture else (result, '成功', name)
+            answer = self._attach_garden_capture(result, name, floor) if capture else (result, '成功', name)
+            error = None
         except RequestNotSent:
             stopped = should_stop and should_stop()
             return failure('MCP 调用未发出。', detail='已停止，未发出浏览器调用。' if stopped else None)
         except Exception as exc:
-            read_only = self._stdio_readable(name, provider, read_hint)
             detail, state, safe_detail = self._worker_failure(svc, worker, read_only, exc)
-            with self.lock:
-                if self.links.get(sid) is link and link.worker is worker and not worker.retired:
-                    link.report(safe_detail or detail)
+            error = safe_detail or detail
             prefix = 'MCP 执行结果未知，请先核实：' if state == '结果未知' else 'MCP 服务调用失败：'
-            return failure(prefix + detail, state, detail=safe_detail)
+            answer = failure(prefix + detail, state, detail=safe_detail)
+        with self.lock:
+            if self.links.get(sid) is link and link.worker is worker and not worker.retired:
+                link.report(error)
+        return answer
 
     @staticmethod
     def _worker_failure(svc, worker, read_only, exc):
