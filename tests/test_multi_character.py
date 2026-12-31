@@ -47,25 +47,25 @@ class MultiCharacterTests(unittest.TestCase):
         path.write_text(path.read_text(encoding='utf-8').replace('user_name = "Lan"\n', ''), encoding='utf-8')
         self.assertEqual(load_character(self.root, 'ghost').user_name, '用户')
 
-    def test_legacy_life_moods_permissions_and_new_writes(self):
+    def test_migrated_life_moods_permissions_and_new_writes(self):
+        from veil.life.calendar_db import save_record
+
         records = LifeRecords(self.store, 'ghost', replace(self.cfg, user_name='Mira'))
-        records.path.parent.mkdir(parents=True, exist_ok=True)
         old = {'id': 'old', 'kind': 'note', 'title': 'Lan said Peter should rest', 'content': '',
-               'owner': 'Lan', 'created_by': 'Lan', 'updated_by': 'Peter',
+               'owner': 'user', 'created_by': 'user', 'updated_by': 'character', 'revision': 0,
                'created_at': '2026-01-01T10:00:00+08:00', 'updated_at': '2026-01-01T10:00:00+08:00',
                'date': '2026-01-01', 'state': 'active', 'history': []}
-        records.path.with_name('life-records.json').write_text(json.dumps({'records': [old]}), encoding='utf-8')
-        moods = {'days': {'2026-01-01': {'Lan': {'emoji': '🙂'}, 'Peter': {'emoji': '👻'}}}}
-        records.path.with_name('life-moods.json').write_text(json.dumps(moods), encoding='utf-8')
-        original = records.path.with_name('life-records.json').read_bytes(), records.path.with_name('life-moods.json').read_bytes()
+        with records.transaction() as db:
+            save_record(db, old)
+        records.set_mood('2026-01-01', 'user', '🙂')
+        records.set_mood('2026-01-01', 'character', '👻')
+        moods = records.moods()
         self.assertEqual(stored_records(records)[0]['created_by'], 'user')
         self.assertEqual(stored_records(records)[0]['updated_by'], 'character')
         self.assertEqual(stored_records(records)[0]['title'], old['title'])
         self.assertEqual(set(records.moods()['2026-01-01']), {'user', 'character'})
-        self.assertEqual(original, (records.path.with_name('life-records.json').read_bytes(), records.path.with_name('life-moods.json').read_bytes()))
         with self.assertRaisesRegex(ValueError, 'Mira wrote this record'):
             records.delete('old', 'character')
-        self.assertEqual(original[0], records.path.with_name('life-records.json').read_bytes())
         new = records.write({'kind': 'event', 'title': 'Ghost appointment', 'date': '2026-01-02'}, 'character')
         self.assertEqual(new['created_by'], 'character')
         with records.transaction() as db:
@@ -77,9 +77,7 @@ class MultiCharacterTests(unittest.TestCase):
         records.set_mood('2026-01-02', 'character', '👻')
         self.assertIn('character', records.moods()['2026-01-02'])
         records.set_mood('2026-01-02', 'character', '')
-        self.assertEqual(records.moods(), {'2026-01-01': {
-            'user': {'emoji': '🙂'}, 'character': {'emoji': '👻'}}})
-        self.assertEqual(json.loads(records.path.with_name('life-moods.json').read_text(encoding='utf-8')), moods)
+        self.assertEqual(records.moods(), moods)
 
     def test_ghost_status_and_named_default_prompts(self):
         from veil import prompts
