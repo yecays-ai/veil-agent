@@ -259,12 +259,12 @@ def _comparison(rows, end):
     )
 
 
-def wake_hint(root, now, chat=None):
+def wake_hint(root, now, chat=None, *, due_only=False):
     if not (root / m.DB_NAME).is_file() or not (root / 'phone-activity.json').is_file():
         return ''
     with m.database(root, write=True) as db:
         rule, due, current, rows = evaluate(db, now, chat)
-        if not due and not current:
+        if not due and (due_only or not current):
             return ''
         seen = m.get(db, 'sleep_seen') or {}
         changed = [day for day in current if seen.get(day) != current[day]]
@@ -285,7 +285,7 @@ def wake_hint(root, now, chat=None):
         elif changed and not rule.get('paused'):
             if until := rule.get('review') or rule.get('short_due'):
                 hint += f' Agreed follow-up: {until}.'
-        if changed and chat is not None and chat.bg is not None:
+        if changed and not due_only and chat is not None and chat.bg is not None:
             chat.bg.sleep_offer = (hint, current)
         return hint
 

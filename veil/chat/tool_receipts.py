@@ -196,7 +196,9 @@ class ToolAttempt:
     def execute(self, chat, offered, messages, refusal):
         name, args, journal = self.name, self.args, self.journal
         target = chat.long_tasks.checkpoint_target(name, args, name if name in INDIVIDUAL_RECEIPT else self.summary)
-        self.hashes = receipt_hashes(name, args, workspace=getattr(chat.files, 'workspace', None))
+        # An identical interval in another wake is a new action, not a retry.
+        effect = [chat.turn.followup['id'], args] if name == 'reply_later' and chat.turn.followup else args
+        self.hashes = receipt_hashes(name, effect, workspace=getattr(chat.files, 'workspace', None))
         if name == 'bubble_up' and isinstance(args, dict):
             self.hashes['effect_hash'] = stable_hash(bubbles.bubble_effect(args, journal.cfg.tools))
         blocked = refusal

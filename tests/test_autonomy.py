@@ -203,7 +203,13 @@ daily_budget_cny = "2"
             deliver(endpoint, 'test', {**envelope, 'reason': reason})
         self.assertEqual(self.hub.input_fn(), AUTONOMY_WAKE)
 
+        from veil.chat import reply_cadence
+        reminder = dict(minutes=10, note='check board', ref='garden:board')
+        self.assertEqual(reply_cadence.reply_later(self.chat, json.dumps(reminder))[1], '成功')
+
         def next_turn_arrives(messages, **kwargs):
+            self.assertIn('garden:board', str(messages))
+            self.assertIn('garden_events', str(messages))
             self.assertTrue(self.controller.active)
             self.assertIn('External wake hint', str(messages))
             for reason in ('game_turn_required', 'forum_notification_available', 'chat_notification_available'):
@@ -1454,6 +1460,25 @@ daily_budget_cny = "2"
         self.store.append('test/autonomy.jsonl', {'started_at': 'not-a-time', 'result': '搁置'})
         with self.assertRaises(UserError):
             AutonomyController(self.chat, self.hub)
+
+    def test_linked_alarm_reads_current_record_after_restart(self):
+        self.activity.set(True)
+        self.controller.set_quiet_enabled(False)
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        row = self.chat.life_records.write(dict(kind='sticky', content='tea'), 'user')
+        at = datetime.now().astimezone() + timedelta(hours=2)
+        args = dict(at=at.isoformat(), reason='wall', ref='life:' + row['id'])
+        self.assertEqual(self.controller.set_my_alarm(args)[1], '成功')
+        self.chat.life_records.reply_to_sticky(row['id'], 'ok')
+        restarted = AutonomyController(self.chat, self.hub)
+        with patch('veil.autonomy.autonomy.datetime', wraps=datetime) as clock:
+            clock.now.return_value = at + timedelta(minutes=1)
+            self.assertTrue(restarted.claim_due())
+        info = json.loads(restarted.claimed_wake_reason)
+        self.assertEqual(info['current']['revision'], row['revision'] + 1)
+        self.assertEqual(info['ref'], args['ref'])
 
     def test_several_alarms_are_kept_persisted_and_the_earliest_is_shown(self):
         self.activity.set(True)

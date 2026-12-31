@@ -898,8 +898,9 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                 ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context))
     heart_prompt = _private_context(chat, request)
     if not chat.turn.dream and request.role != 'glance':
-        from veil.chat.reply_cadence import pending_reply_later_context
-        request.add(request.auxiliary_context, ('followups', pending_reply_later_context(chat)))
+        from veil.chat.reply_cadence import linked_context, pending_reply_later_context
+        request.add(request.auxiliary_context, ('followups', pending_reply_later_context(chat)),
+                    ('life.links', linked_context(chat)))
     req = request.runtime_required
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(

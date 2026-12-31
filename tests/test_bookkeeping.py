@@ -53,6 +53,19 @@ class BookkeepingTests(unittest.TestCase):
         self.api('save_prefs', {'allowComments': False})
         self.assertEqual(self.tool('ledger', args, 'disabled', autonomy=True).state, '被拒绝')
 
+    def test_comment_rechecks_the_transaction_seen_by_the_role(self):
+        tx = dict(title='Tea', category='daily', type='expense', amount_cents=900, memberId='lan',
+                  dateKey='2026-12-24', timeLabel='12:00')
+        row = self.api('add_transaction', tx)['transactions'][0]
+        view = dict(action='view', id=row['id'])
+        self.tool('ledger', view, 'before')
+        self.api('edit_transaction', dict(row, title='Bus'), expected=row)
+        args = dict(action='comment', id=row['id'], comment='Tea?')
+        self.assertEqual(self.tool('ledger', args, 'old').state, '被拒绝')
+        self.assertNotIn('comment', self.api()['transactions'][0])
+        self.tool('ledger', view, 'after')
+        self.assertEqual(self.tool('ledger', dict(args, comment='Bus?'), 'new').state, '成功')
+
     def test_edits_compare_the_opened_row_and_only_calibrate_an_explicit_balance(self):
         account = self.api('save_account', dict(id='alipay', name='Pay', kind='alipay', balance_cents=10000))['accounts'][0]
         tx = dict(id='lunch', title='Lunch', category='daily', type='expense', amount_cents=2300,

@@ -487,8 +487,8 @@ class Chat:
                 self.turn.captures.clear()
                 self.turn.expanded_groups.clear()
                 vars(self.model_router.turn).clear()
-                if self.turn.force_reply and self.turn.reply_later_batch and self.turn.delivered:
-                    chat_cadence.cancel_reply_later(self, answered_batch=self.turn.reply_later_batch)
+                if self.turn.force_reply and self.turn.followup and self.turn.delivered:
+                    chat_cadence.cancel_reply_later(self, answered=self.turn.followup)
                 if self.memory is not None:
                     used = self.turn.delivered or (autonomy and reply.strip())
                     for name in ('confirm_delivery' if used else 'rollback_recall', 'save_recall_debug'):
@@ -502,12 +502,13 @@ class Chat:
               regeneration_parent_message_id=None, replaced_replies=(), force_reply=False, reply_later_batch=None, user_events=None,
               memory_query=None, transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              reply_route=None, reply_origin=None, retry_batch=None, reply_current=None, calendar_ref=None):
+              reply_route=None, reply_origin=None, retry_batch=None, reply_current=None, calendar_ref=None, followup=None):
         self._begin_send(
             autonomy, force_reply, reply_later_batch, user_events,
             regeneration_parent_message_id, replaced_replies, reaction_notice=reaction_notice,
         )
         self.turn.reply_origin = reply_origin or retry_of_request_id
+        self.turn.followup = followup
         self.turn.reply_current = reply_current
         self.turn.calendar_ref = calendar_ref
         if retry_batch:

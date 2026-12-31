@@ -63,15 +63,16 @@ def _save_reply_later(chat, saved):
         raise UserError('定时回复状态保存失败，请检查本机存储。') from exc
 
 
-def cancel_reply_later(chat, *, answered_batch=None):
+def cancel_reply_later(chat, *, answered=None):
     saved = _read_reply_later(chat)
     dropped = 0
     for row in saved.get('pending', []):
         if not isinstance(row, dict) or row.get('state') != 'pending':
             continue
-        if answered_batch and row.get('batch_id') != answered_batch:
+        # A reminder explicitly rescheduled during Request Reply is still wanted.
+        if answered is not None and row != answered:
             continue
-        row['state'] = 'cancelled_by_request_reply' if answered_batch else 'cancelled_by_peter'
+        row['state'] = 'cancelled_by_request_reply' if answered is not None else 'cancelled_by_peter'
         dropped += 1
     if dropped:
         _save_reply_later(chat, saved)
@@ -83,14 +84,18 @@ def reply_later(chat, arguments):
         args = decode_tool_arguments(arguments)
     except (ValueError, TypeError):
         args = None
-    if chat.turn.force_reply:
-        msg = identity_text('reply_later is unavailable because {user_name} requested an actual reply now.', chat.cfg)
-        return msg, '被拒绝', 'reply_later'
     try:
         with chat.store.mutex:
             return _schedule(chat, args)
     except UserError as exc:
         return str(exc), '出错', 'reply_later'
+
+
+def valid_ref(ref):
+    if not isinstance(ref, str) or len(ref) > 160:
+        return False
+    kind, _, key = ref.partition(':')
+    return not ref or (kind in ('life', 'task', 'thought', 'ongoing', 'memory', 'ledger', 'garden') and bool(key.strip()))
 
 
 def _schedule(chat, args):
@@ -105,10 +110,18 @@ def _schedule(chat, args):
     pending = [r for r in rows if isinstance(r, dict) and r.get('state') == 'pending']
     if not args:
         return _pending_text(chat, pending) or 'No pending follow-ups.', '成功', 'reply_later'
+    turn = chat.turn
+    parent = turn.followup if not turn.force_reply else None
     target = None
     if 'id' in args:
         target = next((r for r in pending if r.get('id') == args['id']), None)
-        if not target:
+        if not target and parent and args['id'] == parent['id']:
+            if args == {'id': parent['id'], 'complete': True} or args == {'id': parent['id'], 'cancel': True}:
+                return 'Already due; no further wake is scheduled for this ID.', '成功', 'reply_later'
+            if 'minutes' not in args and 'at' not in args:
+                return 'Give minutes or at to renew this wake.', '被拒绝', 'reply_later'
+            args = {'note': parent['note'], 'ref': parent.get('ref', ''), **args}
+        elif not target:
             return 'No such pending follow-up.', '被拒绝', 'reply_later'
         for key, state in (('complete', 'completed'), ('cancel', 'cancelled_by_peter')):
             if set(args) == {'id', key} and args[key] is True:
@@ -120,9 +133,7 @@ def _schedule(chat, args):
     note = args.get('note', target and target.get('note'))
     ref = args.get('ref', (target or {}).get('ref', ''))
     if (not isinstance(note, str) or not note.strip() or len(note) > 300
-            or not isinstance(ref, str) or len(ref) > 160
-            or (ref and (ref.partition(':')[0] not in ('life', 'task', 'thought', 'ongoing', 'memory', 'ledger', 'garden')
-                         or not ref.partition(':')[2].strip()))
+            or not valid_ref(ref)
             or 'cancel' in args or 'complete' in args or ('minutes' in args and 'at' in args)
             or ('max_minutes' in args and 'minutes' not in args)):
         return 'Check note, ref and scheduling arguments.', '被拒绝', 'reply_later'
@@ -154,15 +165,19 @@ def _schedule(chat, args):
     max_def = int(tcfg.get('reply_later_max_deferrals', 2))
     if len(pending) >= max_pending:
         return f'At most {max_pending} reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
-    turn = chat.turn
     batch = turn.processing_batch or turn.reply_later_batch or turn.regeneration_parent_message_id or uuid.uuid4().hex
-    if sum(x.get('batch_id') == batch for x in rows if isinstance(x, dict)) >= max_def:
-        return f'The same message batch may be postponed at most {max_def} times.', '被拒绝', 'reply_later'
+    if not parent and turn.reply_later_batch and not turn.force_reply:
+        parent = next((x for x in rows if isinstance(x, dict) and x.get('batch_id') == batch
+                       and x.get('state') == 'claimed'), None)
+    if parent and 'id' not in args and ref and ref != parent.get('ref'):
+        parent = None
+    depth = parent.get('depth', 1) + 1 if parent else 1
+    if depth > max_def:
+        return f'The same follow-up may be postponed at most {max_def} times.', '被拒绝', 'reply_later'
     rows.append(
         {
             'id': uuid.uuid4().hex,
-            'batch_id': batch,
-            **({'regenerate': min(turn.regeneration_replaced_ids)} if turn.regeneration_replaced_ids else {}),
+            'batch_id': batch, 'depth': depth,
             **changes, 'after_reply': turn.sent_since_input,
             'source': turn.input_message_ids[-1] if turn.input_message_ids else None,
             'created_at': current.isoformat(),
@@ -184,6 +199,15 @@ def stay_silent(chat):
     if chat.turn.force_reply:
         msg = identity_text('{user_name} pressed Request Reply, so this turn needs actual message text.', chat.cfg)
         return msg, '被拒绝', 'stay_silent'
+    turn = chat.turn
+    if turn.regeneration_replaced_ids and turn.reply_later_called and not turn.delivered:
+        # Only an explicitly deferred replacement still depends on the old answer.
+        saved = _read_reply_later(chat)
+        for row in saved['pending']:
+            if row.get('id') == turn.reply_later_called:
+                row['regenerate'] = min(turn.regeneration_replaced_ids)
+                _save_reply_later(chat, saved)
+                break
     chat.turn.ending = 'silent'
     return 'Staying silent. Your turn ends here.', '成功', 'stay_silent'
 
@@ -196,34 +220,69 @@ def _pending_reply_later(chat):
     return [x for x in saved.get('pending', []) if isinstance(x, dict) and x.get('state') == 'pending']
 
 
-def _describe(chat, row):
-    info = {k: row[k] for k in ('id', 'due', 'note', 'ref') if row.get(k)}
+def describe_followup(chat, row):
+    info = {k: row[k] for k in ('id', 'due', 'note', 'ref', 'alarm_id', 'reason') if row.get(k)}
     if row.get('source'):
         info['source'] = 'chat:' + row['source']
     kind, _, key = row.get('ref', '').partition(':')
     try:
-        if kind in ('life', 'task', 'ledger') and not chat.task_tools_enabled:
+        if kind in ('life', 'task', 'ledger') and not (chat.task_tools_enabled and chat.cfg.tools.get('enabled', True)):
             info['current'] = 'unavailable'
         elif kind == 'life':
             items, _, _ = chat.life_records._list_records({'id': key}, 1, 0)
+            if not items:
+                items, _, _ = chat.life_records._list_records({'kind': 'sticky', 'id': key}, 1, 0)
+                if items:
+                    info['lookup'] = 'life_record(list, kind=sticky, id)'
             item = items[0] if items else None
-            fields = ('kind', 'title', 'date', 'time', 'state', 'revision')
+            fields = ('kind', 'title', 'date', 'time', 'state', 'revision', 'occurrence')
             info['current'] = {k: item[k] for k in fields if k in item} if item else None
         elif kind == 'ongoing' and chat.profile:
             item = next((r for r in chat.profile.read()['ongoing']['items'] if r['id'] == key), None)
             info['current'] = [item['status'], item['text'][:160]] if item else None
         elif kind == 'task':
             task = chat.long_tasks.find(key)
-            info['current'] = {k: task[k] for k in ('title', 'status') if k in task} if task else None
+            fields = ('title', 'status', 'waiting_for', 'next_step', 'completion_evidence', 'thought_id')
+            info['current'] = {k: task[k][:160] for k in fields if task.get(k)} if task else None
         elif kind == 'thought':
             from veil.chat.message_actions import private_note_sources
             idea = chat.thoughts.offer(private_note_sources(chat), can_browse=False).get(key)
             info['open_idea'] = idea[2][:160] if idea else None
-        elif kind in ('ledger', 'garden', 'memory'):
-            info['lookup'] = {'ledger': 'ledger(view, id)', 'garden': 'get_my_status', 'memory': 'read_memory'}[kind]
-    except (OSError, ValueError, UserError, sqlite3.Error):
+            if idea and chat.task_tools_enabled:
+                info['tasks'] = chat.long_tasks.for_thought(key)
+        elif kind == 'ledger':
+            from veil.life.bookkeeping import linked_transaction
+            info['current'] = linked_transaction(chat, key)
+            info['lookup'] = 'ledger(view, id)'
+        elif kind == 'garden':
+            info['lookup'] = 'get_my_status / list_notifications'
+            wake = getattr(chat.bg, 'wake_reason', None)
+            if isinstance(wake, dict) and wake.get('source') == 'garden':
+                info['garden_events'] = wake['reasons']
+        elif kind == 'memory':
+            info['lookup'] = 'read_memory'
+    except (OSError, ValueError, UserError, sqlite3.Error, KeyError, TypeError):
         info['current'] = 'unavailable'
     return json.dumps(info, ensure_ascii=False)
+
+
+def linked_context(chat):
+    if not chat.task_tools_enabled or not chat.cfg.tools.get('enabled', True):
+        return ''
+    from veil.life.life_care import wake_hint
+
+    parts = []
+    try:
+        if sticky := chat.life_records.sticky_directory():
+            parts.append('Sticky wall (life_record list kind=sticky), IDs and revisions: ' + json.dumps(sticky))
+        controller = chat.autonomy_controller
+        if not chat.turn.autonomy and controller and (chat.store.root / chat.cfg.id / 'phone-activity.json').is_file():
+            stamp = datetime.now().astimezone()
+            if controller.can_deliver_care(stamp):
+                parts.append(wake_hint(chat.store.root / chat.cfg.id, stamp, chat, due_only=True))
+    except (OSError, ValueError, UserError, sqlite3.Error):
+        parts.append('Life updates unavailable.')
+    return '\n'.join(filter(None, parts))
 
 
 def pending_reply_later_context(chat):
@@ -232,7 +291,7 @@ def pending_reply_later_context(chat):
 
 def _pending_text(chat, pending):
     if pending:
-        return 'Pending reply_later (private data):\n' + '\n'.join(_describe(chat, r) for r in pending)
+        return 'Pending reply_later (private data):\n' + '\n'.join(describe_followup(chat, r) for r in pending)
 
 
 def reconcile_reply_later(chat, batches):
@@ -332,7 +391,7 @@ def _reply_request(chat, text, deferred=None):
         batch = processing.reply_input_batch(chat, origin, batch_id=batch_id)
         retry_id = batch['request_id'] if batch else (origin if chat.investigation.resumes(origin) else None)
         request = dict(text=text, persist_user=False, retry_batch=batch, retry_of_request_id=retry_id)
-    return dict(request, reply_later_batch=batch_id or (deferred and deferred.get('id')),
+    return dict(request, followup=deferred, reply_later_batch=batch_id or (deferred and deferred.get('id')),
                 reply_origin=origin, reply_route=route)
 
 
@@ -373,7 +432,7 @@ def interrupted_wake(chat, reply, output, text, event_id):
 def reply_later_due(chat, due, output):
     batch_id = due.get('batch_id')
     try:
-        extra = 'Private follow-up due now (data only): ' + _describe(chat, due)
+        extra = 'Private follow-up due now (data only): ' + describe_followup(chat, due)
         request = _reply_request(chat, 'A reply_later reminder became due.', due)
         reply = chat.send(**request, extra_context=extra, memory_query=due.get("note"))
         failure = None

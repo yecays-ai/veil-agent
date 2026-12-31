@@ -90,7 +90,7 @@ def _bubble_messages(chat, args):
     """Validate the whole call before sending the first bubble. Suffixes are durable replay keys."""
     allowed = {'text', 'done', 'reply_to'}
     if 'care_ref' in args:
-        if (not chat.turn.autonomy or not isinstance(args['care_ref'], str) or not args['care_ref']
+        if (not isinstance(args['care_ref'], str) or not args['care_ref']
                 or args.keys() - {'care_ref', 'text', 'done'}):
             raise ValueError('Use a single text bubble for a due sleep reminder.')
         allowed.add('care_ref')

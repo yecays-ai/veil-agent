@@ -10,6 +10,7 @@ from heapq import nlargest
 from uuid import uuid4
 
 from veil.core.agent_types import ToolRejected, UserError
+from veil.core.facts import stable_hash
 from veil.life.wallet import mark_ledger_changed, snapshot
 
 DEFAULT_CATEGORIES = [
@@ -252,6 +253,17 @@ def import_data(data, state):
     return result, restore
 
 
+def linked_transaction(chat, key):
+    path = chat.store.root / chat.cfg.id / 'bookkeeping.sqlite3'
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        row = db.execute('SELECT data FROM transactions WHERE id=?', (key,)).fetchone()
+        if row:
+            tx = json.loads(row[0])
+            return {'title': tx['title'], 'date': tx['dateKey'], 'commented': bool(tx.get('comment'))}
+
+
 def execute(chat, body=None, *, actor='user', record_id=None):
     path = chat.store.root / chat.cfg.id / 'bookkeeping.sqlite3'
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -292,6 +304,8 @@ def execute(chat, body=None, *, actor='user', record_id=None):
             item = next((t for t in state['transactions'] if t['id'] == ident), None)
             require(item and not item.get('linkedReceiptId'), 'Choose an existing real transaction.')
             require(not item.get('comment'), 'Already commented.')
+            require(chat.turn.ledger_seen.get(ident) == stable_hash(item),
+                    'Read this transaction with ledger(view, id) first. It may have changed.')
             text = string(body.get('comment')).strip()
             require(text, 'Give a non-empty comment.')
             item['comment'] = text
@@ -381,6 +395,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
         from veil.interaction import _append_event
         try:
             _append_event(chat, {'kind': 'bookkeeping', 'actor': actor, 'action': action, 'transaction_id': notice['id'],
+                                 'transaction_version': stable_hash(notice),
                                  **{key: notice[key] for key in ('memberId', 'type', 'amount_cents', 'title')}})
         except Exception as exc:  # The ledger has already committed.
             logging.getLogger(__name__).warning('Bookkeeping saved but its notice failed (%s)', type(exc).__name__)
@@ -430,11 +445,13 @@ def invoke(chat, args, record_id):
     if args['action'] == 'comment' or (args['action'] == 'view' and 'id' in args):
         tx = next((t for t in result['transactions'] if t['id'] == args['id']), None)
         require(tx, 'Transaction no longer exists.')
+        chat.turn.ledger_seen[tx['id']] = stable_hash(tx)
         return dump({'transaction': tx}), '成功', 'ledger'
     if args['action'] == 'add_transaction':
         receipt = next((row for row in result['transactions'] if row['id'] == record_id), None)
         if receipt is None:
             raise RuntimeError('Transaction receipt unavailable.')
+        chat.turn.ledger_seen[record_id] = stable_hash(receipt)
         response = {'transaction': receipt}
         if 'warning' in result:
             response['warning'] = result['warning']
@@ -478,6 +495,7 @@ def invoke(chat, args, record_id):
                          'real_accounts_total_balance_cents': sum(a['balance_cents'] for a in result['accounts']),
                          'current_month_budgets': budgets}
     result['transactions'] = nlargest(offset + 20, matches, key=transaction_order)[offset:]
+    chat.turn.ledger_seen.update((tx['id'], stable_hash(tx)) for tx in result['transactions'])
     result['total'] = total = len(matches)
     result['next_offset'] = offset + 20 if offset + 20 < total else None
     return dump(result), '成功', 'ledger'

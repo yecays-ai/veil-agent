@@ -407,6 +407,8 @@ def recent_interaction_activity(chat, *, after='', exclude=None, interaction_eve
         if item := interaction_activity(chat, event, row):
             if for_model and event.get('transaction_id') and event.get('action') != 'delete_transaction':
                 item['text'] += f" [ledger:{event['transaction_id']}]"
+                if event.get('transaction_version'):
+                    chat.turn.ledger_seen[event['transaction_id']] = event['transaction_version']
             items.append(item)
     return items
 

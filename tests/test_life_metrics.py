@@ -1257,6 +1257,24 @@ class CareFlowTests(unittest.TestCase):
         self.assertNotIn('pending', rule)
         self.assertNotIn('last', rule)
 
+    def test_chat_can_confirm_due_care_before_the_next_wake(self):
+        import re
+
+        from tests.chat_fixture import _tool_message
+        from veil.life import life_care
+
+        life_care.manage(self.root, dict(action='create', nights=1, goal_minutes=420, time='00:00'), self.now)
+        self.upload([night(self.now, 360)])
+
+        def model(messages, **kwargs):
+            ref = re.search(r'care_ref=([a-f0-9]+)', str(messages))[1]
+            return _tool_message(('care', 'bubble_up', dict(text='Six hours.', care_ref=ref, done=True))), 10, 2, 0
+
+        self.chat.model.side_effect = model
+        self.chat.send('How did I sleep?')
+        self.assertTrue(self.chat.store.read(self.chat.path)[-1]['care_ref'])
+        self.assertNotIn('commitment due', self.controller._context().text)
+
     def test_owner_agreement_due_wake_receipt_and_no_duplicate(self):
         import re
 

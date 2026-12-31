@@ -13,6 +13,7 @@ class TurnState:
     dream: bool = False
     dream_pending: dict = field(default_factory=dict)
     force_reply: bool = False
+    followup: dict | None = None
     reply_later_batch: str | None = None
     regeneration_parent_message_id: str | None = None
     regeneration_replaced_ids: frozenset = frozenset()
@@ -41,6 +42,7 @@ class TurnState:
     recorded_heart: str | None = None
 
     memory_kinds: dict = field(default_factory=dict)
+    ledger_seen: dict = field(default_factory=dict)
     life_revisions: dict = field(default_factory=dict)
     captures: dict = field(default_factory=dict)
     actual_model: Any = None
@@ -144,7 +146,7 @@ class TurnState:
         latest = self.input_message_ids[-1] if self.input_message_ids else None
         if self.answered:
             return 'replied', latest, ''
-        if self.reply_later_called:
+        if self.reply_later_called and not self.force_reply:
             return 'reply_later', None, ''
         if self.delivery_rejected:
             return 'failed', None, '消息被对方拒收。'

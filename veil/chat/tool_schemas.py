@@ -43,10 +43,12 @@ CHECKUP = _fn('memory_checkup', description=(
 CAPABILITY_HISTORY = _fn('patch_notes', description='Dated ability changes. Read-only; grants nothing.')
 AUTONOMY_HISTORY = _fn('my_log', description=_ACTIVITY_DESCRIPTION,
     props={'view': _p('string', enum=['recent', 'directory', 'detail', 'today_stats']), **_ACTIVITY_READ})
+_FOLLOWUP_REF = _p('string', maxLength=160, description='life/task/ongoing/thought/memory/ledger/garden:ID')
 AUTONOMY_SET_NEXT_WAKE = _fn(
     'set_my_alarm',
-    description='One-time future local alarm. Too soon returns the earliest allowed time. Survives restarts and silent rhythm. Respects night quiet hours and daily wake quota.',
-    props={'at': _p('string', description='Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.', maxLength=64),
+    description='One-time local alarm. Survives restart and silent rhythm. Quiet hours and quota apply.',
+    props={'at': _p('string', description='Local ISO time, empty to cancel.', maxLength=64),
+           'ref': _FOLLOWUP_REF,
            'reason': _p('string', description='Note to your future self.', maxLength=300),
            'cancel': _p('string', description='Only with an empty at: the alarm id to cancel, or "all".', maxLength=32)}, req=('at', 'reason'))
 REQUEST_APPROVAL = _fn(
@@ -70,7 +72,7 @@ STAY_SILENT = _fn('stay_silent')
 REPLY_LATER = _fn('reply_later', props={
     'minutes': _p('integer', minimum=1), 'at': _p('string', maxLength=64),
     'note': _p('string', minLength=1, maxLength=300), 'cancel': _p('boolean'),
-    'id': _p('string'), 'complete': _p('boolean'), 'ref': _p('string', maxLength=160),
+    'id': _p('string'), 'complete': _p('boolean'), 'ref': _FOLLOWUP_REF,
     'max_minutes': _p('integer', minimum=1),
 })
 RECALL_MESSAGE = _fn('unsend', props={'message_id': _p('string', minLength=1, maxLength=100)}, req=('message_id',))
@@ -199,9 +201,9 @@ def _available_schemas(chat, configurable):
         ])
         if callable(getattr(chat, 'publish_timeline', None)) and (configurable or not chat.turn.omit_chat_decoration):
             schemas.append(CHAT_APPEARANCE)
-        if configurable or not chat.turn.force_reply:
-            choices = (STAY_SILENT, REPLY_LATER) if not autonomous or chat.turn.reply_later_batch else (REPLY_LATER,)
-            schemas.extend(with_text(s, f'chat.{s["function"]["name"]}') for s in choices)
+        if configurable or (not chat.turn.force_reply and (not autonomous or chat.turn.reply_later_batch)):
+            schemas.append(with_text(STAY_SILENT, 'chat.stay_silent'))
+        schemas.append(with_text(REPLY_LATER, 'chat.reply_later'))
         if chat.sticker_library is not None:
             from veil.chat import stickers
             schemas.append(stickers.tool_schema(chat.sticker_library))
@@ -239,11 +241,10 @@ def _available_schemas(chat, configurable):
             props['kind']['enum'].append('care')
             props['followup_status']['enum'].append('paused')
             props.update(goal_minutes=_p('integer'), nights=_p('integer'))
-            if autonomous:
-                for schema in schemas:
-                    if schema['function']['name'] == 'bubble_up':
-                        schema['function']['parameters']['properties']['care_ref'] = _p(
-                            'string', description='Only for the due sleep reminder shown in this wake.')
+            for schema in schemas:
+                if schema['function']['name'] == 'bubble_up':
+                    schema['function']['parameters']['properties']['care_ref'] = _p(
+                        'string', description='Only for a due sleep reminder or review.')
     schemas.extend(connection_schemas(chat, configurable and host_on, start=not configurable))
     if not chat.turn_tool_mode or glance:
         return schemas

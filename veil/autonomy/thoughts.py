@@ -87,7 +87,7 @@ class ThoughtIndex:
         return (not origin or sources is None or origin in sources
                 or any(key in sources for key in item.get('other_source_requests', ())))
 
-    def invoke(self, args, *, sources=None, source=None):
+    def invoke(self, args, *, sources=None, source=None, tasks=None):
         if not isinstance(args, dict):
             return 'A JSON object of arguments is required.', '被拒绝', 'thought'
         action = args.get('action')
@@ -115,6 +115,8 @@ class ThoughtIndex:
                 version = stable_hash(item)
                 raw = item['text']
                 metadata = {'state': item['state'], 'memory_ids': item['memory_ids']}
+                if tasks:
+                    metadata['tasks'] = tasks
                 links = json.dumps(item['memory_ids'], ensure_ascii=False)
                 if len(links.encode('utf-8')) > HOST_OUTPUT_PAGE_BYTES // 2:
                     metadata = {'state': item['state'], 'text_length': len(raw)}

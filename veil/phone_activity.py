@@ -472,7 +472,7 @@ def query_history(directory, args, *, autonomy=False, should_stop=None):
             return '手机活动感知未配对或已停用。', '被拒绝', name
         try:
             now = datetime.fromtimestamp(time.time()).astimezone()
-            if autonomy and topic in ('sleep', '睡眠') and (directory / metrics.DB_NAME).is_file():
+            if topic in ('sleep', '睡眠') and (directory / metrics.DB_NAME).is_file():
                 from veil.life.life_care import review_summary
 
                 summary = review_summary(directory, args, now)

@@ -71,7 +71,7 @@ def read_activity(chat, args):
     name = 'my_log'
     if isinstance(args, dict) and args.get('view') == 'alarms' and chat.autonomy_controller and not chat.turn.dream:
         alarms = {alarm['alarm_id']: alarm for alarm in chat.autonomy_controller._pending_alarms()}
-        return directory_page(args, 'alarms', list(alarms), alarms.get, ('alarm_id', 'at', 'reason'))
+        return directory_page(args, 'alarms', list(alarms), alarms.get, ('alarm_id', 'at', 'reason', 'ref'))
     if isinstance(args, dict) and args.get('view') == 'current':
         if not chat.turn.autonomy or chat.turn.dream or not chat.bg or not chat.bg.run_id:
             return 'No current wake.', '被拒绝', name

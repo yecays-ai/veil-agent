@@ -504,6 +504,102 @@ class FreeReplyTests(ChatTestCase):
         self.assertEqual(chat_cadence.reply_later(chat, cancel)[1], '被拒绝')
         self.assertEqual([r['id'] for r in chat_cadence._pending_reply_later(chat)], [second['id']])
 
+    def test_one_immediate_reply_keeps_siblings_and_can_add_a_followup(self):
+        model, seen = _model_script(
+            _tool_message(('a', 'reply_later', dict(minutes=5, note='food')),
+                          ('b', 'reply_later', dict(minutes=6, note='game')),
+                          ('wait', 'stay_silent', {})),
+            _tool_message(('c', 'reply_later', dict(minutes=8, note='bus'))), _text_message('Now.'))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat.send('Both', message_id='both')
+        chat_cadence.request_reply(chat, {}, Mock())
+        names = {schema['function']['name'] for schema in seen[1][1]}
+        self.assertIn('reply_later', names)
+        self.assertNotIn('stay_silent', names)
+        pending = chat_cadence._pending_reply_later(chat)
+        self.assertEqual([row['note'] for row in pending], ['food', 'bus'])
+
+    def test_request_reply_keeps_an_explicit_reschedule(self):
+        self.seed_due_reply_later()
+        model, _ = _model_script(_tool_message(('edit', 'reply_later', dict(id='rl-1', minutes=10))),
+                                 _text_message('Now.'))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat_cadence.request_reply(chat, {}, Mock())
+        row, = chat_cadence._pending_reply_later(chat)
+        self.assertEqual(row['id'], 'rl-1')
+        self.assertFalse(row['due'].startswith('2020'))
+
+    def test_regenerated_answer_keeps_its_side_reminder_across_restart(self):
+        model, _ = _model_script(_text_message('old'),
+                                 _tool_message(('a', 'reply_later', dict(minutes=3, note='food'))),
+                                 _text_message('new'), _text_message('Arrived?'))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat.send('meal', message_id='meal')
+        chat.send(**processing.prepare_regeneration(chat, processing.latest_reply_message_id(chat)))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        due, = chat_cadence._pending_reply_later(chat)
+        self.assertNotIn('regenerate', due)
+        chat_cadence.reply_later_due(chat, due, Mock())
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['meal', 'new', 'Arrived?'])
+
+    def test_game_can_renew_by_due_id_or_same_arguments(self):
+        from datetime import datetime, timedelta
+
+        for by_id in (True, False):
+            args = dict(minutes=3, note='check game', ref='garden:table')
+            model, _ = _model_script(_tool_message(('first', 'reply_later', args)), _text_message('Okay.'))
+            chat = Chat(self.cfg, self.store, Budget(self.store), model)
+            chat.send('game', message_id='game' + str(by_id))
+            with patch.object(chat_cadence, 'datetime', wraps=datetime) as clock:
+                clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=4)
+                due = chat.claim_due_reply_later()
+            renewal = dict(id=due['id'], minutes=3) if by_id else args
+            chat.model, _ = _model_script(_tool_message(('renew', 'reply_later', renewal),
+                                                         ('wait', 'stay_silent', {})))
+            chat_cadence.reply_later_due(chat, due, Mock())
+            new, = chat_cadence._pending_reply_later(chat)
+            self.assertNotEqual(new['id'], due['id'])
+            self.assertEqual((new['ref'], new['note'], new['depth']), ('garden:table', 'check game', 2))
+            chat_cadence.cancel_reply_later(chat)
+
+    def test_sticky_directory_and_link_show_revision_without_unsolicited_content(self):
+        model, seen = _model_script(_text_message('Hi.'))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        life = chat.life_records
+        row = life.write(dict(kind='sticky', content='fridge secret'), 'user')
+        chat.send('hello', message_id='hello')
+        self.assertIn(row['id'], str(seen[0][0]))
+        self.assertNotIn('fridge secret', str(seen[0][0]))
+        ref = dict(ref='life:' + row['id'])
+        before = json.loads(chat_cadence.describe_followup(chat, ref))['current']
+        self.assertEqual(before['kind'], 'sticky')
+        revisions = {}
+        life.invoke(dict(action='list', kind='sticky'), revisions=revisions)
+        life.write(dict(row, content='changed'), 'user', expected_revision=row['revision'])
+        after = json.loads(chat_cadence.describe_followup(chat, ref))['current']
+        self.assertGreater(after['revision'], before['revision'])
+        self.assertEqual(life.invoke(dict(action='reply', id=row['id'], content='old'), revisions=revisions)[1], '被拒绝')
+
+    def test_task_and_thought_references_survive_restart_and_task_completion(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        idea = chat.thoughts.invoke(dict(action='create', text='a surprise', keep=True))[0].split()[1]
+        task = dict(action='create', title='gift', goal='make it', thought_id=idea, waiting_for='paper')
+        self.assertEqual(chat.long_tasks.invoke('quest_update', task)[1], '成功')
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        key, = chat.long_tasks.read_all()
+        from veil.chat.reply_text import manage_thought
+        self.assertIn(key, manage_thought(chat, dict(action='detail', thought_id=idea))[0])
+
+        def linked(ref):
+            return json.loads(chat_cadence.describe_followup(chat, dict(ref=ref)))
+        self.assertEqual(linked('thought:' + idea)['tasks'][key], 'active')
+        self.assertEqual(linked('task:' + key)['current']['waiting_for'], 'paper')
+        chat.long_tasks.invoke('quest_update', dict(action='update', task_id=key, status='completed',
+                                                   progress_update='card made'))
+        done = linked('task:' + key)['current']
+        self.assertEqual((done['thought_id'], done['completion_evidence']), (idea, 'card made'))
+        self.assertEqual(linked('thought:' + idea)['open_idea'], 'a surprise')
+
     def test_second_postponement_succeeds_without_chat_error(self):
         model = Mock(side_effect=[
             (_tool_message(('first', 'reply_later', {'minutes': 5, 'note': 'first'}), ('wait', 'stay_silent', {})), 10, 2, 0),

@@ -80,7 +80,10 @@ def manage_thought(chat, arguments):
     source = None if chat.turn.autonomy else chat.turn.request_id
     if source:
         chat.turn.thought_sources.add(source)
-    result = chat.thoughts.invoke(arguments, sources=chat.turn.thought_sources, source=source)
+    tasks = None
+    if isinstance(arguments, dict) and arguments.get('action') == 'detail' and chat.task_tools_enabled:
+        tasks = chat.long_tasks.for_thought(arguments.get('thought_id'))
+    result = chat.thoughts.invoke(arguments, sources=chat.turn.thought_sources, source=source, tasks=tasks)
     if source and result[1] == '成功' and arguments.get('action') == 'create':
         chat.turn.created_idea = True
     return result
