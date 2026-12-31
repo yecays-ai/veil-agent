@@ -77,8 +77,8 @@ class ScheduledAutonomyCloseoutTests(unittest.TestCase):
             self.assertTrue(live["activity_enabled"])
             capabilities = chat_tools.current_capability_snapshot(chat, chat_tools.current_request_tool_schemas(chat))
             self.assertIn("- Available:", capabilities)
-            for name in ("quest_check", "quest_update", "patch_notes",
-                         "my_log", "dig_back", "thought"):
+            self.assertNotIn("patch_notes", capabilities)
+            for name in ("quest_check", "quest_update", "my_log", "dig_back", "thought"):
                 self.assertIn(name, capabilities)
             self.assertIn("- Direct use: set_my_alarm, adjust_my_clock.", capabilities)
             self.assertTrue(live["next_wake_at"])

@@ -60,6 +60,7 @@ from veil.core.facts import (
 from veil.core.facts import (
     request_byte_size as request_byte_size,
 )
+from veil.core.facts import tool_fact_rows
 from veil.core.model_client import make_model as make_model
 from veil.core.model_routing import ModelRouter
 from veil.core.model_settings import SettingsError
@@ -536,7 +537,12 @@ class Chat:
         if persist_user and not (autonomy or message_id or user_events or regeneration_parent_message_id or retry_batch):
             message_id = uuid.uuid4().hex
         received, stamp = processing.incoming_times(self, message_id, user_events)
-        context.tool_schema = chat_tools.current_request_tool_schemas(self)
+        if autonomy and retry_of_request_id and self.bg and self.bg.run_id:
+            rows = self.store.read_incremental(f'{self.cfg.id}/tools.jsonl')
+            context.resumed_tools = list(tool_fact_rows(
+                r for r in rows if isinstance(r, dict) and r.get('autonomy_run_id') == self.bg.run_id))
+        context.tool_steps = max(0, chat_tools.tool_step_limit(self) - len(context.resumed_tools))
+        context.tool_schema = chat_tools.current_request_tool_schemas(self, context.tool_steps)
         facts = prepare_request(
             self, context, text, stamp=stamp, persist_user=persist_user, system_event=system_event,
             reaction_notice=reaction_notice, extra_context=extra_context, media=media, message_id=message_id,

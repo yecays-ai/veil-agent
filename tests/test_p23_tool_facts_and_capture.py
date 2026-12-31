@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,8 +12,9 @@ from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat import bubbles, message_actions, processing
 from veil.chat import tool_dispatch as chat_dispatch
 from veil.chat.attachment_utils import CapturePayload, CaptureToolResult
-from veil.chat.chat_search import search_tool_history
+from veil.chat.chat_search import query_chat_history, search_tool_history
 from veil.chat.stickers import StickerLibrary
+from veil.core.facts import ToolHistory, tool_fact_rows, wrap_untrusted_tool_data
 from veil.core.veil_agent import (
     Budget,
     Chat,
@@ -173,7 +175,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         self.assertTrue(any('已提交一次打印' in str(x) for x in outputs))
         self.assertEqual(notices[0]['print_proof_id'], proof)
         self.assertIn(uri, str(model.call_args_list[1]))
-        self.assertIn(proof, search_tool_history(self.store.read('test/tools.jsonl'), submit, [],
+        self.assertIn(proof, search_tool_history(ToolHistory.read(self.store, 'test'), submit, [],
                                                 sanitize=safe_tool_activity_detail, wrap_result=str))
 
     def test_recent_print_original_is_private_and_rolls_with_chat(self):
@@ -303,7 +305,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
             'state': '成功', 'tool_target': f'url={url}',
         })
         outputs = (recent_tool_facts_context(self.store.read_tail('test/tools.jsonl', 400)),
-                   search_tool_history(self.store.read('test/tools.jsonl'), tool, [],
+                   search_tool_history(ToolHistory.read(self.store, 'test'), tool, [],
                                        sanitize=safe_tool_activity_detail, wrap_result=lambda text: text))
         for output in outputs:
             self.assertIn('https://example.invalid/report', output)
@@ -473,6 +475,82 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         self.assertIn('target: other | status: failed', facts)
         self.assertEqual(len(self.store.read('test/tools.jsonl')), 3)
 
+    def test_saved_calls_follow_appends_late_verification_and_file_replacement(self):
+        path = 'test/tools.jsonl'
+        pending = dict(request_id='one', call_id='a', tool='fixture', state='进行中', tool_target='first')
+        self.store.append(path, pending)
+        self.store.append(path, dict(pending, request_id='two', state='成功', tool_target='second'))
+        self.store.append(path, dict(tool='legacy', state='成功'))
+        old = ToolHistory.read(self.store, 'test')
+        self.store.append(path, dict(pending, state='已核实执行', verified_by='user'))
+        self.store.append(path, dict(pending, state='成功', result_state='已截断'))
+        latest = ToolHistory.read(self.store, 'test')
+        self.assertTrue(old.outcome(('one', 'a'))[1])
+        self.assertEqual(latest.outcome(('one', 'a'))[0]['state'], '已核实执行')
+        self.assertEqual(list(latest.newest()), list(tool_fact_rows(self.store.read(path), newest_first=True)))
+        self.assertEqual([r.get('tool_target') for r, _ in latest.newest()], [None, 'second', 'first'])
+        self.store.remove_records(path, {0, 3, 4})
+        self.assertEqual([r['tool'] for r, _ in ToolHistory.read(self.store, 'test').newest()], ['legacy', 'fixture'])
+        self.assertEqual(len(list(latest.newest())), 3)
+
+    def test_warm_lookup_only_groups_the_appended_rows(self):
+        from veil.core import facts
+
+        path = self.store.root / 'test/tools.jsonl'
+        path.parent.mkdir(exist_ok=True)
+        line = json.dumps(dict(tool='legacy', state='成功')) + '\n'
+        path.write_text(line * 1000, encoding='utf-8')
+        ToolHistory.read(self.store, 'test')
+        self.store.append('test/tools.jsonl', dict(tool='latest', state='成功'))
+        with patch.object(facts, '_tool_call_key', wraps=facts._tool_call_key) as key:
+            row, _ = next(ToolHistory.read(self.store, 'test').newest())
+            self.assertEqual(row['tool'], 'latest')
+            self.assertLessEqual(key.call_count, 2)
+        with path.open('a', encoding='utf-8') as out:
+            out.write(line.rstrip())
+        for _ in range(2):
+            self.assertEqual(len(list(ToolHistory.read(self.store, 'test').newest())), 1002)
+
+    def test_history_rejects_bad_filters_but_accepts_an_empty_result(self):
+        chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
+        for args, state in [
+            (dict(tool='*', since='bad'), '被拒绝'), (dict(tool=' '), '被拒绝'),
+            (dict(tool='*', since='2026-11-05', until='2026-11-04'), '被拒绝'),
+            ({}, '被拒绝'), (dict(since='2026-1-01'), '被拒绝'),
+            (dict(since=20261105), '被拒绝'), (dict(since='2026-11-05junk'), '被拒绝'),
+            (dict(keywords=['badge'], since='nonsense'), '被拒绝'),
+            (dict(since='2026-11-05', until='2026-11-04'), '被拒绝'),
+            (dict(tool='*', keywords=24), '被拒绝'), (dict(keywords=['badge', 1]), '被拒绝'),
+            (dict(tool='*', message_id='chat:a'), '被拒绝'),
+            (dict(tool='never_used'), '成功'), (dict(keywords=['never_used']), '成功'),
+        ]:
+            call = self.tool_call('dig_back', json.dumps(args))
+            result = chat_dispatch._execute_tool_call(chat, call, 'now', 'query', False)
+            self.assertEqual(result.state, state, args)
+
+    def test_tool_history_pages_same_day_and_keeps_cursor_after_append(self):
+        chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
+        for i in range(8):
+            self.store.append('test/tools.jsonl', dict(request_id=f'r{i}', call_id='c', tool='read_notes',
+                time='2026-11-02T12:00:00+00:00', state='成功', tool_target='notes.txt', detail=f'fixture-{i} ' + '字' * 180))
+        args = dict(tool='read_notes', since='2026-11-02', until='2026-11-02')
+        seen = []
+        for n in range(8):
+            page, state = query_chat_history(chat, args, wrap_untrusted_tool_data)
+            self.assertEqual(state, '成功')
+            self.assertLessEqual(len(page.encode()), 500)
+            seen.extend(re.findall(r'fixture-(\d+)', page))
+            if not (after := re.search(r'next_after: "([^"]*)"', page)[1]):
+                break
+            if n == 0:
+                self.store.append('test/tools.jsonl', dict(request_id='new', call_id='c', tool='read_notes',
+                    time='2026-11-02T12:00:01+00:00', state='成功', detail='fixture-new'))
+            args['after'] = after
+        self.assertEqual(seen, [str(i) for i in reversed(range(8))])
+        args['after'] = 'bad'
+        _, state = query_chat_history(chat, args, wrap_untrusted_tool_data)
+        self.assertEqual(state, '被拒绝')
+
     def test_chat_can_query_old_tool_outcomes_without_using_the_tool_again(self):
         def saved(call, state, **extra):
             self.store.append('test/tools.jsonl', {
@@ -493,9 +571,19 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
                                                   'call_id': f'filler:{index}'})
         chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
         self.assertNotIn('garden_reply', recent_tool_facts_context(self.store.read_tail('test/tools.jsonl', 400)))
-        result = chat_dispatch._execute_tool_call(chat,
-            self.tool_call('dig_back', '{"tool":"garden_reply","since":"2026-11-02","until":"2026-11-02"}'),
-            'now', 'query', False)
+        args = dict(tool='garden_reply', since='2026-11-02', until='2026-11-02')
+        pages = []
+        for i in range(5):
+            result = chat_dispatch._execute_tool_call(chat, self.tool_call('dig_back', json.dumps(args)),
+                                                       'now', f'query{i}', False)
+            self.assertEqual(result.state, '成功')
+            page = result.result
+            self.assertLessEqual(len(page.encode()), 500)
+            pages.append(page)
+            if not (cursor := re.search(r'next_after: "([^"]*)"', page)[1]):
+                break
+            args['after'] = cursor
+        result = SimpleNamespace(result='\n'.join(pages))
         self.assertIn('thread_id=4 | result: floor=7', result.result)
         self.assertIn('status: succeeded', result.result)
         self.assertIn('status: unconfirmed | target: thread_id=5', result.result)

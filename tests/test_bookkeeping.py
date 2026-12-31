@@ -32,6 +32,13 @@ class BookkeepingTests(unittest.TestCase):
         call = _call(name, args, call_id or name)
         return _execute_tool_call(chat, call, 'request', call.id, autonomy, offered=tool_schemas(chat, full=True))
 
+    def test_add_transaction_names_missing_fields_without_writing(self):
+        for fields, missing in [({}, 'data'), ({'data': {'title': 'Tea'}}, 'amount_cents')]:
+            result = self.tool('ledger', dict(action='add_transaction', **fields))
+            self.assertEqual(result.state, '被拒绝')
+            self.assertIn(missing, result.result)
+        self.assertEqual(self.api()['transactions'], [])
+
     def test_autonomous_comment_is_separate_from_money_and_owner_note(self):
         tx = dict(title='Tea', category='daily', type='expense', amount_cents=900, memberId='lan',
                   dateKey='2026-12-24', timeLabel='12:00', note='my note')

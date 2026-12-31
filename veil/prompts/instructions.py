@@ -67,6 +67,8 @@ def save_page(chat, body):
         raise UserError('缺少条目编号。')
     target = prompts.store()
     if entry_id.startswith(TOOL_ID_PREFIX) and entry_id not in registry.BY_ID:
+        if chat is None or entry_id not in {row['id'] for row in _tool_rows(chat)}:
+            raise UserError('当前没有该工具。')
         target = prompts.tools()
         entry_id = entry_id[len(TOOL_ID_PREFIX):]
     if body.get('action') == 'reset':

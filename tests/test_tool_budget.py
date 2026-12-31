@@ -142,7 +142,7 @@ tool_groups = [{groups}]
     def test_manifest_reads_do_not_block_retry_and_checkup_only_writes_on_append(self):
         from veil.tools.tool_facts import requires_replay_guard
 
-        for name in ('profile_sheet', 'patch_notes'):
+        for name in ('profile_sheet', 'my_log'):
             self.assertFalse(requires_replay_guard(name, {}, None))
         for action in ('read', 'list', 'append'):
             self.assertEqual(requires_replay_guard('memory_checkup', dict(action=action), None), action == 'append')

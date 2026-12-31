@@ -251,7 +251,7 @@ class ModelSettingsTests(unittest.TestCase):
         reasoning = {'type': 'reasoning', 'id': 'rs_1', 'summary': [], 'encrypted_content': 'opaque-fixture'}
         later_reasoning = {'type': 'reasoning', 'id': 'rs_2', 'summary': [], 'encrypted_content': 'opaque-later'}
         lookup = {'type': 'function_call', 'id': 'fc_1', 'call_id': 'call_1',
-                  'name': 'patch_notes', 'arguments': '{}', 'status': 'completed'}
+                  'name': 'my_log', 'arguments': '{"view":"capabilities"}', 'status': 'completed'}
 
         def transport(request):
             self.assertEqual(request.url.path, '/v1/responses')
@@ -286,7 +286,7 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertNotIn('previous_response_id', second)
         self.assertEqual(len(snapshots['steps']), 2)
         self.assertEqual(store.read('test/context-log.jsonl')[-1]['cached_tokens'], 40)
-        self.assertTrue(any(t['name'] == 'patch_notes' for t in first['input'][-1]['tools']))
+        self.assertTrue(any(t['name'] == 'my_log' for t in first['input'][-1]['tools']))
         self.assertEqual(second['tool_choice'], 'none')
         items = second['input']
         idx = items.index(reasoning)

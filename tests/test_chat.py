@@ -2073,8 +2073,6 @@ class ChatTests(unittest.TestCase):
 
         self.assertEqual(reply, 'A fictional reply')
         self.model.assert_called_once()
-        # send_message, recall_message, card_action, stay_silent, reply_later, capability_history,
-        # autonomy_history, search_chat_history, thought and the two long-task tools sit beside the authorized ones.
         offered = {item['function']['name'] for item in chat_tools.tool_schemas(chat)}
         self.assertTrue(set(names) <= offered)
         self.assertIn('nudge', offered)

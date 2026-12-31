@@ -424,16 +424,13 @@ def tool_display_state(row):
     return row.get('state')
 
 
-def tool_call_groups(rows, legacy_id=None):
-    calls = {}
-    for index, row in enumerate(rows):
-        if not isinstance(row, dict) or not isinstance(row.get('tool'), str) or not row['tool']:
-            continue
-        call_id = row.get('call_id')
-        if not isinstance(call_id, str) or not call_id:
-            call_id = legacy_id(row) if legacy_id else index
-        calls.setdefault((row.get('request_id'), call_id), []).append(row)
-    return calls.items()
+def _tool_call_key(row, index, legacy_id=None):
+    if not isinstance(row, dict) or not isinstance(row.get('tool'), str) or not row['tool']:
+        return None
+    call_id = row.get('call_id')
+    if not isinstance(call_id, str) or not call_id:
+        call_id = legacy_id(row) if legacy_id else index
+    return row.get('request_id'), call_id
 
 
 def tool_call_outcome(rows):
@@ -457,21 +454,57 @@ def tool_call_outcome(rows):
     return outcome, not terminal
 
 
-def tool_fact_rows(rows):
+def tool_fact_rows(rows, *, newest_first=False):
     """Pair start and outcome; keep pre-execution metadata when the outcome is absent."""
-    for _, call in tool_call_groups(rows):
-        outcome, orphaned = tool_call_outcome(call)
+    history = ToolHistory(rows)
+    for key in reversed(history.calls) if newest_first else history.calls:
+        outcome, orphaned = history.outcome(key)
         if outcome:
             yield outcome, orphaned
 
 
+class ToolHistory:
+    """A snapshot of the append-only ledger. Keep row positions, never a second copy of the receipts."""
+
+    @classmethod
+    def read(cls, store, character):
+        with store.mutex:
+            ledger, extra = store.incremental_state(f'{character}/tools.jsonl')
+            rows = ledger['rows'] if ledger else []
+            # An unterminated last line can still change. Never cache it.
+            return cls(rows + extra) if extra else cls(rows, ledger)
+
+    def __init__(self, rows, ledger=None, *, legacy_id=None):
+        self.rows = rows if isinstance(rows, (list, tuple)) else list(rows)
+        self.end, self.legacy_id = len(self.rows), legacy_id
+        start, self.calls = ledger.get('tool_calls', (0, {})) if ledger else (0, {})
+        for i in range(start, self.end):
+            if key := _tool_call_key(self.rows[i], i, legacy_id):
+                self.calls.setdefault(key, []).append(i)
+        if ledger is not None:
+            ledger['tool_calls'] = self.end, self.calls
+
+    def outcome(self, key):
+        # Other readers may have indexed later confirmations since this snapshot was taken.
+        return tool_call_outcome(self.rows[i] for i in self.calls.get(key, ()) if i < self.end)
+
+    def newest(self, *, before=None, indexed=False):
+        for i in reversed(range(self.end if before is None else before)):
+            key = _tool_call_key(self.rows[i], i, self.legacy_id)
+            if key and self.calls[key][0] == i:
+                row, orphaned = self.outcome(key)
+                if row:
+                    yield (i, row, orphaned) if indexed else (row, orphaned)
+
+
 def activity_deliveries(store, cfg, rows):
-    return project_activity_rows(rows, lambda name: store.read_incremental(f'{cfg.id}/{name}'))
+    return project_activity_rows(rows, lambda: store.read_incremental(f'{cfg.id}/chat.jsonl'),
+                                 lambda: ToolHistory.read(store, cfg.id))
 
 
-def project_activity_rows(rows, read_ledger):
+def project_activity_rows(rows, read_chat, read_tools):
     """Resolve outcomes only against the matching message or call receipt."""
-    resolve, outcomes = None, None
+    resolve, history = None, None
     for source in rows:
         if not isinstance(source, dict):
             yield source
@@ -485,14 +518,13 @@ def project_activity_rows(rows, read_ledger):
             if item.get('queued_ids'):
                 queued = True
                 if resolve is None:
-                    resolve = queued_delivery(read_ledger('chat.jsonl'))
+                    resolve = queued_delivery(read_chat())
                 row['tools'][i] = resolve(run_id, item)
             elif item.get('state') in (*UNCONFIRMED_STATES, '待确认') and item.get('request_id') and item.get('call_id'):
-                if outcomes is None:
-                    outcomes = {(r.get('request_id'), r.get('call_id')): r
-                                for r, orphaned in tool_fact_rows(read_ledger('tools.jsonl')) if not orphaned}
-                result = outcomes.get((item['request_id'], item['call_id']))
-                if result and result.get('autonomy_run_id') == run_id:
+                if history is None:
+                    history = read_tools()
+                result, orphaned = history.outcome((item['request_id'], item['call_id']))
+                if not orphaned and result.get('autonomy_run_id') == run_id:
                     state = tool_display_state(result)
                     if state in ('成功', '已核实执行', '已核实未执行'):
                         row['tools'][i] = {**item, **autonomy_tool_refs(result), 'state': state}
@@ -663,6 +695,23 @@ def long_task_rows(document):
     return rows
 
 
+def date_range(start, end):
+    def day(value):
+        if value in (None, ''):
+            return None
+        if not isinstance(value, str) or len(value) != 10:
+            raise ValueError
+        return datetime.strptime(value, '%Y-%m-%d').date()
+
+    try:
+        first, last = day(start), day(end)
+        if first and last and first > last:
+            raise ValueError
+        return first, last
+    except ValueError:
+        raise UserError('Use an ordered, inclusive date range YYYY-MM-DD.') from None
+
+
 def activity_history(store, cfg, count=3, query='', *, view='recent', after='', created_from='', created_to='',
                      activity_id='', offset=0, version='', limit=None, result_limit=8192, pending_ids=None,
                      include_unconfirmed=False):
@@ -671,14 +720,7 @@ def activity_history(store, cfg, count=3, query='', *, view='recent', after='', 
         raise UserError('count must be a positive integer.')
     if not all(isinstance(v, str) for v in (query, after, created_from, created_to, activity_id, version)):
         raise UserError('Use text/date filters and a valid cursor or activity ID.')
-    try:
-        for date in (created_from, created_to):
-            if date and (len(date) != 10 or datetime.strptime(date, '%Y-%m-%d').date().isoformat() != date):
-                raise ValueError
-        if created_from and created_to and created_from > created_to:
-            raise ValueError
-    except ValueError:
-        raise UserError('Use an inclusive date range YYYY-MM-DD.') from None
+    date_range(created_from, created_to)
     rows = {r['started_at']: r for r in store.read_incremental(f'{cfg.id}/autonomy.jsonl')
             if isinstance(r, dict) and r.get('started_at') and visible_activity(r)}
     # An exact existing query is still a detail lookup, not a large implicit history dump.

@@ -405,21 +405,22 @@ def execute(chat, body=None, *, actor='user', record_id=None):
     return result
 
 
+TRANSACTION_FIELDS = ['title','memberId','type','amount_cents','dateKey','timeLabel','category']
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'ledger','description':'Real ledger. Known amounts only. View or comment once by id. Budgets always current. lan=user, peter=role.',
+    'name':'ledger','description':'Shared ledger. View or comment once by id. Filters affect history/totals, not current budgets. Known real amounts only (lan=user, peter=character). No virtual allowance or API fees.',
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction','comment']},
         'memberId':{'type':'string','enum':['lan','peter']},
         'id':{'type':'string','maxLength':120}, 'comment':{'type':'string','maxLength':240},
         'month':{'type':'string','description':'YYYY-MM or current.'},
         'offset':{'type':'integer','minimum':0},
-        'data':{'type':'object','properties':{
+        'data':{'type':'object','description':'Required for add_transaction.','properties':{
             'title':{'type':'string'},'memberId':{'type':'string','enum':['lan','peter']},
             'type':{'type':'string','enum':['expense','income']},'category':{'type':'string'},
             'amount_cents':{'type':'integer'},'dateKey':{'type':'string'},'timeLabel':{'type':'string'},
             'note':{'type':'string'},'accountId':{'type':'string','description':'Default Alipay.'},
             'isShared':{'type':'boolean'},
-        },'required':['title','memberId','type','amount_cents','dateKey','timeLabel','category'],
+        },'required':TRANSACTION_FIELDS,
         'additionalProperties':False},
     },'required':['action'],'additionalProperties':False}
 }}
@@ -440,8 +441,13 @@ def period_keys(state):
 
 
 def invoke(chat, args, record_id):
-    if isinstance(args, dict) and args.get('action') == 'add_transaction' and not record_id:
-        record_id = uuid4().hex
+    if isinstance(args, dict) and args.get('action') == 'add_transaction':
+        data = args.get('data')
+        require(isinstance(data, dict), 'add_transaction requires a data object.')
+        missing = [key for key in TRANSACTION_FIELDS if key not in data]
+        if missing:
+            raise ToolRejected('Missing fields in data: ' + ', '.join(missing))
+        record_id = record_id or uuid4().hex
     result = execute(chat, args, actor='character', record_id=record_id)
     result.pop('wallet')
     if args['action'] == 'comment' or (args['action'] == 'view' and 'id' in args):

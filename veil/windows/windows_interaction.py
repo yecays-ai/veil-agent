@@ -75,11 +75,12 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
              'observe': _OBSERVE_PROP},
             ('app_id', 'window_id', 'action')),
     local_tool('poke_canvas',
-            'Draw or click with the mouse on an active, allowlisted window canvas (such as Paint), or save the canvas directly to your Lab. Actions: click at (x, y); drag from (x, y) to (to_x, to_y); stroke along points [[x1, y1], [x2, y2], ...] or strokes [[[x, y], ...], ...]; save_to_lab saves the canvas as PNG into Lab (e.g. lab_path="drawings/sun.png"). All coordinates are strictly verified to stay within window client area. Stops immediately if the user moves the mouse or hits the keyboard.',
+            'Active allowlisted canvas only. Click at (x,y), drag to (to_x,to_y), draw points [[x,y],...] '
+            'or strokes [[[x,y],...],...], or save PNG to lab_path. Client bounds checked. '
+            'User mouse or keyboard input stops drawing.',
             {'app_id': {'type': 'string', 'description': 'Exact id from allowlisted or discovered apps (e.g. mspaint).'},
              'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
-             'action': {'type': 'string', 'enum': ['click', 'drag', 'stroke', 'save_to_lab'],
-                        'description': 'Canvas action to perform: click, drag, stroke, or save_to_lab.'},
+             'action': {'type': 'string', 'enum': ['click', 'drag', 'stroke', 'save_to_lab']},
              'x': {'type': 'integer', 'description': 'Starting X pixel inside window client bounds.'},
              'y': {'type': 'integer', 'description': 'Starting Y pixel inside window client bounds.'},
              'to_x': {'type': 'integer', 'description': 'Ending X pixel for drag inside window client bounds.'},

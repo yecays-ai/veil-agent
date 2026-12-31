@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.core.agent_types import UserError
+from veil.core.capability_state import capability_record
 from veil.core.facts import (
     activity_actions,
     activity_history,
@@ -69,10 +70,16 @@ def wake_quota_fact(chat):
 
 def read_activity(chat, args):
     name = 'my_log'
-    if isinstance(args, dict) and args.get('view') == 'alarms' and chat.autonomy_controller and not chat.turn.dream:
+    if not isinstance(args, dict):
+        return 'Choose a my_log view.', '被拒绝', name
+    view = args.get('view', 'detail' if args.get('activity_id') else 'recent')
+    if view == 'capabilities' and not chat.turn.dream:
+        record = capability_record(chat.store.root / chat.cfg.id / 'capabilities.json')
+        return record or 'No capability changes are recorded yet.', '成功', name
+    if view == 'alarms' and chat.autonomy_controller and not chat.turn.dream:
         alarms = {alarm['alarm_id']: alarm for alarm in chat.autonomy_controller._pending_alarms()}
         return directory_page(args, 'alarms', list(alarms), alarms.get, ('alarm_id', 'at', 'reason', 'ref'))
-    if isinstance(args, dict) and args.get('view') == 'current':
+    if view == 'current':
         if not chat.turn.autonomy or chat.turn.dream or not chat.bg or not chat.bg.run_id:
             return 'No current wake.', '被拒绝', name
         key = chat.bg.run_id
@@ -81,14 +88,13 @@ def read_activity(chat, args):
         if state != '成功':
             return page, state, name
         return wrap_untrusted_tool_data('host_output', prompts.text('safety.untrusted_host_output'), page), state, name
-    if not isinstance(args, dict) or args.get('view', 'recent') not in ('recent', 'directory', 'detail', 'wakes_today', 'today_stats'):
-        return 'Choose directory, detail, recent, wakes_today or today_stats.', '被拒绝', name
-    if args.get('view') == 'wakes_today':
+    if view == 'wakes_today':
         return wake_quota_fact(chat) or 'The wake count is unavailable here.', '成功', name
-    if args.get('view') == 'today_stats':
+    if view == 'today_stats':
         rows = chat.store.read_incremental(f'{chat.cfg.id}/autonomy.jsonl')
         return json.dumps(daily_activity_stats(rows), ensure_ascii=False), '成功', name
-    view = args.get('view', 'detail' if args.get('activity_id') else 'recent')
+    if view not in ('recent', 'directory', 'detail'):
+        return 'Choose a view offered by my_log.', '被拒绝', name
     try:
         pending_only = args.get('pending_only', False)
         if type(pending_only) is not bool or (pending_only and not chat.turn.dream):

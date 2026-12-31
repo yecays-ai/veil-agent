@@ -45,6 +45,7 @@ from veil.persona.background import append_context_log
 from veil.system.request_snapshots import TurnSnapshots
 from veil.tools.host_turn import execution_task
 from veil.tools.tool_access import valid_call_ids
+from veil.tools.tool_groups import EXPAND_TOOL_NAME
 
 MAX_THOUGHT_CHARS = 8000
 TOOL_CLOSING = {'role': 'system', 'content': 'Tool steps are finished. No more tools are available this turn.'}
@@ -96,18 +97,17 @@ class ToolTurn:
         self.tools_enabled = chat.turn_tool_mode
         self.background = chat.bg if self.turn.autonomy else None
         self.snapshots = TurnSnapshots(chat, context, self.turn.request_id, kind)
-        self.journal = TurnJournal(chat, context.current_text, retry_of_request_id)
+        self.journal = TurnJournal(chat, context, retry_of_request_id)
         context.bind_tool_loop(self.journal)
         self.messages = context.messages
         self.read_receipts, self.profile_versions, self.chat_versions = {}, {}, {}
         self.read_offsets = {}
         _bind_voice_delivery(self.messages, context.rows)
-        self.autonomy_tool_limit, self.max_steps = (
-            chat_tools._tool_step_limits(chat, self.turn.autonomy) if self.tools_enabled else (0, float('inf'))
-        )
+        self.max_steps = context.tool_steps + 1
+        self.wake_calls_left = context.tool_steps
         self.offered = self.pending_steer = None
         self.final = ''
-        self.snapshot_step_no, self.autonomy_tool_steps = 0, self.journal.resumed_steps
+        self.snapshot_step_no = 0
         self.seen_results, self.repeats = set(), 0
         if not self.turn.dream:
             self.turn.next_reservation = self.turn.request_id
@@ -231,8 +231,11 @@ class ToolTurn:
             return True
         return False
 
-    def _next_step_tools(self, step):
-        return chat_tools.tool_schemas(self.chat) if self.tools_enabled and step + 1 < self.max_steps - 1 else None
+    def _step_tools(self, step, pending=0):
+        remaining = self.max_steps - step - 1
+        if self.turn.autonomy:
+            remaining = min(remaining, self.wake_calls_left - pending)
+        return chat_tools.current_request_tool_schemas(self.chat, remaining) or None
 
     def _reserve_next_step(self, tools):
         self.turn.next_reservation = self.chat.model_router.reserve_for_turn(
@@ -241,7 +244,7 @@ class ToolTurn:
 
     def _try_reserve(self, step):
         try:
-            self._reserve_next_step(self._next_step_tools(step))
+            self._reserve_next_step(self._step_tools(step + 1))
             return True
         except BudgetExceeded:
             return False
@@ -259,15 +262,15 @@ class ToolTurn:
                 break
             if self._yielded('Autonomous activity stopped before this tool step.'):
                 break
-            if self.turn.autonomy and self.tools_enabled and self.autonomy_tool_steps >= self.autonomy_tool_limit:
+            if self.turn.autonomy and self.tools_enabled and self.wake_calls_left <= 0:
                 self.turn.autonomy_limit = 'steps'
                 if not step:
                     break
             closing = self.turn.closing_wake
-            offer_tools = self.tools_enabled and not closing and step < self.max_steps - 1
-            if offer_tools and self.turn.autonomy and (steered := self._claim_steer(wait=False)) is not None:
+            if (self.turn.autonomy and self.tools_enabled and not closing and step < self.max_steps - 1
+                    and (steered := self._claim_steer(wait=False)) is not None):
                 self._take_steer(steered)
-            self.offered = chat_tools.tool_schemas(self.chat) if offer_tools else None
+            self.offered = None if closing else self._step_tools(step)
             yield step
             if closing:
                 break
@@ -360,7 +363,7 @@ class ToolTurn:
                 if step + 1 >= self.max_steps:
                     raise RequestFailed('已保留补充，没有发送旧回复。')
                 if self.tools_enabled:
-                    self._reserve_next_step(self._next_step_tools(step))
+                    self._reserve_next_step(self._step_tools(step + 1))
                 return True
             if self._stopped_by_user():
                 return False
@@ -486,6 +489,9 @@ class ToolTurn:
         if refusal and not overflow:
             attempt.refuse(refusal)
             return None
+
+        if not refusal and attempt.offered_name == EXPAND_TOOL_NAME and next_offered is None:
+            refusal = 'No tool step remains to use an expanded group this turn.'
 
         source_read = attempt.name in ('recall', 'read_memory', 'memory_timeline') and callable(getattr(self.chat.memory, 'isolated_reads', None))
         sheet = attempt.name == 'profile_sheet'
@@ -633,8 +639,7 @@ class ToolTurn:
         first = attempts[0]
         route_change = (len(attempts) == 1 and first.offered_name == 'swap_brain' and isinstance(first.args, dict)
                         and first.args.get('action') in ('select', 'reset'))
-        closing = self.turn.autonomy and self.autonomy_tool_steps + len(attempts) >= self.autonomy_tool_limit
-        next_offered = None if closing else self._next_step_tools(step)
+        next_offered = self._step_tools(step + 1, pending=len(attempts))
         try:
             placeholders = self._stage_tool_batch(
                 message, next_offered, reserve=not (self.turn.dream or text_only or route_change))
@@ -667,12 +672,12 @@ class ToolTurn:
                 continue
             blocked = budget_refusal or (overflow if attempt.offered_name != 'bubble_up' else None)
             if self.turn.autonomy and not blocked:
-                if self.autonomy_tool_steps >= self.autonomy_tool_limit:
+                if self.wake_calls_left <= 0:
                     if placeholders:
                         self.messages.extend({**slot, 'content': 'Not run: tool limit reached.'}
                                              for slot in placeholders[idx:])
                     break
-                self.autonomy_tool_steps += 1
+                self.wake_calls_left -= 1
             attempt.prepare(self.chat)
             # A pause during an unassigned wake must stop pending writes, not private reflection.
             if self.background and attempt.replay_effect and attempt.name != 'thought':

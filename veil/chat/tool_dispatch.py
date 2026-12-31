@@ -270,7 +270,6 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
             role='glance' if (chat.bg and chat.bg.is_glance) else 'autonomy' if autonomy else 'peter',
             messages=messages, tools=offered, autonomy=chat.turn.autonomy, actual_model=chat.turn.actual_model,
             find_paused_task=chat.paused_tasks.find, hold=chat.turn.next_reservation),
-        'patch_notes': lambda: (chat_tools.capability_history_record(chat) or 'No capability changes are recorded yet.', '成功', name),
         'my_log': lambda: read_activity(chat, args),
         'beg_lan': lambda: approval_requests.request(chat, args),
         'thought': lambda: reply_text.manage_thought(chat, args),

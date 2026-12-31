@@ -30,7 +30,7 @@ GROUP_TOOL_NAMES = {
                                   'poke_canvas'}),
     'memory_admin': frozenset({'memory_checkup', 'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
     'lab': frozenset({'minime', 'mcp_local'}),
-    'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'decorate_chat'}),
+    'self': frozenset({'adjust_my_clock', 'card_action', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'decorate_chat'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
@@ -114,6 +114,14 @@ def schema_bytes(schema):
     return len(json.dumps(schema, ensure_ascii=False).encode())
 
 
+def _exceeds(sizes, limit):
+    for size in sizes:
+        limit -= size
+        if limit < 0:
+            return True
+    return False
+
+
 def grouped_schemas(schemas, configured, services, *, autonomy=False):
     """A service directory keeps all native tools discoverable without sending every definition."""
     groups = {}
@@ -123,33 +131,49 @@ def grouped_schemas(schemas, configured, services, *, autonomy=False):
         groups.setdefault(group, {})[name] = schema
     directories = {g for g, entries in groups.items() if g in GITHUB_GROUPS or
                    g and any(n.startswith('mcp__') for n in entries)
-                   and sum(map(schema_bytes, entries.values())) > BUDGET['group']}
+                   and _exceeds(map(schema_bytes, entries.values()), BUDGET['group'])}
     return groups, directories
 
 
-def expand_schema(hidden, *, directories, can_clear):
+_LABELS = {
+    'minime': ': delegate to a subagent',
+    'pocket': ': virtual allowance', 'ledger': ': shared accounts',
+    'rabbit_hole': ': web search', 'skim_page': ': read URL',
+}
+
+
+def expand_schema(hidden, *, directories, can_clear, remaining):
+    catalog = directories.intersection(hidden)
+    compact = _exceeds((len(n.encode()) + 2 for g in catalog for n in hidden[g]), BUDGET['tool'])
+
     def label(group):
         names = hidden[group]
-        if group in directories and len(names) == 1:
-            return f'{group} (select with tools: {next(iter(names))})'
-        description = f'{len(names)} selectable tools' if group in directories else ', '.join(
-            'minime: delegate to a subagent' if name == 'minime' else name for name in sorted(names))
+        if group not in catalog:
+            description = ', '.join(name + _LABELS.get(name, '') for name in sorted(names))
+        elif compact and len(names) > 1:
+            description = f'{len(names)} tools, search by query'
+        else:
+            description = 'select with tools: ' + ', '.join(sorted(names))
         return f'{group} ({description})'
+
+    groups = list(dict.fromkeys((*hidden, *can_clear)))
+    props = {'groups': {'type': 'array', 'items': {'type': 'string', 'enum': groups}, 'minItems': 1}}
+    if catalog or can_clear:
+        selection = ('Last selection: choose now. Listing leaves no step to select.' if remaining == 2 else
+                     'Directory names to add. Omit to list, [] to release.')
+        props['tools'] = {'type': 'array', 'items': {'type': 'string'}, 'description': selection}
+    if compact or can_clear:
+        props['query'] = {'type': 'string', 'description': 'Match words in names or descriptions. One match opens it, many list names.'}
+        props['after'] = {'type': 'string', 'description': 'Continue listing with next_after.'}
     listing = '; '.join([*(label(group) for group in hidden),
                          *(f'{g} (fully selected)' for g in can_clear if g not in hidden)])
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
         'description': f'Choose a tool group: {listing}.',
-        'parameters': {'type': 'object', 'properties': {
-            'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(dict.fromkeys((*hidden, *can_clear)))}, 'minItems': 1},
-            **({'tools': {'type': 'array', 'items': {'type': 'string'},
-                          'description': 'Directory tools: omit to list, name tools to add, or pass [] to release choices from these directories.'}}
-               if directories.intersection(hidden) or can_clear else {}),
-            'reason': {'type': 'string'},
-        }, 'required': ['groups'], 'additionalProperties': False}}}
+        'parameters': {'type': 'object', 'properties': props, 'required': ['groups'], 'additionalProperties': False}}}
 
 
-def offer_groups(schemas, groups, directories, expanded):
+def offer_groups(schemas, groups, directories, expanded, *, remaining=float('inf')):
     hidden = {group: names for group, entries in groups.items()
               if group and (group in directories or group not in expanded)
               and (names := entries.keys() - expanded)}
@@ -157,13 +181,27 @@ def offer_groups(schemas, groups, directories, expanded):
     if not hidden and not can_clear:
         return schemas
     omitted = set().union(*hidden.values())
-    return [s for s in schemas if s['function']['name'] not in omitted] + [
-        expand_schema(hidden, directories=directories, can_clear=can_clear)]
+    offered = [s for s in schemas if s['function']['name'] not in omitted]
+    if remaining > 1:
+        offered.append(expand_schema(hidden, directories=directories, can_clear=can_clear, remaining=remaining))
+    return offered
+
+
+def _directory_page(names, after):
+    page, used = [], 0
+    for name in sorted(names):
+        if name <= after:
+            continue
+        used += len(name.encode()) + 2
+        if page and used > BUDGET['tool']:
+            return f'Tool directory (next_after={page[-1]}): ' + ', '.join(page)
+        page.append(name)
+    return 'Tool directory: ' + ', '.join(page) if page else 'No more directory tools.'
 
 
 def open_groups(args, groups, directories, expanded):
     requested = args.get('groups') if isinstance(args, dict) else None
-    if (not isinstance(requested, list) or not requested or set(args) - {'groups', 'reason', 'tools'}
+    if (not isinstance(requested, list) or not requested or set(args) - {'groups', 'tools', 'query', 'after'}
             or any(not isinstance(group, str) for group in requested)):
         return 'expand_capability needs a list of group names.', '被拒绝'
 
@@ -174,27 +212,50 @@ def open_groups(args, groups, directories, expanded):
     choices = {name: schema for g in opened if g in catalog_groups for name, schema in groups[g].items()}
     ordinary = set(opened) - directories
     changes, released, listing = ordinary.copy(), [], ''
+    tools = args.get('tools')
     if 'tools' in args:
-        tools = args['tools']
+        if not isinstance(tools, list) or 'query' in args or 'after' in args:
+            return 'Use a list of tool names or search the directory separately.', '被拒绝'
         lookup = {name: name for name in choices}
         if len(catalog_groups) == 1:
             lookup.update((name.split('__', 2)[-1], name) for name in choices)
         allowed = lookup if choices else {name for group in ordinary for name in groups[group]}
-        if not isinstance(tools, list) or any(not isinstance(t, str) or t not in allowed for t in tools):
-            return ('Choose exact names: ' + ', '.join(choices) if choices else 'Ordinary groups open without tools.'), '被拒绝'
-        if choices and tools:
-            selected = {lookup[t] for t in tools}
-            prior = {n: s for g in directories for n, s in groups[g].items() if n in expanded}
-            offered = {**prior, **{n: choices[n] for n in selected}}
-            if len(offered) > 1 and sum(map(schema_bytes, offered.values())) > BUDGET['group']:
-                return ('Group byte budget exceeded. Release choices with tools=[]. Selected: ' + ', '.join(prior)), '被拒绝'
-            changes.update(selected)
-        elif choices:
-            released = [n for n in choices if n in expanded]
-            if not released and not ordinary:
-                return 'No selected tools in these directories to release.', '被拒绝'
-    elif choices:
-        listing = 'Tool directory (choose exact names with tools): ' + ', '.join(choices)
+        if any(not isinstance(t, str) or t not in allowed for t in tools):
+            if not choices:
+                return 'Ordinary groups open without tools.', '被拒绝'
+            return 'Choose exact names. ' + _directory_page(choices, ''), '被拒绝'
+        if choices:
+            tools = {lookup[t] for t in tools}
+    elif choices or 'query' in args or 'after' in args:
+        query, after = args.get('query', ''), args.get('after', '')
+        if not choices or not isinstance(query, str) or not isinstance(after, str) or ('query' in args and not query.strip()):
+            return 'Search a directory with nonempty query text or list its names.', '被拒绝'
+        matches = choices.keys()
+        if query:
+            words = query.casefold().split()
+            matches = []
+            for name, schema in choices.items():
+                text = (name + ' ' + (schema['function'].get('description') or '')).casefold()
+                if all(word in text for word in words):
+                    matches.append(name)
+            if not matches:
+                return 'No matching directory tools. Try fewer words.', '被拒绝'
+        if after and after not in matches:
+            return 'Directory changed. Restart without after.', '被拒绝'
+        if query and len(matches) == 1 and not after:
+            tools = matches
+        else:
+            listing = _directory_page(matches, after)
+    if choices and tools:
+        prior = {n: s for g in directories for n, s in groups[g].items() if n in expanded}
+        offered = {**prior, **{n: choices[n] for n in tools}}
+        if len(offered) > 1 and _exceeds(map(schema_bytes, offered.values()), BUDGET['group']):
+            return ('Group byte budget exceeded. Release choices with tools=[]. Selected: ' + ', '.join(prior)), '被拒绝'
+        changes.update(tools)
+    elif choices and tools is not None:
+        released = [n for n in choices if n in expanded]
+        if not released and not ordinary:
+            return 'No selected tools in these directories to release.', '被拒绝'
     added, already = [], []
     for key in sorted(changes):
         (already if key in expanded else added).extend(groups[key] if key in ordinary else (key,))

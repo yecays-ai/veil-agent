@@ -196,7 +196,7 @@ class WebTests(unittest.TestCase):
         ]
         self.assertEqual(chat.send('Hi'), 'Done.')
         names = {s['function']['name'] for s in self.model.call_args.kwargs['tools']}
-        self.assertIn('patch_notes', names)
+        self.assertIn('ledger', names)
         self.assertNotIn('decorate_chat', names)
 
     def test_retired_interaction_keeps_history_without_a_dead_target(self):
