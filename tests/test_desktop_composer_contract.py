@@ -357,6 +357,33 @@ class DesktopComposerContract(unittest.TestCase):
         expect(button).to_have_count(0)
         self.assertEqual(page.evaluate('saved'), ['one', 'two', 'two', 'three'])
 
+    def test_search_restarts_on_changed_revision_even_when_total_is_unchanged(self):
+        from playwright.sync_api import expect
+        page = self.open_with_visible_messages()
+        page.evaluate("""() => {
+            const request = veilDesktop.request;
+            window.offsets = [];
+            veilDesktop.request = async (path, body) => {
+                if (!path.startsWith('/api/chat/search')) return request(path, body);
+                const query = new URL(path, location.href).searchParams;
+                const offset = Number(query.get('offset')), limit = Number(query.get('limit') || 30);
+                offsets.push(offset);
+                const revision = offsets.length === 1 ? 'old' : 'new';
+                const items = Array.from({length:60}, (_, i) => ({id:'m'+i, sender:'assistant',
+                    text:revision+' row '+i, time:new Date().toISOString()})).slice(offset, offset + limit);
+                return {ok:true, data:{revision, items, total:60, more:offset + limit < 60}};
+            };
+        }""")
+        page.get_by_role('button', name='查找聊天记录').click()
+        dialog = page.get_by_role('dialog', name='查找聊天记录')
+        page.clock.run_for(500)
+        expect(dialog).to_contain_text('old row 0')
+        dialog.get_by_role('button', name='加载更多').click()
+        expect(dialog.locator('article')).to_have_count(60)
+        expect(dialog).to_contain_text('new row 0')
+        expect(dialog).not_to_contain_text('old row')
+        self.assertEqual(page.evaluate('offsets'), [0, 30, 0])
+
     def test_search_covers_receipts_and_updates_after_edit(self):
         from playwright.sync_api import expect
         page = self.open_with_visible_messages()

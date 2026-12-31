@@ -330,9 +330,9 @@ export default function App() {
     let alive = true;
     const query = new URLSearchParams({ favorites: "1" });
     if (activeNav === "home") query.set("sender", "assistant");
-    void fetchArchive(query, 0, Infinity)
+    void fetchArchive(query, Infinity, undefined, () => alive)
       .then(({ items }) => { if (alive) setFavorites(items); })
-      .catch(fail);
+      .catch((error) => { if (alive) fail(error); });
     return () => { alive = false; };
   }, [activeNav, timeline.favoritesRevision]);
 

@@ -54,7 +54,7 @@ export interface ChatWorkspaceProps {
 export function ChatWorkspace(props: ChatWorkspaceProps) {
   const { draft, chatScope, mobile, timeline, stickerCatalog, signals, pendingApprovals,
     intent, onNavigate, setError, fail, displayName, userName, isEditingMobileDraft } = props;
-  const { messages, setMessages, snapshot, setSnapshot, together, balance, queuedReplies,
+  const { messages, setMessages, snapshot, setSnapshot, together, balance, revealing,
     flushReplies, relationship, setRelationship } = timeline;
   const { approvals, approvalError, refreshApprovals, decideApproval } = pendingApprovals;
   const [revealedWhispers, setRevealedWhispers] = useState<Set<string>>(() => new Set());
@@ -89,12 +89,13 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     return lock.current || delivery.stickerPending() || (!document.hidden && (tray.current || editing));
   };
 
-  function syncComposing(active = composerPresence(), activity = false, renew = false) {
-    if (!chatScope) return;
-    if (active === composing.current && !activity && !renew) return;
+  function syncComposing(active = composerPresence(), reason?: "input" | "sent" | "renew") {
+    if (!chatScope || (active === composing.current && !reason)) return;
     composing.current = active;
     const revision = ++seq.current;
-    void api("/api/composing", { composing: active, client_id: client.current, seq: revision, activity }).catch(() => {
+    void api("/api/composing", {
+      composing: active, client_id: client.current, seq: revision, activity: reason === "input", sent: reason === "sent",
+    }).catch(() => {
       if (seq.current === revision) composing.current = undefined;
     });
   }
@@ -144,10 +145,10 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
       if (!(event.target instanceof HTMLElement && event.target.matches("[data-chat-draft]"))) return update();
       if (event.type === "compositionstart") ime.current = true;
       if (event.type === "compositionend" || event.type === "focusout") ime.current = false;
-      syncComposing(composerPresence(), true);
+      syncComposing(undefined, "input");
     };
     const timer = setInterval(() => {
-      if (composing.current || composerPresence()) syncComposing(undefined, false, true);
+      if (composing.current || composerPresence()) syncComposing(undefined, "renew");
     }, 23000);
     const sub = new AbortController();
     for (const ev of ["focusin", "focusout", "input", "compositionstart", "compositionend", "pointerdown"])
@@ -157,7 +158,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     return () => {
       clearInterval(timer);
       sub.abort();
-      syncComposing(false, true);
+      syncComposing(false, "input");
     };
   }, []);
 
@@ -196,10 +197,10 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   }
 
   const replying = !!snapshot?.busy;
-  const chatOccupied = replying || snapshot?.message_action_busy || queuedReplies > 0;
+  const chatOccupied = replying || snapshot?.message_action_busy || revealing;
   const reply = async (action: "request-reply" | "stop") => {
     if (lock.current) return;
-    if (action === "request-reply" && queuedReplies) return flushReplies.current();
+    if (action === "request-reply" && revealing) return flushReplies.current();
     lock.current = true;
     setSending(true);
     try {
@@ -252,7 +253,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   const newConversationDisabled = !snapshot?.ready || snapshot.stopped || snapshot.message_action_busy || sending;
   const latestUser = messages.filter((m) => m.sender === "user" && isConversationMessage(m)).at(-1);
   const typing =
-    (replying || queuedReplies > 0) &&
+    (replying || revealing) &&
     !snapshot?.stopped &&
     !snapshot?.transcribing_voice &&
     !sending &&
@@ -330,7 +331,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
           onReplyAction={reply}
           onTrayOpenChange={(open) => {
             tray.current = open;
-            syncComposing(composerPresence(), true);
+            syncComposing(undefined, "input");
           }}
           compactMobile={mobile}
           modelPicker={props.modelPicker}

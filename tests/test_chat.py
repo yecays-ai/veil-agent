@@ -993,7 +993,7 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(self.chat.session_start, cursor)
                 self.assertEqual(expected, [r['message_id'] for r in self.chat.history_events if r['role'] in ('user', 'assistant')])
                 with self.assertRaises(UserError):
-                    message_actions.message_record(self.chat, old['message_id'], archive=True)
+                    message_actions.message_record(self.chat, old['message_id'])
 
     def test_fresh_english_chat_keeps_old_data_but_excludes_old_prompt(self):
         self.chat.send('old conversation')

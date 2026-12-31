@@ -40,8 +40,7 @@ def _read_reply_later(chat, batches=None, *, due_by=None):
                 continue
         elif any(mid not in users for mid in ids):
             # Messages outside the recent window are still valid sources.
-            users.update((r['message_id'], r) for r in chat.store.read_incremental(chat.path)[chat.session_start:]
-                         if r.get('role') == 'user' and r.get('message_id') in ids and is_shared_chat_message(r))
+            users.update(processing.user_inputs(r for i, r in processing.message_records(chat, ids) if i >= chat.session_start))
         remaining = [mid for mid in ids if mid in users]
         if not remaining and batch.get('message_ids'):
             row.update(state='cancelled', note='')

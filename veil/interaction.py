@@ -9,7 +9,8 @@ from veil.chat.processing import (
     _parse_iso,
     find_chat_row,
     is_replaced_reply,
-    processing_records,
+    message_records,
+    receipt_index,
 )
 from veil.core.agent_types import (
     MESSAGE_ID_RE,
@@ -64,11 +65,10 @@ def _clean_emoji(value):
     return cleaned
 
 
-def read_interactions(chat, records=None, *, message_id=None):
-    return [ev
-            for r in processing_records(chat, records)
-            if isinstance(r, dict) and isinstance(ev := r.get('interaction'), dict) and isinstance(ev.get('kind'), str)
-            and isinstance(ev.get('at'), str) and (message_id is None or ev.get('message_id') == message_id)]
+def read_interactions(chat, *, message_id=None):
+    with chat.store.mutex:
+        index = receipt_index(chat)
+        return index.interactions.copy() if message_id is None else list(index.by_message.get(message_id, ()))
 
 
 RELATIONSHIP_FIELDS = {'block': 'blocked', 'remark': 'remark', 'signature': 'signature', 'pat_text': 'pat_text'}
@@ -251,7 +251,11 @@ def message_state_text(chat, row, state, reaction_notice=None):
 def project_open_state(chat, history, events, *, interactions=None, include_read_receipts=False, reaction_notice=None):
     if not events:
         return None
-    receipts, reader = (read_receipts(chat) if include_read_receipts else {}), user_name(chat.cfg)
+    reader = user_name(chat.cfg)
+    if include_read_receipts:
+        with chat.store.mutex:
+            viewed = receipt_index(chat).viewed
+            receipts = {ev.get('message_id'): viewed.get(ev.get('message_id')) for ev in events}
     for ev, msg in reversed(list(zip(events, history))) if include_read_receipts else ():
         if ev.get('recalled'):
             continue
@@ -371,7 +375,10 @@ def interaction_activity(chat, event, row=None):
         details['optional_interaction'] = True
     if text:
         target = event.get('message_id') if row and not row.get('recalled') else None
-        if event.get('message_id') and not target:
+        if target:
+            # Render from the same fact now, while its identity is still known.
+            details['retired_text'] = interaction_activity(chat, event)['text']
+        elif event.get('message_id'):
             text += '（原消息已不可用）'
         return {'text': text, 'time': event['at'], 'message_id': target, **details}
 
@@ -386,10 +393,10 @@ def recent_interaction_activity(chat, *, after='', exclude=None, interaction_eve
         if cutoff is None or ((at := _parse_iso(ev['at'])) is not None and at > cutoff):
             events.append(ev)
     targets = {ev['message_id'] for ev in events if ev.get('message_id')}
-    rows = {}
-    if targets:
-        source = chat.store.read_incremental(chat.path) if chat_events is None else chat_events
-        rows = {mid: r for r in source if not r.get('deleted') and (mid := message_id_for(r)) in targets}
+    if chat_events is None:
+        rows = {r['message_id']: r for _, r in message_records(chat, targets)}
+    else:
+        rows = {mid: r for r in chat_events if not r.get('deleted') and (mid := message_id_for(r)) in targets}
     items = []
     for event in events:
         row = rows.get(event.get('message_id'))
@@ -599,21 +606,15 @@ def execute_message_interact(chat, raw_arguments):
     return result, '成功', 'nudge'
 
 
-def read_receipts(chat, records=None):
-    receipts = {}
-    for r in processing_records(chat, records):
-        for mid in r.get('viewed_message_ids', ()):
-            receipts.setdefault(mid, r['time'])
-    return receipts
-
-
 def record_read_receipts(chat, message_ids):
     # A tool bubble can already be on screen before the turn refreshes in-memory history.
-    visible = {message_id_for(r) for r in chat.store.read_incremental(chat.path)[chat.session_start:]
-               if r.get('role') == 'assistant' and r.get('origin', 'reply') == 'reply'
-               and not r.get('print_receipt') and is_shared_chat_message(r)}
-    if new := (set(message_ids) & visible) - read_receipts(chat).keys():
-        chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'viewed_message_ids': sorted(new)})
+    with chat.store.mutex:
+        viewed = receipt_index(chat).viewed
+        new = [r['message_id'] for i, r in message_records(chat, message_ids) if i >= chat.session_start
+               and r['message_id'] not in viewed and r.get('role') == 'assistant'
+               and r.get('origin', 'reply') == 'reply' and is_shared_chat_message(r)]
+        if new:
+            chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}', {'viewed_message_ids': sorted(set(new))})
 
 
 def visible_tool_timeline(rows, after):

@@ -1,8 +1,10 @@
 """Chat timeline restoration, message actions, archive search, and together summary."""
 import json
 import re
+import uuid
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 
 from veil import interaction
 from veil.chat import message_actions, processing
@@ -118,7 +120,7 @@ def post_message_action(hub, body):
                 return 200, {'ok': True, 'items': items, 'kinds': kinds}
             if hub.chat is None:
                 raise UserError('当前消息不可用。')
-            _, row = message_actions.message_record(hub.chat, mid, archive=True)
+            _, row = message_actions.message_record(hub.chat, mid)
             if not processing.current_assistant_reply(hub.chat, row):
                 raise UserError('这条消息没有可查看的心情。')
             res = {'ok': True, 'note': row.get('heart_note'), 'time': row.get('heart_note_time') or row.get('time'),
@@ -269,8 +271,7 @@ def _heart_ids(chat, rows):
 
 def restore_chat_timeline(hub, chat, *, unsent=()):
     chat.interaction_updated = lambda payload: publish_interaction_update(hub, chat, payload)
-    records = processing.processing_records(chat)
-    interaction_events = interaction.read_interactions(chat, records)
+    interaction_events = interaction.read_interactions(chat)
     # An interrupted receipt can outlive the recent chat window.
     settled = {mid for event in interaction_events if (mid := transfer_message_id(event))}
     rows = chat.store.read_incremental(chat.path) if settled else ()
@@ -321,7 +322,7 @@ def restore_chat_timeline(hub, chat, *, unsent=()):
         hub.push(msg['role'], msg['content'], time=msg['time'], history=True, source=msg.get('source'), favorite=state.get('favorite', False),
                  **({'recalled': True} if msg.get('recalled') else {}),
                  **bubble_fields(hub, msg, state=state, heart_ids=heart_ids))
-    batches = processing.processing_batches(chat, records)
+    batches = processing.processing_batches(chat)
     if read_id := processing.latest_read_message_id(chat, batches):
         hub.push('message_read', '', message_id=read_id)
     if unresolved := processing.unresolved_chat_notice(chat, batches):
@@ -399,7 +400,7 @@ def _apply_message_action(hub, body):
 def message_memory(hub, message_id):
     if hub.chat is None or not isinstance(message_id, str):
         raise UserError('无效的消息。')
-    _, row = message_actions.message_record(hub.chat, message_id, archive=True)
+    _, row = message_actions.message_record(hub.chat, message_id)
     if row.get('role') != 'assistant':
         raise UserError(identity_text('只有 {character_name} 的回复有记忆引用。', getattr(hub.chat, 'cfg', None)))
     refs = row.get('memory_refs') if isinstance(row.get('memory_refs'), list) else []
@@ -409,10 +410,6 @@ def message_memory(hub, message_id):
 
 
 # ── Archive search & together summary ──
-
-def _archive_rows(chat):
-    return [r for r in processing.chat_rows(chat) if r.get('role') in ('user', 'assistant') and not r.get('recalled')]
-
 
 def _row_day(row):
     try:
@@ -452,29 +449,58 @@ def _archive_kind(row):
     return 'text'
 
 
-def archive_search(chat, query, attachment_info=None):
+def _archive_view(chat, voice_revision):
+    # Scope the query index to the Store generation. Rewrites discard it with the old rows.
+    with chat.store.mutex:
+        ledger, tail = chat.store.incremental_state(chat.path)
+        receipts = processing.receipt_index(chat)
+        ledger = ledger or {'rows': [], 'offset': 0}
+        key = (ledger['offset'], tail, receipts.generation if receipts.interactions else None,
+               len(receipts.interactions), voice_revision, chat.turn.regeneration_replaced_ids)
+        if ledger.get('archive_key') == key:
+            return ledger['archive']
+        source = ledger['rows'] + tail
+        events = receipts.interactions.copy()
+
+    rows = [r if _valid_id(r.get('message_id')) else processing.chat_event(r) for r in source
+            if r.get('role') in ('user', 'assistant') and not (r.get('print_receipt') or r.get('recalled') or r.get('deleted'))]
+    positions = {r['message_id']: i for i, r in enumerate(rows)}
+    states = interaction.project_message_states(chat, events)
+    hearts = _heart_ids(chat, rows)
     lookup = getattr(chat, 'voice_info', None)
 
-    def project(page, stars=None):
-        if stars is None:
-            stars = interaction.project_message_states(chat, targets={r['message_id'] for r in page})
-        if any(r.get('heart_note') or r.get('heart_idea') or r.get('heart_followup') for r in page):
-            hearts = _heart_ids(chat, rows)
-        else:
-            hearts = ()
-        for r in page:
-            if not term and r['role'] == 'user' and r.get('media'):
-                r['media'] = _voice_status(r['media'], lookup)
-        items = [_row_view(r, stars.get(r['message_id'], {}), attachment_info, hearts) for r in page]
-        return project_timeline_quotes(chat, items)
+    @lru_cache(maxsize=4)
+    def select(term, day, kind, sender, favorites):
+        def matches(row):
+            if sender and row['role'] != sender or day and _row_day(row) != day:
+                return False
+            if kind and kind != 'all' and _archive_kind(row) != kind:
+                return False
+            if favorites:
+                state = states.get(row['message_id'], {})
+                if not (state.get('favorite') or state.get('character_favorite')):
+                    return False
+            if not term:
+                return True
+            media = row.get('media') or {}
+            if row['role'] == 'user' and media.get('kind') == 'voice':
+                media = _voice_status(media, lookup)
+            fields = (row.get('content'), media.get('name'), media.get('transcript'), media.get('filename'))
+            return any(term in str(value or '').casefold() for value in fields) or any(
+                term in str(item.get(k) or '').casefold()
+                for item in row.get('attachments') or () if isinstance(item, dict) for k in ('name', 'filename'))
 
-    term = ''
-    if target := query.get('id', [''])[0]:
-        rows = _archive_rows(chat)
-        idx = next((i for i, r in enumerate(rows) if r['message_id'] == target), None)
-        if idx is None:
-            return 404, {'error': '这条消息已经不在聊天记录里。'}
-        return 200, {'items': project(rows[max(0, idx - 5):idx + 6])}
+        return [r for r in reversed(rows) if matches(r)]
+
+    view = rows, positions, states, hearts, select, uuid.uuid4().hex
+    with chat.store.mutex:
+        if ledger.get('archive_key') != key:
+            ledger['archive_key'], ledger['archive'] = key, view
+        return ledger['archive']
+
+
+def archive_search(chat, query, attachment_info=None, *, voice_revision=0):
+    target = query.get('id', [''])[0]
     term, fav = query.get('q', [''])[0].strip().casefold(), query.get('favorites') == ['1']
     kind, sender = query.get('kind', [''])[0], query.get('sender', [''])[0]
     try:
@@ -485,34 +511,24 @@ def archive_search(chat, query, attachment_info=None):
         return 400, {'error': '搜索条件不正确。'}
     if kind not in ('', 'all', 'media', 'files', 'links', 'keepsakes') or sender not in ('', 'user', 'assistant'):
         return 400, {'error': '搜索条件不正确。'}
-    if not term and day is None and not fav and not kind:
+    if not (target or term or day or fav or kind):
         return 200, {'items': [], 'more': False}
-    stars = interaction.project_message_states(chat) if fav else None
 
-    def match(r):
-        if day is not None and _row_day(r) != day or sender and r['role'] != sender:
-            return False
-        if kind and kind != 'all' and _archive_kind(r) != kind:
-            return False
-        if fav:
-            state = stars.get(r['message_id'], {})
-            if not (state.get('favorite') or state.get('character_favorite')):
-                return False
-        if not term:
-            return True
-        if r['role'] == 'user' and r.get('media'):
-            r['media'] = _voice_status(r['media'], lookup)
-        media = r.get('media') or {}
-        fields = (r.get('content'), media.get('name'), media.get('transcript'), media.get('filename'))
-        if any(term in str(value or '').casefold() for value in fields):
-            return True
-        return any(term in str(item.get(key) or '').casefold()
-                   for item in r.get('attachments') or () if isinstance(item, dict)
-                   for key in ('name', 'filename'))
-    rows = _archive_rows(chat)
-    matches = [r for r in reversed(rows) if match(r)]
-    return 200, {'items': project(matches[offset:offset + limit], stars),
-                 'more': len(matches) > offset + limit, 'total': len(matches)}
+    rows, positions, states, hearts, select, revision = _archive_view(chat, voice_revision)
+    if target:
+        if (idx := positions.get(target)) is None:
+            return 404, {'error': '这条消息已经不在聊天记录里。'}
+        page, result = rows[max(0, idx - 5):idx + 6], {}
+    else:
+        matches = select(term, day, kind, sender, fav)
+        page = matches[offset:offset + limit]
+        result = {'more': len(matches) > offset + limit, 'total': len(matches), 'revision': revision}
+    items = []
+    for row in page:
+        if row['role'] == 'user' and row.get('media'):
+            row = {**row, 'media': _voice_status(row['media'], getattr(chat, 'voice_info', None))}
+        items.append(_row_view(row, states.get(row['message_id'], {}), attachment_info, hearts))
+    return 200, {**result, 'items': project_timeline_quotes(chat, items)}
 
 
 def archive_together(chat, body=None):
@@ -533,16 +549,20 @@ def archive_together(chat, body=None):
     except FileNotFoundError:
         saved = {}
     since = date.fromisoformat(saved['since']) if saved.get('since') else None
-    counts, voices, rows = Counter(), defaultdict(set), _archive_rows(chat)
-    for r in rows:
-        if not r.get('delivery_rejected') and (d := _row_day(r)) and d <= today:
-            counts[d] += 1
-            voices[d].add(r['role'])
-    streak, cur = 0, today if len(voices[today]) == 2 else today - timedelta(days=1)
-    while len(voices[cur]) == 2:
-        streak, cur = streak + 1, cur - timedelta(days=1)
-    stars = interaction.project_message_states(chat)
-    keepsakes = [{'id': r['message_id'], 'text': r['content'][:140]} for r in reversed(rows) if stars.get(r['message_id'], {}).get('favorite') and (r.get('content') or '').strip()][:8]
-    return 200, {'since': since.isoformat() if since else '', 'today': today.isoformat(), 'keepsakes': keepsakes,
-                 'days': (today - since).days + 1 if since else None, 'streak': streak, 'lit_today': len(voices[today]) == 2,
-                 'activity': {d.isoformat(): c for d, c in counts.items() if (today - d).days < 364}}
+    with chat.store.mutex:
+        ledger, extra = chat.store.incremental_state(chat.path)
+        ledger = ledger or {'rows': []}
+        start, days = ledger['together'] if not extra and 'together' in ledger else (0, defaultdict(Counter))
+        for r in ledger['rows'][start:] + extra:
+            if r.get('role') in ('assistant', 'user') and not r.get('print_receipt') and is_shared_chat_message(r) and (d := _row_day(r)):
+                days[d][r['role']] += 1
+        if not extra:
+            ledger['together'] = len(ledger['rows']), days
+        lit = len(days.get(today, ())) == 2
+        streak, cur = 0, today if lit else today - timedelta(days=1)
+        while len(days.get(cur, ())) == 2:
+            streak, cur = streak + 1, cur - timedelta(days=1)
+        activity = {d.isoformat(): sum(c.values()) for d, c in days.items() if 0 <= (today - d).days < 364}
+    return 200, {'since': since.isoformat() if since else '', 'today': today.isoformat(),
+                 'days': (today - since).days + 1 if since else None, 'streak': streak, 'lit_today': lit,
+                 'activity': activity}

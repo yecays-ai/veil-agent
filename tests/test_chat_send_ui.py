@@ -1172,7 +1172,7 @@ class ChatSendUITests(unittest.TestCase):
         days = [today.replace(day=n).isoformat() for n in range(1, 6) if n != today.day][:4]
         counts = dict(zip(days, [301, 401, 501, 601]))
         together = {'today': today.isoformat(), 'days': 1, 'streak': 1, 'since': '',
-                    'lit_today': True, 'activity': counts, 'keepsakes': []}
+                    'lit_today': True, 'activity': counts}
 
         def assert_shades(page):
             cells = [page.locator(f'button[title*="{count} 条消息"]') for count in counts.values()]

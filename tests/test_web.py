@@ -431,7 +431,6 @@ class WebTests(unittest.TestCase):
         restore_chat_timeline(self.hub, chat)
         self.assertTrue(next(e for e in self.hub.events if e.get('message_id') == 'star')['favorite'])
         self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'][0]['id'], 'star')
-        self.assertEqual(self.call('/api/chat/together')[1]['keepsakes'][0]['id'], 'star')
         state = interaction.project_message_states(chat)['star']
         self.assertEqual(interaction.message_state_text(chat, row, state), 'Favorited by Lan')
         self.assertEqual(interaction.model_interaction_timeline(chat), [])
@@ -440,7 +439,6 @@ class WebTests(unittest.TestCase):
                                                            'favorite': False})[0], 200)
         self.assertFalse(interaction.project_message_states(chat)['star']['favorite'])
         self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'], [])
-        self.assertEqual(self.call('/api/chat/together')[1]['keepsakes'], [])
 
     def test_character_favorite_optional_note_is_projected_live_and_in_archive(self):
         from veil.server.chat_timeline import restore_chat_timeline
@@ -727,9 +725,35 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call(path + '&limit=bad')[0], 400)
         first = self.call(path + '&limit=999')[1]
         self.assertEqual(len(first['items']), 300)
+        interaction.record_read_receipts(chat, ['m304'])
         rest = self.call(path + '&limit=300&offset=300')[1]
         self.assertFalse(rest['more'])
+        self.assertEqual(first['revision'], rest['revision'])
         self.assertEqual([r['id'] for r in first['items'] + rest['items']], [f'm{i}' for i in reversed(range(305))])
+
+    def test_archive_follows_appends_rewrites_and_an_unterminated_legacy_row(self):
+        chat = self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        path = self.store.root / chat.path
+        original = {'role': 'assistant', 'content': 'first', 'time': datetime.now(timezone.utc).isoformat()}
+        path.write_text(json.dumps(original), encoding='utf8')
+        def page():
+            return self.call('/api/chat/search?kind=all')[1]
+
+        initial = page()
+        mid = initial['items'][0]['id']
+        self.assertEqual(initial['revision'], page()['revision'])
+        self.assertEqual(processing.find_chat_row(chat, mid)['content'], 'first')
+        with path.open('ab') as out:
+            out.write(b'\n')
+        self.store.append(chat.path, dict(role='user', message_id='next', content='reply', reply_to=mid))
+        self.assertEqual(page()['items'][0]['quote_text'], 'first')
+        self.assertTrue(self.call('/api/chat/together')[1]['lit_today'])
+        self.store.update_record(chat.path, 0, dict(message_id=mid, content='other'))
+        self.assertEqual(page()['items'][0]['quote_text'], 'other')
+        self.store.remove_records(chat.path, [0])
+        self.assertIsNone(processing.find_chat_row(chat, mid))
+        self.assertIsNone(page()['items'][0]['quote_text'])
+        self.assertFalse(self.call('/api/chat/together')[1]['lit_today'])
 
     def test_chat_archive_search_and_together_use_surviving_chat(self):
         from urllib.parse import urlencode
@@ -770,7 +794,7 @@ class WebTests(unittest.TestCase):
         result = self.call(path)[1]
         self.assertEqual((result['days'], result['streak'], result['lit_today']), (2, 1, False))
         self.assertEqual(result['activity'][yesterday.date().isoformat()], 2)
-        self.assertEqual(result['keepsakes'], [{'id': 'lan-1', 'text': '一起去邮局'}])
+        self.assertNotIn('一起去邮局', str(result))
         self.model.assert_not_called()
 
     def test_context_snapshots_report_readiness_missing_and_real_sent_steps(self):
@@ -2196,7 +2220,11 @@ class WebTests(unittest.TestCase):
     def test_search_and_details_use_late_voice_transcript_after_restart(self):
         media = self.hub.media.save_voice('audio/wav', self._silent_wav())
         self.store.append('test/chat.jsonl', {'role': 'user', 'message_id': 'spoken', 'content': '[voice message]', 'media': media})
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.hub.chat.voice_info = self.hub.voice_info
+        self.assertFalse(self.call('/api/chat/search?q=late')[1]['items'])
         self.hub.media.record_voice_result(media['id'], 'late transcript', '')
+        self.assertEqual(self.call('/api/chat/search?q=late')[1]['items'][0]['id'], 'spoken')
         self._restart_hub()
         for query in ('q=late', 'id=spoken'):
             row, = self.call('/api/chat/search?' + query)[1]['items']

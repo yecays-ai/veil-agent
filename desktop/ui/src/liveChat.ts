@@ -351,7 +351,9 @@ function timelineInstant(value?: string): number {
 
 export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]): ChatMessage[] {
   let rows = new Map(previous.map((m) => [m.id, m]));
+  let hasNotices = previous.some((m) => m.kind === "interaction");
   const insertNotice = (notice: ChatMessage) => {
+    hasNotices = true;
     const entries = [...rows];
     const at = timelineInstant(notice.sentAt);
     const before = entries.findIndex(([, row]) => !row.pending && timelineInstant(row.sentAt) > at);
@@ -517,7 +519,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
     if (interaction && !old) insertNotice(projected);
     else {
       rows.set(id, projected);
-      if ((fromUser || e.kind === "assistant") && (!old || old.pending) && !projected.pending) {
+      if (hasNotices && (fromUser || e.kind === "assistant") && (!old || old.pending) && !projected.pending) {
         // A saved reply can be revealed after a later interaction. Reposition only the notices;
         // preserve the existing order of ordinary bubbles, drafts and trace blocks.
         const at = timelineInstant(projected.sentAt);
@@ -539,17 +541,31 @@ function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
   return projectEvents([], events).map((m) => ({ ...m, timelineId: undefined }));
 }
 
-export async function fetchArchive(query: URLSearchParams, offset = 0, count = 1) {
-  const items: ChatMessage[] = [];
-  if (count > 30) query.set("limit", String(Math.min(300, count)));
-  let more = false;
-  let total: number | undefined;
-  do {
-    query.set("offset", String(offset + items.length));
-    const page = await api<{ items: ArchiveItem[]; more?: boolean; total?: number }>("/api/chat/search?" + query);
+type ArchivePage = { items: ChatMessage[]; more: boolean; total: number; revision?: string };
+
+export async function fetchArchive(
+  query: URLSearchParams, count = 1, previous?: ArchivePage, active = () => true,
+): Promise<ArchivePage> {
+  let items = previous?.items.slice() ?? [];
+  let revision = previous?.revision;
+  let more = true, total = 0, restarted = false;
+  while (active() && more && items.length < count) {
+    const size = Math.min(300, count - items.length);
+    if (size > 30) query.set("limit", String(size));
+    else query.delete("limit");
+    query.set("offset", String(items.length));
+    const page = await api<{ items: ArchiveItem[]; more?: boolean; total?: number; revision?: string }>("/api/chat/search?" + query);
+    if (items.length && revision !== page.revision) {
+      // Offsets from a different history can skip messages even after ID deduplication.
+      if (restarted) throw new Error("聊天记录持续变化，请稍后重试。");
+      restarted = true;
+      items = [];
+      continue;
+    }
+    revision = page.revision;
     items.push(...archiveMessages(page.items));
-    total = page.total;
+    total = page.total ?? items.length;
     more = !!page.more && page.items.length > 0;
-  } while (more && items.length < count);
-  return { items, more, total: total ?? items.length };
+  }
+  return { items: [...new Map(items.map((item) => [item.id, item])).values()], more, total, revision };
 }

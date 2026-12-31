@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ChatMessage, ChatMedia, ChatUploads, StickerPayload } from "./types/veil";
 import { api, createRecord, encodeWhisper, messageStamp } from "./liveChat";
 import { errorMessage } from "./components/uiPrimitives";
@@ -55,7 +55,7 @@ type Owner = {
   supportsReplyTo?: boolean;
   setError: Dispatch<SetStateAction<string>>;
   flushReplies: { current: () => void };
-  syncComposing: (active?: boolean, activity?: boolean) => void;
+  syncComposing: (active?: boolean, reason?: "input" | "sent") => void;
 };
 export const encodeFile = (file: Blob) =>
   new Promise<string>((resolve, reject) => {
@@ -167,15 +167,10 @@ export function useChatDelivery({
     flushReplies.current();
     return true;
   }
-  const followup = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(followup.current), []);
-  function endSend(allowFollowup = false) {
+  function endSend(sentDraft = false) {
     lock.current = false;
     setSending(false);
-    clearTimeout(followup.current);
-    // Keep a short gap between consecutive sends. Only real input renews it.
-    if (allowFollowup) followup.current = setTimeout(syncComposing, 1200);
-    else syncComposing();
+    syncComposing(undefined, sentDraft ? "sent" : undefined);
   }
   async function deliver(body: { text: string; request_id: string; reply_to?: string; after_media?: string; media?: { id: string } }) {
     const received = new Promise<void>((resolve) => {
@@ -232,7 +227,7 @@ export function useChatDelivery({
     if (!beginSend(selected)) return false;
     try {
       let afterMedia: string | undefined;
-      if (source === "draft" || uploads) syncComposing(true, true);
+      if (source === "draft" || uploads) syncComposing(true, "input");
       if (uploads) {
         const group = crypto.randomUUID();
         for (const file of uploads.files) {
@@ -308,7 +303,7 @@ export function useChatDelivery({
     }
     const next = (stickerTail.current || Promise.resolve()).then(() => send(sticker.sendText || ""));
     stickerTail.current = next;
-    syncComposing(true, true);
+    syncComposing(true, "input");
     void next.finally(() => {
       if (stickerTail.current === next) {
         stickerTail.current = null;

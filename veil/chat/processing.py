@@ -183,11 +183,47 @@ def publish_message_receipt(chat, kind, message_id):
         sink(ChatOutput('', message_id=message_id, receipt=kind))
 
 
-def processing_batches(chat, records=None):
-    latest = {}
-    for row in processing_records(chat, records):
-        if batch := row.get('batch_id'):
-            latest.setdefault(batch, {}).update(row)
+class ReceiptIndex:
+    """Derived from message-processing.jsonl, discarded by Store on rewrite."""
+    def __init__(self, generation=None):
+        self.generation = generation
+        self.cursor = 0
+        self.batches, self.viewed, self.by_message = {}, {}, {}
+        self.interactions = []
+
+    def extend(self, rows):
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if batch := row.get('batch_id'):
+                self.batches[batch] = {**self.batches.get(batch, {}), **row}
+            for mid in row.get('viewed_message_ids', ()):
+                self.viewed.setdefault(mid, row['time'])
+            event = row.get('interaction')
+            if isinstance(event, dict) and isinstance(event.get('kind'), str) and isinstance(event.get('at'), str):
+                self.interactions.append(event)
+                if mid := event.get('message_id'):
+                    self.by_message.setdefault(mid, []).append(event)
+        self.cursor += len(rows)
+
+
+def receipt_index(chat):
+    # Callers take their snapshot under the store mutex. A partial last line is never indexed twice.
+    ledger, extra = chat.store.incremental_state(f'{chat.cfg.id}/{PROCESSING_LOG}')
+    if not ledger:
+        return ReceiptIndex()
+    index = ledger.get('receipts') if not extra else None
+    if index is None:
+        index = ReceiptIndex((ledger['gen'], extra))
+    index.extend(ledger['rows'][index.cursor:] + extra)
+    if not extra:
+        ledger['receipts'] = index
+    return index
+
+
+def processing_batches(chat):
+    with chat.store.mutex:
+        latest = receipt_index(chat).batches.copy()
     # A held reply may reach disk before or after the wake closes its input batch.
     # Only a delivered reply to these exact inputs can supersede the earlier outcome.
     for event in chat.history_events:
@@ -198,8 +234,8 @@ def processing_batches(chat, records=None):
         if not row or row.get('request_id') != event.get('request_id'):
             continue
         if row.get('message_ids') == ids and is_shared_chat_message(event):
-            row['state'] = 'replied'
-            row.pop('reason', None)
+            latest[ids[-1]] = {**row, 'state': 'replied'}
+            latest[ids[-1]].pop('reason', None)
     return latest
 
 
@@ -403,37 +439,44 @@ def chat_rows(chat, *, start=0):
     return [chat_event(row) for row in (rows[start:] if start else rows)]
 
 
+def message_records(chat, ids):
+    """Resolve IDs once per ledger generation. Never retain a mutable row across edits."""
+    if not ids:
+        return []
+    with chat.store.mutex:
+        ledger, extra = chat.store.incremental_state(chat.path)
+        if ledger is None:
+            return []
+        rows = ledger['rows']
+        cursor, positions = ledger.get('message_positions', (0, {}))
+        for i in range(cursor, len(rows)):
+            if not rows[i].get('deleted'):
+                positions.setdefault(message_id_for(rows[i]), []).append(i)
+        ledger['message_positions'] = len(rows), positions
+        indexes = sorted(i for mid in set(ids) for i in positions.get(mid, ()))
+        result = [(i, chat_event(rows[i])) for i in indexes]
+        result.extend((i, chat_event(row)) for i, row in enumerate(extra, len(rows))
+                      if not row.get('deleted') and message_id_for(row) in ids)
+        return result
+
+
 def quote_sources(chat, rows):
     """Resolve only the quoted messages. Never store a copy of the original text."""
-    refs = {r['reply_to'] for r in rows if r.get('reply_to')}
     sources = {}
-    if refs:
-        for row in reversed(chat.store.read_incremental(chat.path)):
-            if row.get('role') not in ('user', 'assistant') or not is_shared_chat_message(row):
-                continue
-            mid = message_id_for(row)
-            if mid not in refs or is_replaced_reply(chat, row):
-                continue
-            content = row.get('content', '')
-            if card := whisper_payload(content):
-                hint = card.get('hint')
-                content = hint if isinstance(hint, str) and hint else '悄悄话'
-            sources[mid] = (row['role'], content[:200])
-            refs.remove(mid)
-            if not refs:
-                break
+    for _, row in message_records(chat, {r['reply_to'] for r in rows if r.get('reply_to')}):
+        if row.get('role') not in ('user', 'assistant') or not is_shared_chat_message(row) or is_replaced_reply(chat, row):
+            continue
+        content = row.get('content', '')
+        if card := whisper_payload(content):
+            hint = card.get('hint')
+            content = hint if isinstance(hint, str) and hint else '悄悄话'
+        sources[row['message_id']] = (row['role'], content[:200])
     return sources
 
 
 def find_chat_row(chat, message_id):
-    if not (message_id := _clean_message_id(message_id)):
-        return None
-    return next((chat_event(row) for row in reversed(chat.store.read_incremental(chat.path))
-                 if not row.get('deleted') and message_id_for(row) == message_id), None)
-
-
-def processing_records(chat, records=None):
-    return chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}') if records is None else records
+    if (mid := _clean_message_id(message_id)) and (matches := message_records(chat, [mid])):
+        return matches[-1][1]
 
 
 def replaceable_reply(row):

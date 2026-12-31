@@ -562,6 +562,7 @@ class MediaFiles:
         self.pending_media, self.pending_media_times = OrderedDict(), {}
         self.lock = threading.RLock()
         self.voice_jobs = {}
+        self.voice_revision = 0
         if not self.root:
             return
         for directory, err in ((self.root, '附件目录被重定向，已停止；请保留 data 文件夹。'),
@@ -768,6 +769,7 @@ class MediaFiles:
             if row := self.index.get(media_id):
                 try:
                     self._save_row(dict(row, transcript=transcript, transcription_error=error))
+                    self.voice_revision += 1
                 except OSError:
                     if not row.get('transcript'):
                         row['transcription_error'] = '语音识别结果未能保存；录音已保留，可以稍后重试识别。'

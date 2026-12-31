@@ -12,7 +12,7 @@ from veil.chat.processing import (
     chat_rows,
     current_assistant_reply,
     is_replaced_reply,
-    processing_records,
+    message_records,
     receipt_digest,
     replaceable_reply,
 )
@@ -85,12 +85,9 @@ def attach_private_note(chat, request_id, message_ids, note):
     return target is not None
 
 
-def message_record(chat, message_id, *, archive=False):
-    if not archive and message_id not in {r.get('message_id') for r in chat.history_events}:
-        raise MessageNotFound('这条消息不在当前对话中，请重新打开菜单后再试。')
-    if match := next(((i, chat_event(row)) for i, row in enumerate(chat.store.read_incremental(chat.path))
-                      if not row.get('deleted') and message_id_for(row) == message_id), None):
-        return match
+def message_record(chat, message_id):
+    if matches := message_records(chat, [message_id]):
+        return matches[0]
     raise MessageNotFound('找不到这条消息，请重新打开菜单后再试。')
 
 
@@ -169,7 +166,7 @@ def retire_submissions(chat, rows=(), *, voice_draft=None, unsent_id=None):
         return
     if any(_is_voice_row(r) for r in users.values()):
         # Older listening receipts copied the transcript into the processing log.
-        stale = [i for i, r in enumerate(processing_records(chat)) if (e := r.get('interaction'))
+        stale = [i for i, r in enumerate(chat.store.read_incremental(f'{chat.cfg.id}/{PROCESSING_LOG}')) if (e := r.get('interaction'))
                  and e.get('message_id') in users and 'transcript_excerpt' in e]
         if stale:
             def redact(_, row):
@@ -217,9 +214,8 @@ def delete_messages(chat, message_ids):
         or any(not isinstance(m, str) for m in message_ids) or len(set(message_ids)) != len(message_ids)
     ):
         raise UserError('请选择有效的消息。')
-    rows, req = chat_rows(chat), set(message_ids)
-    selected = [(i, r) for i, r in enumerate(rows) if r['message_id'] in req]
-    if len(selected) != len(message_ids):
+    selected = message_records(chat, message_ids)
+    if len(selected) != len(message_ids) or {r['message_id'] for _, r in selected} != set(message_ids):
         raise UserError('所选消息不在当前对话中，请刷新后重试。')
     if any(r.get('role') not in ('user', 'assistant') for _, r in selected):
         raise UserError('这类消息不能删除。')
@@ -231,7 +227,7 @@ def delete_messages(chat, message_ids):
 
 
 def edit_message(chat, message_id, content, previous_content=None):
-    idx, row = message_record(chat, message_id, archive=True)
+    idx, row = message_record(chat, message_id)
     if row.get('role') not in ('user', 'assistant') or row.get('recalled'):
         raise UserError('这条消息不能编辑。')
     if row.get('virtual_card') or row.get('virtual_card_event'):
@@ -255,17 +251,12 @@ def edit_message(chat, message_id, content, previous_content=None):
 
 def check_recallable(chat, message_id, role='user'):
     try:
-        idx, row = message_record(chat, message_id, archive=role == "user")
+        idx, row = message_record(chat, message_id)
     except MessageNotFound as exc:
-        rid = chat.turn.request_id
-        current = next(
-            ((i, r) for i, r in enumerate(chat_rows(chat))
-             if r.get('message_id') == message_id and r.get('request_id') == rid),
-            None,
-        ) if role == 'assistant' and rid else None
-        if current is None:
-            raise RecallRejected(str(exc)) from exc
-        idx, row = current
+        raise RecallRejected(str(exc)) from exc
+    if role == 'assistant' and not (chat.turn.request_id and row.get('request_id') == chat.turn.request_id):
+        if not any(r.get('message_id') == message_id for r in chat.history_events):
+            raise RecallRejected('这条消息不在当前对话中，请重新打开菜单后再试。')
     if row.get('role') != role or role not in ('user', 'assistant') or row.get('recalled'):
         raise RecallRejected('这条消息不能撤回。')
     if (dt := _parse_iso(row.get('time'))) is None:
@@ -294,8 +285,7 @@ def recall_message(chat, message_id, role='user'):
 
 
 def finish_message_recall(chat, message_id, role, *, qq_message_id=None):
-    original = next(((i, r) for i, r in enumerate(chat_rows(chat))
-                     if r.get('message_id') == message_id and r.get('role') == role and not r.get('recalled')
+    original = next(((i, r) for i, r in message_records(chat, [message_id]) if r.get('role') == role and not r.get('recalled')
                      and (qq_message_id is None or (r.get('source') == 'qq' and r.get('qq_message_id') == qq_message_id))), None)
     if not original:
         return None

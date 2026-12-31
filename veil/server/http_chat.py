@@ -149,7 +149,7 @@ class ChatRoutes:
         seq = raw_seq if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else None
         if self.hub.input_coordinator.set_composing(
                 body['composing'], client_id=client_id, seq=seq, source=self.chat_device(),
-                activity=body.get('activity') is not False):
+                activity=body.get('activity') is not False, sent=body.get('sent') is True):
             return http_response(200, {'ok': True})
         return http_response(409, {'error': 'stopping'})
 
@@ -249,7 +249,8 @@ class ChatRoutes:
         if chat is None:
             return http_response(503, {'error': '聊天记录还没准备好。'})
         elif self.request.url.path.endswith('/search'):
-            return http_response(*chat_timeline.archive_search(chat, query, self.hub.media.attachment_info))
+            media = self.hub.media
+            return http_response(*chat_timeline.archive_search(chat, query, media.attachment_info, voice_revision=media.voice_revision))
         else:
             return http_response(*chat_timeline.archive_together(chat))
 
