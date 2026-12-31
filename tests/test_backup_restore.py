@@ -64,7 +64,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         import sqlite3
         from contextlib import closing
 
-        from veil.life.calendar_db import create_schema, SCHEMA_VERSION
+        from veil.life.calendar_db import SCHEMA_VERSION, create_schema
 
         def database(version, damage=None):
             with tempfile.TemporaryDirectory(dir=self.base) as folder:
@@ -198,10 +198,11 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             process.stderr.close()
 
     def test_older_cold_restore_keeps_sqlite_hard_delete(self):
-        from contextlib import closing
         import sqlite3
+        from contextlib import closing
 
         from test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
+
         from veil.brain.recall.brain_retrieval import search_rows
         from veil.brain.storage.brain_migrate import migrate_role
         from veil.brain.storage.brain_read import BrainRead
