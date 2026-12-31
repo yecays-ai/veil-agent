@@ -488,7 +488,9 @@ def records(db, kind, start, end, settings, *, detail=False, received=False):
                         and instant(result['start']) <= instant(p[0])
                         and instant(p[1]) <= instant(result['end'])
                     ]
-                if not result.get('confirmed') or any(p[1] == result['end'] for p in parts):
+                if not result.get('confirmed') or (
+                    any(p[0] == result['start'] for p in parts) and any(p[1] == result['end'] for p in parts)
+                ):
                     result['segments'] = parts
         else:
             result['incomplete'] = '来源冲突' if eligible else '所选来源无记录'

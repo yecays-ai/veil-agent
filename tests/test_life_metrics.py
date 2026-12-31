@@ -193,18 +193,14 @@ class MetricsGatewayTests(unittest.TestCase):
         self.admin('care', op='create', goal_minutes=420, nights=1, time='00:00')
         full = '2026年11月29日 23:00→2026年11月30日 02:00 Core\n2026年11月30日 02:00→2026年11月30日 08:00 Deep'
         part = '2026年11月30日 07:30→2026年11月30日 08:00 Deep'
-        for value in (full, part):
+        day = str(self.now.date())
+        for value in (full, part, part):
             self.now += timedelta(minutes=1)
-            self.report(metrics=night(self.now, 0, value=value))
-            row = self.admin('metrics_query', topic='sleep')['rows'][0]
-            if value == part:
-                self.assertEqual([r['seconds'] for r in row['choices']], [32400, 1800])
-            else:
-                self.assertEqual(row['seconds'], 32400)
+            upload = night(self.now, 0, value=value)
+            self.report(metrics=[upload, upload])
+            row = self.admin('metrics_query', topic='sleep', date_from=day, date_to=day)['rows'][0]
+            self.assertEqual((row['seconds'], len(row['segments'])), (32400, 2))
             self.assertNotIn('due_items', self.admin('metrics_info')['rule'])
-
-        self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
-        self.assertEqual(self.admin('metrics_query', topic='sleep')['current']['mean_seconds'], 32400)
 
     def test_edit_does_not_resume_a_paused_agreement(self):
         from veil.life import life_care

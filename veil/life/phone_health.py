@@ -312,7 +312,12 @@ def merge_sleep(previous, old_segments, current, segments, *, legacy):
         lost_detail = (
             previous.get('night_awake') and not current.get('night_awake') and len(current.get('stages', {})) == 1
         )
-        if lost_detail or (legacy and clipped):
+        # A matching slice of an existing stage adds no new evidence, even on a later upload.
+        subset = single and any(
+            stage in current['stages'] and instant(a) <= instant(current['start']) and instant(current['end']) <= instant(b)
+            for a, b, stage in old_segments or ()
+        )
+        if lost_detail or (clipped and (legacy or subset)):
             return None
         protect = protect or clipped
     # Replaying a confirmed batch preserves the choice. A changed period needs a new decision.
