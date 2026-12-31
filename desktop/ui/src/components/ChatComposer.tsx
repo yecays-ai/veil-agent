@@ -353,6 +353,9 @@ export function ChatComposer(props: ChatComposerProps) {
           {voiceError} <button onClick={() => setVoiceError("")}>×</button>
         </div>
       )}
+      {files.some((file) => "convertedFrom" in file) && (
+        <div role="status" className="px-3 text-xs">大图将压缩为 JPEG 发送，动画变为静态，透明区域转为白色。</div>
+      )}
       {files.length > 0 && (
         <div className="flex gap-2 overflow-x-auto px-3 py-2">
           {files.map((file, index) => (

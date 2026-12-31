@@ -20,7 +20,7 @@ import {
   fetchArchive,
 } from "./liveChat";
 import { deriveModelCatalog } from "./modelCatalog";
-import { fetchStickerCatalog, useStickerCatalog } from "./stickerCatalog";
+import { useStickerCatalog } from "./stickerCatalog";
 import { useLiveTimeline, type TimelineSignals } from "./useLiveTimeline";
 
 const MemoryVaultView = lazy(() => import("./components/MemoryVaultView").then((m) => ({ default: m.MemoryVaultView })));
@@ -312,9 +312,6 @@ export default function App() {
   const draft = useChatDraft();
   const signals = useRef<TimelineSignals>({ error: fail });
   const timeline = useLiveTimeline(chatScope, signals, profileScope || detachedView === "life");
-  useEffect(() => {
-    if (chatScope && timeline.snapshot?.sticker_revision) void fetchStickerCatalog().catch(fail);
-  }, [chatScope, timeline.snapshot?.sticker_revision]);
   const pendingApprovals = usePendingApprovals(chatScope || detachedView === "activity", !detached);
   const { approvals, approvalError, refreshApprovals, decideApproval } = pendingApprovals;
 

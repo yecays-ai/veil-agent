@@ -228,7 +228,7 @@ class ChatTests(unittest.TestCase):
 
         content = '[悄悄话]' + json.dumps({'secret': 'private note', 'hint': 'paper'})
         for mid, media in (
-            ('voice-letter', {'kind': 'voice', 'mime': 'audio/wav', 'id': 'voice', 'transcript': 'hello'}),
+            ('voice-letter', {'kind': 'voice', 'mime': 'audio/wav', 'id': 'b' * 32, 'transcript': 'hello'}),
             ('photo-letter', {'kind': 'image', 'mime': 'image/png', 'id': 'photo'}),
         ):
             self.store.append(self.chat.path, dict(role='user', message_id=mid, content=content, media=media))
@@ -631,7 +631,7 @@ class ChatTests(unittest.TestCase):
             ({'sticker': 'bird/round'}, marker('bird', 'round'), 1),
             ({'gift': {'content': 'Blank card'}, 'text': 'Card caption.'}, 'Card caption.', 2),
             ({'gift': {'content': 'Card only'}}, None, 1),
-            ({'sticker': 'bird/round', 'text': 'Missing file.', 'file': 'lab/missing.md'}, marker('bird', 'round'), 1),
+            ({'sticker': 'bird/round', 'text': 'Missing file.', 'file': 'lab/missing.md'}, 'The attachment could not be included.', 1),
         )):
             note = f'Fictional private wish number {i}.'
             call = _tool_message((f'call-{i}', 'bubble_up', {**args, 'done': True}))
@@ -643,8 +643,9 @@ class ChatTests(unittest.TestCase):
             updates.clear()
             before = len(self.store.read(chat.path))
             chat.send(f'Prompt {i}.')
+            chat_delivery.emit_reply_bubbles(chat, shown.append)
             rows = [row for row in self.store.read(chat.path)[before:] if row['role'] == 'assistant'
-                    and row['content'] not in ('', followup)]
+                    and row['content']]
             self.assertEqual(len(rows), count, (args, [row['content'] for row in rows]))
             owner = rows[-1]
             if expected is None:

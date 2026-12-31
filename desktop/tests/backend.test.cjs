@@ -515,8 +515,8 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
       ),
     },
     randomUUID: () => String(++sequence),
-    endpointRequest: async (url, method, body, voiceWake) => {
-      requests.push({ url, method, body, voiceWake });
+    endpointRequest: async (url, method, body, voiceWake, target) => {
+      requests.push({ url, method, body, voiceWake, target });
       if (url === '/api/voice' && upload) await upload;
       if (url === '/api/send' && failSend) { failSend = false; throw Error('fixture delivery error'); }
       return { ok: true, media: { id: 'fixture-media' + sequence } };
@@ -582,7 +582,10 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
   endpoint = { origin: 'http://127.0.0.1:2' };
   releaseReconnect();
   await tick();
-  assert.equal(requests.length, 14); // composing(true) + voice upload only; no /api/send after reconnect.
+  assert.equal(requests.length, 15);
+  assert.equal(requests[14].url, '/api/message/action');
+  assert.equal(requests[14].target, requests[13].target);
+  assert.notEqual(requests[14].target, endpoint);
   assert.equal(voice.getState().status, '连接已断开，上次语音未发送');
   // Explicit stop mid-upload must cancel without replaying /api/send and keep stopped status.
   let releaseStop;
@@ -592,6 +595,8 @@ test('voice wake gates enrollment, serializes speech, and restores tray status',
   voice.stop();
   releaseStop();
   await tick();
+  assert.equal(requests.at(-2).url, '/api/message/action');
+  assert.deepEqual(requests.at(-2).body, { action: 'delete', media_id: 'fixture-media' + sequence });
   assert.equal(requests.filter(r => r.url === '/api/send').length, 3);
   assert.equal(voice.getState().status, '语音唤醒已关闭');
   upload = null;

@@ -86,7 +86,7 @@ function ImageLightbox({
   return createPortal(
     <dialog
       ref={dialog}
-      aria-label="查看原图"
+      aria-label="查看发送图片"
       className="fixed inset-0 m-0 w-full h-full max-w-none max-h-none open:flex flex-col items-center justify-center bg-black/85 backdrop:bg-transparent p-4"
       style={{
         touchAction: "none",
@@ -295,7 +295,7 @@ export function PhotoAlbum({
       {caption && !/^\[(图片|image)\]$/i.test(caption) && <span className="text-sm whitespace-pre-wrap">{caption}</span>}
       {gallery !== null && (
         <ImageLightbox
-          items={photos.map((p, i) => ({ src: urls[i] || "", alt: p.media.name || "原图" }))}
+          items={photos.map((p, i) => ({ src: urls[i] || "", alt: p.media.name || "发送图片" }))}
           index={gallery}
           onClose={() => setGallery(null)}
           onNavigate={go}
@@ -456,7 +456,7 @@ function LiveMediaItem({message, compact, showTranscript, transcriptStatus}: Med
           alt={media.name || "图片"}
           onClick={() => setExpanded(true)}
         />
-        {expanded && <ImageLightbox items={[{ src: url, alt: media.name || "原图" }]} index={0} onClose={() => setExpanded(false)} />}
+        {expanded && <ImageLightbox items={[{ src: url, alt: media.name || "发送图片" }]} index={0} onClose={() => setExpanded(false)} />}
       </>
     );
   if (isVideo(media))
@@ -497,7 +497,7 @@ export async function prepareChatFile(file: File): Promise<File> {
       for (const quality of [0.9, 0.82, 0.74, 0.66, 0.58, 0.5, 0.42, 0.34]) {
         const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
         if (blob && blob.size <= 4.8 * 1024 * 1024)
-          return new File([blob], (file.name.replace(/\.[^.]*$/, "").slice(0, 100) || "photo") + ".jpg", { type: "image/jpeg" });
+          return Object.assign(new File([blob], (file.name.replace(/\.[^.]*$/, "").slice(0, 100) || "photo") + ".jpg", { type: "image/jpeg" }), { convertedFrom: file.name });
       }
     }
     throw Error("图片压缩后仍过大");

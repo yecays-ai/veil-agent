@@ -9,7 +9,12 @@ from veil import interaction
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.brain.learned_evidence import message_version
 from veil.chat import processing
-from veil.chat.attachment_utils import CaptureToolResult, read_attachment, valid_attachment_row, voice_recording
+from veil.chat.attachment_utils import (
+    CaptureToolResult,
+    read_attachment,
+    valid_attachment_row,
+    voice_recording,
+)
 from veil.core.agent_types import (
     MESSAGE_ID_RE,
     UserError,
@@ -416,7 +421,9 @@ def _open_original(chat, row, index, tool_call_id, reader, limit, *, offset=0, v
                 'id': media['id'], 'filename': media.get('filename') or media['id'] + '.wav',
             })
         except UserError:
-            text = '[Original recording unavailable. No audio attached.]\n' + text
+            warning = '[Original recording unavailable. No audio attached.]\n'
+            header = warning + header
+            text = warning + text
         else:
             if not transcript:
                 text += '\n[No transcript available. Original playback requires a native-audio route.]'

@@ -294,7 +294,7 @@ export function decorateChatMessage(
   return {
     ...message,
     kind: "sticker",
-    sticker: { id: sticker?.id || message.id, label: match[2], url: sticker?.url, file: sticker?.url && sticker.file === stickerHistory[tag] ? undefined : stickerHistory[tag], caption },
+    sticker: { id: sticker?.id || message.id, label: match[2], file: stickerHistory[tag] || sticker?.file, caption },
   };
 }
 

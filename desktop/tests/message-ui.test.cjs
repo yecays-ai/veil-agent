@@ -37,9 +37,10 @@ test('recall removes media and attachment affordances rather than restoring stal
 });
 
 test('historical sticker file wins over a current same-name replacement',()=>{
-  const tag='[表情包：pack/sticker]', m={id:'m',content:tag}, current={id:'s',label:'sticker',sendText:tag,url:'current.png',file:'current.png'};
+  const tag='[表情包：pack/sticker]', m={id:'m',content:tag}, current={id:'s',label:'sticker',sendText:tag,file:'current.png'};
   assert.equal(decorateChatMessage(m,[current],{[tag]:'historical.png'}).sticker.file,'historical.png');
-  assert.equal(decorateChatMessage(m,[current],{[tag]:'current.png'}).sticker.file,undefined);
+  assert.equal(decorateChatMessage(m,[current],{[tag]:'current.png'}).sticker.file,'current.png');
+  assert.equal(decorateChatMessage(m,[current],{}).sticker.file,'current.png');
   assert.equal(decorateChatMessage(m,[],{[tag]:'historical.png'}).sticker.file,'historical.png');
 });
 

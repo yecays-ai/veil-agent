@@ -478,7 +478,8 @@ class Hub:
         self.input_coordinator.accept(request_id, digest)
         self.input_coordinator.enqueue(item)
 
-    def submit(self, text, request_id, media_id=None, *, source=None, received=None, after_media=None, reply_to=None):
+    def submit(self, text, request_id, media_id=None, *, source=None, received=None, after_media=None, reply_to=None,
+               sticker_id=None):
         media_ids = media_id if isinstance(media_id, list) else [media_id] if media_id is not None else []
         if any(not isinstance(m, str) or not MEDIA_ID_PATTERN.fullmatch(m) for m in media_ids):
             return SubmissionReceipt('media')
@@ -492,6 +493,11 @@ class Hub:
         with inputs.admission(item, digest) as rejected:
             if rejected:
                 return SubmissionReceipt(rejected)
+            if sticker_id is not None:
+                library = self.sticker_library
+                sticker = library.resolve_marker(text) if library else None
+                if not sticker or sticker['id'] != sticker_id or not library.read_file(sticker['file']):
+                    return SubmissionReceipt('sticker')
             chat, external = self.chat, external_chat_source(source)
             received = received or now()
             if reply_to and (command or not chat or not processing.quote_sources(chat, [{'reply_to': reply_to}])):
@@ -526,6 +532,9 @@ class Hub:
                 if row is None:
                     self.discard_voice(media['id'], request_id)
                     return failure
+            # A wake upload can still be cancelled before this submission.
+            if source == 'voice_wake' and media and media.get('kind') == 'voice' and not media.get('transcription_error'):
+                self.media.start_voice_transcription(self.config_root, media['id'], self.voice_transcribed)
             if blocked:
                 if isinstance(media, dict) and media.get('kind') == 'voice':
                     self.media.finish_voice(media)

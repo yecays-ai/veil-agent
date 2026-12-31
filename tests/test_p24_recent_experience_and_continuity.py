@@ -120,6 +120,7 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
 
     def test_search_reopens_my_sent_picture_from_the_snapshot(self):
         import re
+
         from veil.chat import bubbles
         from veil.chat.attachment_utils import MediaFiles, inspect_attachment
 

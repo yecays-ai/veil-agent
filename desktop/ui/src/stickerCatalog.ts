@@ -29,21 +29,13 @@ export function useStickerCatalog() {
 export async function fetchStickerCatalog(body?: Record<string, unknown>, upload = false) {
   const rev = ++stickerRev;
   const data = await api<StickerApiResult>(upload ? "/api/stickers/upload" : "/api/stickers", body);
-  const packs = await Promise.all(
-    data.packs.map(async (pack) => ({
-      id: pack.id || pack.name,
-      name: pack.name,
-      stickers: await Promise.all(
-        pack.stickers.map(async (sticker) => ({
-          id: sticker.id,
-          label: sticker.name,
-          file: sticker.file,
-          url: await window.veilDesktop.stickerUrl(sticker.file).catch(() => undefined),
-          sendText: "[表情包：" + pack.name + "/" + sticker.name + "]",
-        })),
-      ),
+  const packs = data.packs.map((pack) => ({
+    id: pack.id || pack.name,
+    name: pack.name,
+    stickers: pack.stickers.map(({ id, name, file }) => ({
+      id, label: name, file, sendText: "[表情包：" + pack.name + "/" + name + "]",
     })),
-  );
+  }));
   if (rev === stickerRev) {
     cachedStickers = { packs, history: data.history || {} };
     stickerListeners.forEach((fn) => fn());

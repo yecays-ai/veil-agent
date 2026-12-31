@@ -67,7 +67,6 @@ export interface DecisionPayload {
 export interface StickerPayload {
   id: string;
   label: string;
-  url?: string;
   file?: string;
   sendText?: string;
   caption?: string;

@@ -130,6 +130,21 @@ class WebTests(unittest.TestCase):
             return exc.code, json.loads(exc.read() or b'{}')
 
 
+    def test_selected_sticker_requires_a_readable_current_file(self):
+        from veil.chat.stickers import StickerLibrary
+        library = self.hub.sticker_library = StickerLibrary(self.store.root / 'stickers')
+        sticker = library.add_bytes('birds', 'blue', b'GIF89a' + b'0' * 30, create_pack=True)
+        self.hub.ready, self.hub.busy = True, False
+        path = library.files / sticker['file']
+        for data in (b'', b'broken', None):
+            if data is None:
+                path.unlink()
+            else:
+                path.write_bytes(data)
+            status, error = self.call('/api/send', {'text': '[表情包：birds/blue]', 'sticker_id': sticker['id']})
+            self.assertEqual((status, error.get('error')), (409, 'sticker'))
+        self.assertFalse(self.store.read('test/chat.jsonl'))
+
     def test_sticker_pack_order_persists_without_rewriting_stickers(self):
         from veil.chat.stickers import StickerLibrary
         library = self.hub.sticker_library = StickerLibrary(self.store.root / 'stickers')
@@ -2131,9 +2146,12 @@ class WebTests(unittest.TestCase):
             origin = f'http://127.0.0.1:{self.port}'
             self.assertEqual(self.call('/api/composing', {'composing': True, 'client_id': 'voice-wake'}, origin=origin)[0], 200)
             status, uploaded = self.call('/api/voice', {
-                'mime': 'audio/wav', 'data': base64.b64encode(raw).decode(), 'send_first': True})
+                'mime': 'audio/wav', 'data': base64.b64encode(raw).decode(), 'send_first': True},
+                origin=origin, voice_wake=True)
             self.assertEqual(status, 202)
             mid = uploaded['media']['id']
+            self.assertNotIn(mid, self.hub.media.voice_jobs)
+            request.assert_not_called()
             status, _ = self.call('/api/send', {'text': '[voice message]', 'request_id': 'voice-send-' + mid,
                                                 'media': {'id': mid}}, voice_wake=True)
             self.assertEqual(status, 200)
@@ -2157,6 +2175,17 @@ class WebTests(unittest.TestCase):
         else:
             self.assertIn('fixture command', str(content))
             self.assertNotIn('input_audio', str(content))
+
+    def test_cancelled_wake_upload_can_be_deleted_without_transcription(self):
+        with patch.object(self.hub.media, 'start_voice_transcription') as start:
+            status, uploaded = self.call('/api/voice', {
+                'mime': 'audio/wav', 'data': base64.b64encode(self._silent_wav()).decode(), 'send_first': True},
+                origin=f'http://127.0.0.1:{self.port}', voice_wake=True)
+            self.assertEqual(status, 202)
+            mid = uploaded['media']['id']
+            self.assertEqual(self.call('/api/message/action', {'action': 'delete', 'media_id': mid})[0], 200)
+            self.assertIsNone(self.hub.media.info(mid))
+            start.assert_not_called()
 
     def test_voice_wake_source_preserves_native_audio(self):
         self._voice_wake_source_roundtrip(True)

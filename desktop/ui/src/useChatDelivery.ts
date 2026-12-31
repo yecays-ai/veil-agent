@@ -7,7 +7,7 @@ export type SelectedQuote = ChatMessage & { selection: symbol };
 type SendSource = "draft" | "action" | "file" | "decision" | "whisper";
 type Decision = { question: string; options: string[] };
 type Submission = {
-  id: string; content: string; key?: string; afterMedia?: string;
+  id: string; content: string; key?: string; afterMedia?: string; stickerId?: string;
   quote?: SelectedQuote | null; confirm?: (late: boolean) => void;
 };
 
@@ -172,7 +172,7 @@ export function useChatDelivery({
     setSending(false);
     syncComposing(undefined, sentDraft ? "sent" : undefined);
   }
-  async function deliver(body: { text: string; request_id: string; reply_to?: string; after_media?: string; media?: { id: string } }) {
+  async function deliver(body: { text: string; request_id: string; reply_to?: string; after_media?: string; sticker_id?: string; media?: { id: string } }) {
     const received = new Promise<void>((resolve) => {
       inFlight.current = { id: body.request_id, resolve };
     });
@@ -216,7 +216,7 @@ export function useChatDelivery({
   }
 
   async function send(
-    input: string | Decision, source: SendSource = "action", onConfirmed?: (late: boolean) => void, uploads?: ChatUploads,
+    input: string | Decision | StickerPayload, source: SendSource = "action", onConfirmed?: (late: boolean) => void, uploads?: ChatUploads,
   ): Promise<boolean> {
     if (lock.current) return false;
     if (uploads && typeof input === "string" && input.trimStart().startsWith("/")) {
@@ -242,8 +242,8 @@ export function useChatDelivery({
       const key = typeof input === "string" ? input : JSON.stringify(input);
       // A retry can belong to an older conversation. Only its server event may put it back here.
       if (!uploads && retry?.key === key) return await sendPart(source, { ...retry, confirm: onConfirmed });
-      const content = typeof input === "string" ? input : draw(input);
-      const message = { id: crypto.randomUUID(), content, key, afterMedia, quote: selected, confirm: onConfirmed };
+      const content = typeof input === "string" ? input : "options" in input ? draw(input) : input.sendText || "";
+      const message = { id: crypto.randomUUID(), content, key, afterMedia, stickerId: typeof input === "object" && "id" in input ? input.id : undefined, quote: selected, confirm: onConfirmed };
       if (!content.startsWith("/")) optimistic(message.id, content);
       return await sendPart(source, message);
     } finally {
@@ -258,7 +258,7 @@ export function useChatDelivery({
     retries.current.delete(source);
     try {
       await deliver({
-        text: content, request_id: id, after_media: message.afterMedia, reply_to: message.quote?.id,
+        text: content, request_id: id, after_media: message.afterMedia, sticker_id: message.stickerId, reply_to: message.quote?.id,
         media: upload?.mediaId ? { id: upload.mediaId } : undefined,
       });
     } catch (e) {
@@ -303,7 +303,7 @@ export function useChatDelivery({
       setError("正在发送上一条消息");
       return;
     }
-    const next = (stickerTail.current || Promise.resolve()).then(() => send(sticker.sendText || ""));
+    const next = (stickerTail.current || Promise.resolve()).then(() => send(sticker));
     stickerTail.current = next;
     syncComposing(true, "input");
     void next.finally(() => {

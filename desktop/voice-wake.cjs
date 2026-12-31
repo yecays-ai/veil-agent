@@ -63,8 +63,15 @@ function createVoiceWake({
         name: 'voice-wake.wav',
         duration: event.duration,
         send_first: true,
-      });
-      if (abortedBeforeSend()) return;
+      }, true, endpoint);
+      if (abortedBeforeSend()) {
+        await endpointRequest('/api/message/action', 'POST', {
+          action: 'delete', media_id: uploaded.media.id,
+        }, false, endpoint).catch(() => {
+          status = '上次语音未发送，未能确认草稿已清理';
+        });
+        return;
+      }
       const result = await endpointRequest('/api/send', 'POST', {
         text: '[voice message]',
         request_id: 'voice-send-' + uploaded.media.id,

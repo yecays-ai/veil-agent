@@ -1467,7 +1467,7 @@ class ChatSendUITests(unittest.TestCase):
                     toggle.click()
                     photos = group.locator('.cps-photo')
                     photos.nth(1).click()
-                    lightbox = page.get_by_role('dialog', name='查看原图')
+                    lightbox = page.get_by_role('dialog', name='查看发送图片')
                     expect(lightbox).to_be_visible()
                     expect(lightbox.get_by_role('button', name='关闭')).to_be_focused()
                     page.keyboard.press('Escape')

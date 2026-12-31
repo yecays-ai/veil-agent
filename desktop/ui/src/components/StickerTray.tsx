@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { GripVertical } from "lucide-react";
+import { StickerImage } from "./ChatRichCards";
 import type { StickerPayload } from "../types/veil";
 import { fetchStickerCatalog, useStickerCatalog } from "../stickerCatalog";
 import { api } from "../liveChat";
@@ -191,7 +192,7 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
           {pack?.stickers.map((sticker) =>
             manage ? (
               <div key={sticker.id} className="veil-card-strong relative rounded-xl p-1.5 min-w-0">
-                {sticker.url && <img src={sticker.url} alt={sticker.label} className="w-12 h-12 mx-auto object-contain" loading="lazy" />}
+                <StickerImage key={sticker.file} sticker={sticker} className="w-12 h-12 mx-auto object-contain" />
                 <input
                   key={sticker.id + sticker.label}
                   defaultValue={sticker.label}
@@ -213,7 +214,7 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
               </div>
             ) : (
               <button key={sticker.id} type="button" onClick={() => send(sticker)} className="flex flex-col items-center gap-1 p-1.5 rounded-xl cursor-pointer" title={sticker.label}>
-                {sticker.url && <img src={sticker.url} alt={sticker.label} loading="lazy" className="w-14 h-14 object-contain" />}
+                <StickerImage key={sticker.file} sticker={sticker} className="w-14 h-14 object-contain" />
                 <span className="text-[11px] truncate max-w-full text-ink-muted">{sticker.label}</span>
               </button>
             ),

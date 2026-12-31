@@ -1,11 +1,8 @@
 """Sticker library (表情包): local packs/files, SSRF-safe link import, and model tool."""
 import base64
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 import http.client
 import ipaddress
 import json
-from pathlib import Path
 import re
 import secrets
 import socket
@@ -14,6 +11,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
 
 from veil.chat.attachment_utils import sniff_image as sniff
 from veil.core.url_requests import NoRedirect
@@ -476,7 +476,11 @@ class StickerLibrary:
         try:
             if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
                 return None
-            return path.read_bytes(), MIME_BY_SUFFIX[file_name.rsplit('.', 1)[1]]
+            data = path.read_bytes()
+            suffix = file_name.rsplit('.', 1)[1]
+            if not data or (suffix != 'svg' and sniff(data) != suffix):
+                return None
+            return data, MIME_BY_SUFFIX[suffix]
         except OSError:
             return None
 
