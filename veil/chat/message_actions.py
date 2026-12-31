@@ -304,6 +304,9 @@ def finish_message_recall(chat, message_id, role, *, qq_message_id=None):
         'attachments': [], 'capture_source': None, 'virtual_card': None, 'virtual_card_event': None, 'reply_to': None,
     }
     _change_messages(chat, [original], lambda: chat.store.update_record(chat.path, original[0], changes))
+    for sent in chat.turn.sent_messages:
+        if sent['message_id'] == message_id:
+            sent['recalled'] = True
     return original[1]
 
 

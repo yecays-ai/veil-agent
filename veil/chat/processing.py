@@ -94,7 +94,6 @@ def _save_inputs(chat, rows, request_id, received, history, stamp=None):
         })
         in_history.add(mid)
     if tracked := [m for r in rows if (m := r.get('message_id')) and m in received]:
-        chat.mark_incoming_processing(tracked)
         chat.commit_incoming(tracked)
 
 
@@ -204,13 +203,13 @@ def processing_batches(chat, records=None):
     return latest
 
 
-def _user_inputs(rows):
+def user_inputs(rows):
     return {r['message_id']: r for r in rows if r.get('role') == 'user' and is_shared_chat_message(r)}
 
 
 def reply_input_batch(chat, request_id, *, batch_id=None, batches=None):
     batches = processing_batches(chat) if batches is None else batches
-    users = _user_inputs(chat.history_events)
+    users = user_inputs(chat.history_events)
     # Only a named reminder may reopen an already answered batch.
     candidates = (batches[batch_id],) if batch_id in batches else reversed(batches.values())
     for row in candidates:
@@ -285,7 +284,7 @@ def latest_reply_group(rows, pending_ids=()):
 
 
 def _regeneration_inputs(rows, reply, batch):
-    users = _user_inputs(rows)
+    users = user_inputs(rows)
     ids = batch['message_ids'] if batch else reply.get('input_message_ids')
     parent = ids[0] if ids else reply.get('regeneration_parent_message_id')
     if parent and parent not in users:

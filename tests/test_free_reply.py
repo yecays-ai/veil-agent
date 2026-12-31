@@ -381,6 +381,23 @@ class FreeReplyTests(ChatTestCase):
         self.assertEqual((saved['pending'][0]['state'], saved['pending'][0]['note']), ('cancelled', ''))
         self.assertEqual(model.call_count, 1)
 
+    def test_deferred_note_does_not_reintroduce_an_edited_or_removed_input(self):
+        from veil.chat.message_actions import delete_messages, edit_message
+
+        model, requests = _model_script(
+            _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'old clue'})), _text_message('Got it'))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat.send('old clue\nmore', user_events=[{'content': 'old clue', 'message_id': 'a'},
+                                                {'content': 'more', 'message_id': 'b'}])
+        edit_message(chat, 'a', 'corrected')
+        self.assertNotIn('old clue', chat_cadence.pending_reply_later_context(chat))
+        delete_messages(chat, ['a'])
+        reopened = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat_cadence.request_reply(reopened, {}, Mock())
+        self.assertIn('chat:b', str(requests[-1][0]))
+        self.assertNotIn('old clue', str(requests[-1][0]))
+        self.assertIsNone(chat_cadence.pending_reply_later_context(reopened))
+
     def test_deferred_regeneration_replaces_only_after_delivery_across_restart(self):
         from datetime import datetime, timedelta
         model, prompts = _model_script(_text_message('initial wording'),

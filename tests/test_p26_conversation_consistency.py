@@ -197,7 +197,7 @@ class ConversationConsistencyTests(ChatTestCase):
         receipts=self.store.read('test/incoming-submissions.jsonl')
         for mid in ('first','second'):
             self.assertEqual([row['state'] for row in receipts if row.get('message_id')==mid],
-                             ['received','processing','committed'])
+                             ['received', 'committed'])
 
     def test_picture_received_before_dispatch_keeps_native_image_and_text_order(self):
         self.cfg.provider['input_modalities'] = ['text', 'image']
@@ -490,6 +490,39 @@ class ConversationConsistencyTests(ChatTestCase):
         batches = processing.processing_batches(reopened)
         self.assertEqual((batches['first']['state'], batches['extra']['state']), ('replied', 'failed'))
         self.assertEqual(processing.latest_read_message_id(reopened), 'extra')
+
+    def test_stopping_between_plain_bubbles_keeps_only_the_committed_prefix(self):
+        model, _ = _model_script(_text_message('one\ntwo\nthree'))
+        chat, hub, _ = self.make_chat(model)
+        save = chat_delivery.save_message
+
+        def stop_after_save(*args):
+            save(*args)
+            chat.user_stop.set()
+
+        with patch.object(chat_delivery, 'save_message', stop_after_save):
+            self.assertEqual(chat.send('start'), 'one')
+        chat_delivery.emit_reply_bubbles(chat, hub.output)
+        self.assertEqual([r['text'] for r in hub.events if r['kind'] == 'assistant'], ['one'])
+        self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['start', 'one'])
+
+    def test_withdrawn_bubble_cannot_suppress_a_new_identical_reply(self):
+        def respond(messages, **kwargs):
+            results = [r['content'] for r in messages if r['role'] == 'tool']
+            if not results:
+                return _tool_message(('post', 'bubble_up', {'text': 'Same line', 'done': False})), 10, 2, 0
+            if len(results) == 1:
+                mid = results[0].split('message_id=')[1].split()[0]
+                return _tool_message(('undo', 'unsend', {'message_id': mid})), 10, 2, 0
+            self.assertIn('Message withdrawn', results[-1])
+            return _text_message('Same line'), 10, 2, 0
+
+        chat, _, _ = self.make_chat(respond)
+        chat.send('start')
+        _, old, new = self.store.read(chat.path)
+        self.assertTrue(old['recalled'])
+        self.assertNotEqual(old['message_id'], new['message_id'])
+        self.assertEqual(new['content'], 'Same line')
 
     def test_multiline_tool_reply_is_not_published_again_as_final_text(self):
         text = 'first bubble\nsecond bubble'
