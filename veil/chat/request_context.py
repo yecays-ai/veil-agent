@@ -599,7 +599,7 @@ class TurnContext:
             messages.insert(idx, repl)
             self.labels[id(repl)] = 'memory.experience'
 
-    def fit_step(self, offered):
+    def fit_step(self, offered, protected=None):
         # A supplement may reintroduce background that did not fit the initial request.
         size = self.request_size(offered)
         if size <= self.limit:
@@ -611,11 +611,17 @@ class TurnContext:
                 size = self.request_size(offered)
                 if size <= self.limit:
                     return size
-        size = self.fit_old_tool_results(offered)
-        if size > self.limit:
+        older = self.messages[self.history_start + self.history_count:]
+        for msg in shorten_tool_results(older, self.retained_tool_results, protected):
+            self.journal.record_truncation(msg)
+            if (size := self.request_size(offered)) <= self.limit:
+                return size
+        if protected is not None:
+            return None
+        self.fit_history(offered)
+        if not self.turn.dream and self.request_size(offered) > self.limit:
             self._fit_private_context(self.messages, lambda: self.request_size(offered) > self.limit)
-            size = self.request_size(offered)
-        return size
+        return self.request_size(offered)
 
     def refresh_quote_targets(self, rows):
         messages = self.messages
@@ -686,19 +692,6 @@ class TurnContext:
             self.trim_note = (f'（本步上下文估算为 {self.request_size(offered)} / {self.limit} tokens，'
                               f'已裁到最近 {sum(m["role"] == "user" for m in self.history_slice())} 轮；完整聊天仍保存在本机。）')
 
-    def fit_old_tool_results(self, offered, protected=None):
-        if (size := self.request_size(offered)) <= self.limit:
-            return size
-        older = self.messages[self.history_start + self.history_count:]
-        for msg in shorten_tool_results(older, self.retained_tool_results, protected):
-            self.journal.record_truncation(msg)
-            if (size := self.request_size(offered)) <= self.limit:
-                return size
-        if protected is None:
-            self.fit_history(offered)
-            return self.request_size(offered)
-        return None
-
     def _fits_without_history(self, offered):
         # Keep the history when dropping it would still leave the result too large.
         history_tokens = estimate_message_tokens(self.history_slice(), self.calibration, self.image_tokens)
@@ -750,7 +743,7 @@ class TurnContext:
         image = observation_image_message(execution.result, identity_names(self.cfg))
         if image:
             self.pending_image_messages.append(image)
-        if self.fit_old_tool_results(next_offered, protected=msg) is not None or self._fits_without_history(next_offered):
+        if self.fit_step(next_offered, protected=msg) is not None or self._fits_without_history(next_offered):
             return getattr(execution.result, 'result_state', None)
         if image:
             self.pending_image_messages.pop()

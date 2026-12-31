@@ -303,12 +303,14 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertNotIn('response_items', _portable_history([{'role': 'assistant', 'response_items': items}])[0])
 
     def test_nested_private_note_replay_keeps_public_prefix(self):
-        from veil.chat.reply_text import replay_visible_parts, separate_heart
+        from veil.chat.reply_text import separate_heart_parts
 
         parts = ['Hi <heart>one', '<heart>two</heart> Bye']
-        visible = separate_heart(None, ''.join(parts))
-        self.assertEqual(visible, 'Hi')
-        self.assertEqual(replay_visible_parts(parts, visible), ['Hi', ''])
+        self.assertEqual(separate_heart_parts(None, parts), ['Hi', ''])
+        nested = '<heart>outer <heart>inner</heart> still private</heart>'
+        self.assertEqual(separate_heart_parts(None, ['Hi ' + nested, nested]), ['Hi', ''])
+        parts = ['  <hea', 'rt>secret</heart> A ', ' B ', '<heart/>  ']
+        self.assertEqual(separate_heart_parts(None, parts), ['', 'A ', ' B', ''])
 
     def test_responses_tool_discovery_replays_declarations_in_place(self):
         from veil.core.model_client import _call_responses

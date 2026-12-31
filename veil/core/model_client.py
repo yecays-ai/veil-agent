@@ -50,13 +50,9 @@ class _ModelMessage(SimpleNamespace):
             ]
         if self.tool_calls and (response := getattr(self, 'response', None)):
             # A private note stripped before execution must not reappear through native replay.
-            cleaned = self.content != response.output_text
+            cleaned = (self.content or '') != response.output_text
             if cleaned:
-                from veil.chat.reply_text import replay_visible_parts
-
-                messages = [item for item in response.output if item.type == 'message']
-                texts = [''.join(part.text for part in item.content if part.type == 'output_text') for item in messages]
-                visible_parts = iter(replay_visible_parts(texts, self.content or ''))
+                visible_parts = iter(self.response_parts)
             items = list(getattr(self, 'response_declarations', ()))
             for item in response.output:
                 if item.type == 'message' and cleaned:
@@ -421,6 +417,9 @@ def _call_responses(client, model, messages, tools, options, *, want_message, de
     prompt = getattr(usage, 'input_tokens', None)
     completion = getattr(usage, 'output_tokens', None)
     body = _ModelMessage(content=content, tool_calls=calls, response=final, response_declarations=declarations) if want_message else (content or '')
+    if want_message and calls and content:
+        body.response_parts = [''.join(p.text for p in item.content if p.type == 'output_text')
+                               for item in final.output if item.type == 'message']
     result = (body, prompt, completion, parse_cache_usage(usage, prompt, final))
     finish = 'length' if event.type == 'response.incomplete' else 'tool_calls' if calls else 'stop'
     return result + (finish,) if detail else result

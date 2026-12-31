@@ -100,6 +100,32 @@ class ConversationConsistencyTests(ChatTestCase):
         self.assertIsNone(self.store.read('test/context-log.jsonl')[-1]['sent'])
         self.assertFalse(processing.latest_read_message_id(chat))
 
+    def test_optional_background_cannot_block_a_tool_before_execution(self):
+        from veil.core.facts import request_byte_size
+
+        library = self.root / 'background.md'
+        library.write_text('[core] ' + '蓝' * 150, encoding='utf-8')
+        self.cfg = replace(self.cfg, background=str(library))
+        prompts = []
+
+        def model(messages, **kwargs):
+            prompts.append(copy.deepcopy(messages))
+            if len(prompts) == 1:
+                self.assertIn('patch_notes', [tool['function']['name'] for tool in kwargs['tools']])
+                reply = _tool_message(('lookup', 'patch_notes', {}))
+                reply.content = 'x' * 300
+            else:
+                reply = _text_message('Done')
+            return reply, request_byte_size(messages, kwargs.get('tools')) * 4 // 10, 10, 0
+
+        chat, _, _ = self.make_chat(model)
+        self.assertEqual(chat.send('first', message_id='first'), 'Done')
+        first, second = prompts
+        self.assertIn('[background]', str(first))
+        self.assertNotIn('[background]', str(second))
+        receipt, = [m for m in second if m.get('tool_call_id') == 'lookup']
+        self.assertEqual(receipt['content'], 'No capability changes are recorded yet.')
+
     def test_tool_followup_can_drop_background_without_losing_the_receipt(self):
         from veil.core.facts import request_byte_size
         from veil.system.request_snapshots import for_request

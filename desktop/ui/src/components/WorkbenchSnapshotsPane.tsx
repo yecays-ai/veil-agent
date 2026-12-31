@@ -85,7 +85,7 @@ export function WorkbenchSnapshotsPane(props: {
             >
               <strong className="text-[13px]">{r.kind || "请求"} · {formatShortTime(r.created_at)}</strong>
               <div className="text-xs mt-1 text-ink-muted">
-                {r.model} · {r.steps || 1} 次 · 约 {r.estimated_tokens ?? "—"} tokens
+                {r.model} · 已发起 {r.steps ?? 1} 次 · 约 {r.estimated_tokens ?? "—"} tokens
               </div>
             </WorkbenchRow>
           ))}

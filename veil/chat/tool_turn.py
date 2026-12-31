@@ -385,7 +385,11 @@ class ToolTurn:
         if message.tool_calls:
             if finish == 'length':
                 return self._stop_tools('output_limit', '模型输出达到长度上限，本步工具没有执行，已完成的操作保留。')
-            message.content = reply_text.separate_heart(self.turn, message.content)
+            if parts := getattr(message, 'response_parts', None):
+                message.response_parts = reply_text.separate_heart_parts(self.turn, parts)
+                message.content = ''.join(message.response_parts)
+            else:
+                message.content = reply_text.separate_heart(self.turn, message.content)
             return self.execute_tool_calls(step, message)
         return self._handle_text(step, message, prompt, completion, finish, field)
 
@@ -609,7 +613,7 @@ class ToolTurn:
         self.messages.append(assistant_record)
         placeholders = [{'role': 'tool', 'tool_call_id': c.id, 'content': OMITTED_RESULT} for c in message.tool_calls]
         self.messages.extend(placeholders)
-        can_report = self.context.fit_old_tool_results(next_offered) <= self.context.limit
+        can_report = self.context.fit_step(next_offered) <= self.context.limit
         del self.messages[-len(placeholders):]
         return placeholders if can_report else None
 
