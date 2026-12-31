@@ -30,7 +30,7 @@ def fixture_event_append(memory, name, row):
     events = EventMemory(memory)
     if name in ('events', 'event-stages'):
         write = brain_events.upsert_event if name == 'events' else brain_events.upsert_stage
-        memory.brain_authority.write_event_rows(lambda db: write(db, row, commit=False, ensure=False))
+        memory.brain_authority.write_event_rows(lambda db: write(db, row))
     else:
         events.append_ledger(name, row)
 

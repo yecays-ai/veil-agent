@@ -29,6 +29,8 @@ VEIL_BACKUP_DIR=X:\VEIL-backups
 
 ## 恢复
 
+日历以各角色的 `calendar.sqlite3`（v5）为准。旧文件随冷备保留，不合并回新库。只有[旧文件](../veil/life/calendar_db.py)而没有新库时，启动日历和恢复都会停止。请保留原件，在隔离副本上用 `865e063b` 完成首次转换，核对日记归档、记录、修改历史、打卡、心情、经期、提醒、撤销和删除存档，再重新冷备。不要用转换副本覆盖后来已有新写入的库。
+
 ```powershell
 $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 .venv\Scripts\python.exe -m veil.system.backup_restore verify --backup $backup

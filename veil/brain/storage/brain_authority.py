@@ -117,14 +117,14 @@ def initialize(path):
     conn = sqlite3.connect(str(path), timeout=30)
     try:
         conn.executescript(SCHEMA)
-        brain_writer.ensure_schema(conn)
-        brain_events.ensure_schema(conn)
+        for ddl in brain_writer.TABLE_DDLS:
+            conn.execute(ddl)
+        conn.execute("INSERT INTO meta(key,value) VALUES('schema_version', ?)", (str(brain_events.SCHEMA_VERSION),))
         from veil.brain.storage.brain_migrate import MIGRATIONS
         conn.executemany("INSERT INTO meta(key,value) VALUES(?,'1')", ((key,) for key in MIGRATIONS))
         check = conn.execute('PRAGMA quick_check').fetchone()
         if not check or check[0] != 'ok':
             raise BrainDatabaseProblem('新建 brain.db 后完整性检查失败；请从备份恢复。')
-        conn.commit()
         brain_writer.refresh_digest(conn)
     except Exception:
         conn.rollback()
@@ -201,7 +201,7 @@ def _sync_event_metadata(conn, event_id, changes, stamp, panel_edit, *, body_cha
         brain_events.use_current_body(event)
         if panel_edit:
             event['story_source'] = 'panel'
-    return brain_events.upsert_event(conn, event, commit=False, ensure=False)
+    return brain_events.upsert_event(conn, event)
 
 
 def trace_changes(args):
@@ -537,7 +537,7 @@ class BrainAuthority:
             if event_ref := memory_story(conn, memory_id):
                 event = brain_events.read_rows(conn, 'events', event_ref[0])[0]
                 self._apply_event_merge(conn, event, {key: current[key] for key in sources}, merge_events)
-                brain_events.upsert_event(conn, event, commit=False, ensure=False)
+                brain_events.upsert_event(conn, event)
             else:
                 for src in sources:
                     brain_writer.apply_merge_into(conn, src, memory_id, 'memory merge')
@@ -647,9 +647,9 @@ class BrainAuthority:
             if body:
                 event = event.copy()
                 brain_events.use_current_body(event)
-            brain_events.upsert_event(conn, event, commit=False, ensure=False)
+            brain_events.upsert_event(conn, event)
             for item in (*stages, *([stage] if stage is not None else ())):
-                brain_events.upsert_stage(conn, item, commit=False, ensure=False)
+                brain_events.upsert_stage(conn, item)
                 if memory_id:
                     conn.execute(
                         'INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)',
@@ -686,7 +686,7 @@ class BrainAuthority:
                     brain_writer.apply_update_memory(conn, src_id, {'why_remembered': why},
                         operation_reason='合并归档保留记忆原因', archive_raw=True, event_id=old_id)
                 moved = brain_events.relocate_stages(conn, old_id, event_id)
-                brain_events.upsert_event(conn, {**payload, 'status': 'merged', 'merged_from': event_id}, commit=False, ensure=False)
+                brain_events.upsert_event(conn, {**payload, 'status': 'merged', 'merged_from': event_id})
                 brain_events.append_ledger(conn, 'event-op', {'at': brain_writer.now(), 'op': 'merge', 'from': old_id, 'into': event_id, 'stages': moved})
             brain_writer.apply_merge_into(conn, src_id, target_id, 'event merge')
         stages = brain_events.read_rows(conn, 'event-stages', event_id, stage_scope='committed')

@@ -31,7 +31,7 @@ class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
 
         def seed(db):
             for event in events if events is not None else [self.event('V1', 'frag')]:
-                brain_events.upsert_event(db, event, commit=False, ensure=False)
+                brain_events.upsert_event(db, event)
 
         memory.brain_authority.write_event_rows(seed)
         return memory

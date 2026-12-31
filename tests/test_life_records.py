@@ -41,17 +41,18 @@ class LifeRecordsTest(unittest.TestCase):
                 self.assertEqual(state, '成功', text)
                 self.assertIs(json.loads(text)['remind'], remind)
 
-    def test_import_retains_latest_valid_check_and_reopens_without_legacy_reads(self):
-        with temporary_calendar('fixture') as records:
-            path = records.path.with_name('life-daily-checks.jsonl')
-            path.parent.mkdir()
-            entry = dict(day='2026-12-22', id='n', state='completed')
-            path.write_text(json.dumps(entry) + '\n' + json.dumps(dict(entry, state='invalid')))
-            self.assertEqual(records.daily_checks()['days']['2026-12-22']['n']['state'], 'completed')
-            backup, = path.parent.glob('calendar-backup-*')
-            self.assertEqual((backup / path.name).read_bytes(), path.read_bytes())
-            path.write_text('broken')
-            self.assertEqual(LifeRecords(records.store, 'fixture').daily_checks(), records.daily_checks())
+    def test_legacy_calendar_cannot_be_shadowed_by_an_empty_database(self):
+        from veil.life.calendar_db import LEGACY_FILES
+
+        for name in LEGACY_FILES:
+            with self.subTest(name=name), temporary_calendar('fixture') as records:
+                source = records.path.with_name(name)
+                source.parent.mkdir()
+                source.write_bytes(b'legacy')
+                with self.assertRaisesRegex(ValueError, '865e063b'):
+                    records.daily_checks()
+                self.assertFalse(records.path.exists())
+                self.assertEqual(source.read_bytes(), b'legacy')
 
     def test_completion_keeps_recorded_day_across_timezones_and_id_finds_finished_deadline(self):
         with temporary_calendar('fixture') as records:
@@ -210,10 +211,9 @@ class LifeRecordsTest(unittest.TestCase):
             with patch('veil.life.life_records.now',return_value='2026-11-24T14:00:00+08:00'):
                 records.write({'id':todo['id'],'state':'completed'},'Lan')
                 records.edit_period({'previous':None,'start':'2026-11-24','end':None})
-            migrated = LifeRecords(store, 'copy')
-            migrated.path.parent.mkdir()
-            migrated.path.with_name('life-records.json').write_text(json.dumps({
-                'records': stored_records(records), 'periods': records.periods()}))
+            migrated = LifeRecords(store, 'peter')
+            with migrated.transaction() as db:
+                db.execute("UPDATE checks SET body=json_set(body,'$.reconstructed',json('true'))")
             chat = SimpleNamespace(life_records=migrated, long_tasks=SimpleNamespace(read_all=dict, history=lambda: []))
             page = desktop_records(chat, '2026-11')
             self.assertEqual(page['records'][0]['id'],todo['id'])
@@ -292,8 +292,9 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual((len(visible),folded),(30,5))
             self.assertEqual({r['id'] for r in visible},{str(i) for i in range(35)}-{'0','1','28','29','30'})
             records=LifeRecords(store,'legacy')
-            records.path.parent.mkdir()
-            records.path.with_name('life-records.json').write_text(json.dumps({'records':[{'id':'old','kind':'diary','title':'Old diary','owner':'共同','date':'2026-10-01','state':'active','content':'','created_by':'Peter','created_at':'x','updated_by':'Peter','updated_at':'x','history':[]}]}),encoding='utf-8')
+            with records.transaction() as db:
+                db.execute('CREATE TABLE archived_diary(id TEXT PRIMARY KEY, body TEXT NOT NULL)')
+                db.execute('INSERT INTO archived_diary VALUES (?,?)', ('old', json.dumps({'title': 'Old diary'})))
             self.assertEqual(stored_records(records), [])
             self.assertEqual(json.loads(records.invoke({'action':'list'})[0]),[])
             with self.assertRaises(ValueError): records.write({'id':'old','title':'changed'},'Peter')

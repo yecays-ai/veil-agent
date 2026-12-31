@@ -47,7 +47,7 @@ class DreamLibraryReviewTest(TestCase):
                 brain_events.upsert_event(db, {
                     'event_id': eid, 'memory_id': mid, 'last_at': last_at, 'status': status,
                     'closed_reason': close_reason, 'title': eid, 'story': eid,
-                }, ensure=False, commit=False)
+                })
 
     def test_dream_scoped_read_matches_all_cards_and_reverse_links(self):
         from veil.brain.storage.brain_authority import Sidecar
@@ -127,11 +127,11 @@ class DreamLibraryReviewTest(TestCase):
             brain_events.upsert_event(db, {
                 'event_id': 'event', 'memory_id': event_card, 'status': 'open',
                 'story': 'intro\x00robocrow 雨夜画廊', 'title': 'Event',
-            }, ensure=False, commit=False)
+            })
             brain_events.upsert_stage(db, {
                 'stage_id': 'stage', 'event_id': 'event', 'state': 'committed',
                 'why': 'because\x00quartzboard 新的回忆',
-            }, ensure=False, commit=False)
+            })
         with closing(sqlite3.connect(self.db)) as db, db:
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='library_memories'").fetchone():
                 self.skipTest('SQLite trigram support is optional')

@@ -267,7 +267,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
                     'event_id': 'ev-tea', 'title': 'Tea Ritual', 'memory_id': mid,
                     'status': 'open', 'created_at': '2026-11-01T10:00:00+08:00',
                     'last_saved_at': '2026-11-01T10:00:00+08:00', 'stage_count': 1,
-                }, commit=False, ensure=False)
+                })
         events = mem.event_memory()
         outcome = events.close_event('ev-tea', 'dream tried to close')
         self.assertEqual(outcome, 'locked')

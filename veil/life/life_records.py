@@ -28,7 +28,6 @@ from veil.life.calendar_db import (
     save_reminder,
     save_undo,
 )
-from veil.life.calendar_import import migrate_calendar
 from veil.tools.tool_access import local_tool
 
 READ_ACTIONS = ('list', 'history')
@@ -178,7 +177,7 @@ def _event_summary(row, *, details=False):
 
 class LifeRecords(CalendarDB):
     def __init__(self, store, character_id, cfg=None):
-        super().__init__(store, character_id, migrate_calendar)
+        super().__init__(store, character_id)
         self.cfg = cfg
         self.on_lan_record_changed = None
 

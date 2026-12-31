@@ -95,6 +95,7 @@ class Chat:
         from veil.autonomy.long_tasks import LongTaskStore
         from veil.autonomy.thoughts import ThoughtIndex
         from veil.integrations.mcp_services import MCPServices
+        from veil.life.calendar_db import LegacyCalendarError
         from veil.life.life_records import LifeRecords
         from veil.tools.host_turn import HostTurn
         from veil.tools.pending_approvals import PendingApprovals
@@ -126,6 +127,8 @@ class Chat:
         self.life_records.on_lan_record_changed = self._notify_lan_record_changed
         try:
             self.life_records.ensure_checks_started()
+        except LegacyCalendarError as exc:
+            logging.warning('%s', exc)
         except (OSError, ValueError) as exc:
             logging.warning('Calendar startup failed (%s). Original data retained.', type(exc).__name__)
         self.thoughts, self.autonomy_controller = ThoughtIndex(store, cfg.id), None
