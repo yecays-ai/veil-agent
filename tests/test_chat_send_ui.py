@@ -539,7 +539,10 @@ class ChatSendUITests(unittest.TestCase):
             with patch('veil.chat.chat_appearance.time', SimpleNamespace(time=lambda: chat.chat_appearance['expires_at'] + 1)):
                 expect(phone.locator('[data-chat-backdrop]')).to_have_count(0)
                 self.assertIsNone(request('/api/events?after=0&compact=1')['data']['chat_appearance'])
-            turn('again', {'css': css})
+            turn('again', {'css': css.replace('#bb6342', '#4422bb')})
+            # The previous style can reappear when the mocked clock returns to real time.
+            for page in (phone, desktop):
+                expect(page.locator('.veil-bubble-ai').first).to_have_css('outline-color', 'rgb(68, 34, 187)')
             self.assertNotIn(f'Lan 清空了 {chat.cfg.name} 的临时 CSS', str(fixture.model.call_args.args[0]))
             self.assertEqual(request('/api/message/action', {
                 'action': 'clear_chat_css', 'expires_at': original['expires_at']})['status'], 409)
