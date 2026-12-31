@@ -1,6 +1,5 @@
 """Ticket 357: every tool is registered in one table, rarely used ones are opened on demand, and the text carried
-on every request has a ceiling. Fictional tools and a fake model only."""
-import importlib
+on every request has a ceiling. Local tool definitions, fictional services and a fake model."""
 import json
 import tempfile
 import unittest
@@ -12,6 +11,7 @@ from unittest.mock import Mock, patch
 from tests.chat_fixture import _call, _text_message, tool_response, write_character
 from veil.chat import tool_schemas as chat_tools
 from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.tools import tool_access
 from veil.tools.tool_groups import (
     ALWAYS_ON,
     BUDGET,
@@ -22,54 +22,13 @@ from veil.tools.tool_groups import (
 
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
                 'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'other')
-# Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
-SCHEMA_MODULES = (
-    'veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native',
-    'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents',
-    'veil.life.life_records', 'veil.life.wallet', 'veil.phone_activity', 'veil.tools.host_files',
-    'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
-    'veil.chat.chat_search', 'veil.interaction', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
-    'veil.integrations.web_tools', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview',
-)
-
-
-def tool(name, text=''):
-    return SimpleNamespace(name=name, description=text or f'{name} tool.',
-                           inputSchema={'type': 'object', 'properties': {}})
 
 
 def schema(name, text='x'):
-    return {'type': 'function', 'function': {'name': name, 'description': text,
-                                             'parameters': {'type': 'object', 'properties': {}}}}
-
-
-def repository_schemas():
-    found = {}
-
-    def consider(value):
-        if isinstance(value, dict) and value.get('type') == 'function' and isinstance(value.get('function'), dict):
-            found[value['function']['name']] = value
-        elif hasattr(value, 'inputSchema') and isinstance(getattr(value, 'name', None), str):
-            found[value.name] = {'type': 'function', 'function': {
-                'name': value.name, 'description': getattr(value, 'description', ''),
-                'parameters': value.inputSchema}}
-        elif isinstance(value, (list, tuple)):
-            for item in value:
-                consider(item)
-
-    for module in SCHEMA_MODULES:
-        for value in list(vars(importlib.import_module(module)).values()):
-            consider(value)
-    return found
+    return tool_access.function_schema(tool_access.local_tool(name, text, {}))
 
 
 class RegistryTests(unittest.TestCase):
-    def test_every_tool_the_program_defines_is_registered(self):
-        from veil.tools.tool_access import LOCAL_TOOL_POLICIES
-        known = LOCAL_TOOL_POLICIES.keys() | repository_schemas().keys()
-        unregistered = sorted(name for name in known if group_of(name) == 'other')
-        self.assertEqual(unregistered, [], 'add these tools to ALWAYS_ON or a group in tool_groups.py')
-
     def test_a_tool_sits_in_one_place_only(self):
         grouped = [name for names in GROUP_TOOL_NAMES.values() for name in names]
         self.assertEqual(len(grouped), len(set(grouped)))
@@ -88,14 +47,6 @@ class RegistryTests(unittest.TestCase):
 
 
 class BudgetTests(unittest.TestCase):
-    def test_repository_tools_carried_on_every_request_fit_the_budget(self):
-        rows = inventory(list(repository_schemas().values()), PETER_GROUPS)
-        large = {row['name']: row['bytes'] for row in rows['rows'] if row['bytes'] > BUDGET['tool']}
-        if large:
-            warnings.warn(f"Tool definitions above advisory {BUDGET['tool']} bytes: {large}")
-        self.assertLessEqual(rows['always_on_bytes'], BUDGET['always_on'])
-        self.assertEqual([item for item in rows['over'] if item['kind'] == 'always_on'], [])
-
     def test_inventory_reports_sizes_groups_and_overruns(self):
         big = 'x' * (BUDGET['group'] + 1)
         schemas = [schema('hold'), schema('trace_mem'), schema('memory_timeline'),
@@ -128,8 +79,7 @@ tool_groups = [{groups}]
 ''')
         store = Store(root / 'data')
         self.tools = SimpleNamespace(begin_request=lambda autonomy=False: None,
-            tools=[tool('read_notes'), tool('herd_window'), tool('hold'),
-                   tool('trace_mem'), tool('memory_timeline'), tool('mem_shelf')],
+            tools=self.local_tools(),
             capability_event=None, capability_event_model=None, description='Tools. ',
             preview_summary=Mock(return_value='x'), invoke=Mock(return_value=('ok', '成功', 'x')))
         self.chat = Chat(self.cfg, store, Budget(store), Mock(), tools=self.tools, output=lambda *_: None)
@@ -138,6 +88,48 @@ tool_groups = [{groups}]
             schema('mcp__galatea_garden__get_thread'), schema('mcp__galatea_garden__nostos_status'),
             schema('mcp__nowhere__walk'), schema('mcp__weather__today')]
         self.chat.mcp_services.has_stateful_services.return_value = False
+
+    def local_tools(self):
+        from veil.brain.memory_tool_protocol import MEMORY_TOOLS
+        from veil.integrations.web_tools import RABBIT_HOLE, SKIM_PAGE
+        from veil.life.lab_preview import LabPreview
+        from veil.tools.host_execution import HOST_TOOL_SCHEMAS
+        from veil.tools.tools_agent import attach_game_tool
+        from veil.windows.screen_pop import SCREEN_POP_TOOL
+        from veil.windows.windows_interaction import WINDOWS_INTERACTION_TOOL_SCHEMAS
+        from veil.windows.windows_observer import WINDOW_TOOL_SCHEMAS
+
+        # Supply local definitions without opening host services or starting MCP workers.
+        games = tool_access.ToolDirectory([])
+        attach_game_tool(games, Mock())
+        return [
+            *MEMORY_TOOLS, *HOST_TOOL_SCHEMAS, *WINDOW_TOOL_SCHEMAS, *WINDOWS_INTERACTION_TOOL_SCHEMAS,
+            SCREEN_POP_TOOL, RABBIT_HOLE, SKIM_PAGE, *LabPreview(self.tmp.name).tools, *games.tools,
+        ]
+
+    def test_full_chat_catalog_is_grouped_and_fits_the_standing_budget(self):
+        chat = self.chat
+        self.cfg.tools['host_execution'] = True
+        chat.files = SimpleNamespace(host_execution_enabled=True)
+        chat.profile = chat.autonomy_controller = chat.voice = object()
+        chat.attachment_reader = chat.attachment_saver = chat.publish_timeline = Mock()
+        chat.user_notices = Mock()
+        chat.sticker_library = Mock()
+        chat.sticker_library.pack_summary.return_value = ''
+        chat.mcp_services.schemas.return_value = []
+        chat.mcp_services.has_stateful_services.return_value = True
+        (chat.store.root / chat.cfg.id / 'health-reports' / 'archive').mkdir(parents=True)
+        with patch('veil.life.life_metrics.paired', return_value=True), patch.object(
+            type(self.cfg.models), 'startup_choice', return_value='fake'
+        ):
+            report = chat.tool_inventory_snapshot
+        sizes = {row['name']: row['bytes'] for row in report['rows']}
+        self.assertFalse(tool_access.LOCAL_TOOL_POLICIES.keys() - sizes.keys())
+        self.assertTrue({'quest_check', 'ledger', 'stickers', 'peek_phone_screen', 'minime'} <= sizes.keys())
+        self.assertEqual([name for name in sizes if group_of(name) == 'other'], [])
+        if large := {name: size for name, size in sizes.items() if size > BUDGET['tool']}:
+            warnings.warn(f"Tool definitions above advisory {BUDGET['tool']} bytes: {large}")
+        self.assertLessEqual(report['always_on_bytes'], BUDGET['always_on'])
 
     def test_manifest_reads_do_not_block_retry_and_checkup_only_writes_on_append(self):
         from veil.tools.tool_facts import requires_replay_guard
@@ -161,7 +153,7 @@ tool_groups = [{groups}]
         self.assertIn(name, self.names())
 
         def call(action, **args):
-            request = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(dict(action=action, **args))))
+            request = _call(name, dict(action=action, **args), name)
             return _execute_tool_call(self.chat, request, 'probe', name, True, offered=chat_tools.tool_schemas(self.chat))
 
         self.assertEqual(json.loads(call('list').result)[0]['title'], 'Test')
@@ -186,7 +178,7 @@ tool_groups = [{groups}]
 
         def call(name, **args):
             offered = chat_tools.tool_schemas(self.chat)
-            request = SimpleNamespace(id=name, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+            request = _call(name, args, name)
             return _execute_tool_call(self.chat, request, 'probe', name, False, offered=offered)
 
         self.assertIn('check_phone', self.names())
@@ -225,7 +217,7 @@ tool_groups = [{groups}]
             self.chat.store.append(f'{self.cfg.id}/autonomy.jsonl', {
                 'started_at': when.isoformat(), 'tools': [{'tool':name} for name in names]})
         offered = chat_tools.tool_schemas(self.chat)
-        req = SimpleNamespace(id='stats', function=SimpleNamespace(name='my_log', arguments=json.dumps({'view':'today_stats'})))
+        req = _call('my_log', {'view': 'today_stats'}, 'stats')
         result = _execute_tool_call(self.chat, req, 'probe', 'my_log', False, offered=offered)
         self.assertEqual(result.state, '成功')
         stats = json.loads(result.result)
@@ -335,6 +327,8 @@ tool_groups = [{groups}]
             {item['function']['name'] for item in chat_tools.tool_schemas(chat)}))
 
     def test_work_entry_points_are_visible_on_the_first_model_request(self):
+        from tests.chat_fixture import _model_script
+
         self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
         self.cfg.tools['host_execution'] = True
         self.cfg.provider['max_input_tokens'] = 65536
@@ -343,27 +337,24 @@ tool_groups = [{groups}]
                   'tidy_icons', 'test_drive', 'launch_game',
                   'ambush_screen'}
         extra = {'rabbit_hole', 'skim_page', 'herd_window', 'poke_control'}
-        self.tools.tools = [tool(n) for n in sorted(direct | extra)]
         printer = {'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print'}
         self.chat.mcp_services.schemas.return_value = [schema(n) for n in sorted(printer | {'mcp__printer__read_print'})]
-        seen = []
-        def model(messages, **kwargs):
-            seen.append([x['function']['name'] for x in kwargs['tools']])
-            return SimpleNamespace(content='ok', tool_calls=[]), 10, 5, 0
-        self.chat.model.side_effect = model
+        self.chat.model, sent = _model_script(*[_text_message('ok') for _ in range(3)])
         for request in ('hello', 'Count the rows in this CSV'):
             self.chat.send(request)
-        self.assertEqual(len(seen), 2)
-        for names in seen:
-            self.assertEqual(set(names) & (direct | extra), direct)
-            self.assertLessEqual(printer | {'bubble_up'}, set(names))
+        self.assertEqual(len(sent), 2)
+        for _, tools in sent:
+            names = {item['function']['name'] for item in tools}
+            self.assertEqual(names & (direct | extra), direct)
+            self.assertLessEqual(printer | {'bubble_up'}, names)
             self.assertNotIn('mcp__printer__read_print', names)
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web', 'lab', 'desktop_control']}))
         self.assertLessEqual(extra, self.names())
         self.assertNotIn('append_file', self.names())
         self.cfg.tools['host_execution'] = False
         self.chat.send('Check again')
-        self.assertNotIn('shell', seen[-1])
+        self.assertEqual(len(sent), 3)
+        self.assertNotIn('shell', {item['function']['name'] for item in sent[-1][1]})
 
     def test_everyday_tools_stay_and_rare_ones_wait_behind_expand(self):
         from veil.brain.recall.recall_budget import reading_tools
@@ -482,7 +473,6 @@ tool_groups = [{groups}]
         from veil.prompts.instructions import _tool_rows
 
         self.cfg.tools['host_execution'] = True
-        self.tools.tools.append(tool('shell'))
         description = 'A saved host-tool description.'
         with patch('veil.prompts.tool_overrides', return_value={'shell': description}):
             schemas = chat_tools.tool_schemas(self.chat, full=True)

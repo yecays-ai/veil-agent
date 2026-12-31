@@ -2,6 +2,7 @@
 from collections import Counter
 
 from veil.brain.content_safety import safe_tool_activity_detail
+from veil.brain.memory_tool_protocol import NATIVE_TOOLS
 from veil.core.agent_types import UserError
 from veil.core.facts import ToolHistory, queued_delivery
 from veil.tools.tool_facts import tool_call_outcome, tool_display_state
@@ -39,9 +40,7 @@ def tool_activity_snapshot(hub, limit=240):
         rows = chat.store.read_tail(name, 5000)
     counts = Counter()
     projected = []
-    memory_names = {'hold', 'recall', 'trace_mem', 'dream', 'letter_write', 'letter_read',
-                    'letter_lock_update', 'I', 'memory_checkup', 'memory_history', 'memory_timeline',
-                    'mem_shelf', 'read_memory'}
+    memory_names = {*NATIVE_TOOLS, 'dream', 'letter_write', 'letter_read', 'letter_lock_update', 'I', 'memory_checkup'}
 
     def legacy_id(row):
         return 'legacy:' + ':'.join(str(row.get(key, '')) for key in ('request_id', 'time', 'tool', 'path'))

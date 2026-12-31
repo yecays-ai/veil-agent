@@ -367,7 +367,7 @@ class WebToolsTests(unittest.TestCase):
         worker.call.return_value = 'Contents of https://site6.example/:\n<error>No more content available.</error>'
         self.assertEqual(tools.invoke('skim_page', {'url': url})[1], '出错')
         for retired in ('dig_deep', 'web_research'):
-            self.assertFalse(tools.handles(retired))
+            self.assertNotIn(retired, {tool.name for tool in tools.tools})
             self.assertEqual(tools.invoke(retired, {'query': 'topic'})[1], '被拒绝')
 
     def test_small_result_limit_applies_to_fixed_messages(self):

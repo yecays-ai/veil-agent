@@ -13,8 +13,8 @@ from veil.brain.experience_memory import chat_source_version, visible_chat
 from veil.brain.memory_agent import record_memory
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
 from veil.brain.memory_tool_protocol import (
-    CONTENT_LIMIT, HOLD, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE,
-    MERGED_MEMORY_LIMIT_BYTES, NATIVE_TOOLS, PINNED_LIMIT, SEARCH, TITLE_LIMIT, TRACE, WHY_LIMIT,
+    CONTENT_LIMIT, MEMORY_TIMELINE, MEMORY_TOOLS,
+    MERGED_MEMORY_LIMIT_BYTES, PINNED_LIMIT, TITLE_LIMIT, WHY_LIMIT,
     MemoryToolResult, turn_provenance,
 )
 from veil.brain.recall.brain_retrieval import match_terms, recall_text
@@ -105,8 +105,7 @@ class NativeMemoryTools:
                 self.events.recover_interrupted()
             except Exception as exc:
                 logging.getLogger(__name__).warning('startup event recovery failed (%s)', type(exc).__name__)
-        self.tools = [HOLD, SEARCH, TRACE, MEMORY_HISTORY, MEMORY_CATALOG, MEMORY_READ,
-                      *([MEMORY_TIMELINE] if self.events is not None else [])]
+        self.tools = [tool for tool in MEMORY_TOOLS if self.events is not None or tool is not MEMORY_TIMELINE]
 
     def _memory_limit(self):
         vals = []
@@ -122,9 +121,6 @@ class NativeMemoryTools:
     def _too_long(self, text):
         limit = self._memory_limit()
         return (len(text), limit) if limit and len(text) > limit else None
-
-    def handles(self, name):
-        return name in NATIVE_TOOLS
 
     def preview_summary(self, name, args):
         if isinstance(args, dict):

@@ -242,10 +242,6 @@ class WebTools:
         self.startup_notice = (self.startup_notice + ' ' + message
                                if self.startup_notice else message)
 
-    @staticmethod
-    def handles(name):
-        return name in WEB_TOOL_NAMES
-
     def preview_summary(self, name, arguments):
         if name == 'rabbit_hole':
             return name
