@@ -1857,8 +1857,8 @@ class ChatSendUITests(unittest.TestCase):
                 expect(composer).to_have_value(sentence + '\n  next draft')
                 composer.fill('  ' + sentence + '  \n  next draft edited  ')
                 page.evaluate("() => {window.testSendMode='ok'; window.releaseReceipts()}")
-                if mobile:
-                    composer.blur()
+                # Let the chat loop commit the second message even if it saw the next draft first.
+                composer.blur()
                 expect(composer).to_have_value('  next draft edited  ')
                 expect(page.get_by_role('button', name=re.compile('storage'))).to_have_count(0)
                 _, second = sent
