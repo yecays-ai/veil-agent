@@ -59,7 +59,7 @@ EMBED_API_KEY=你的硅基流动密钥      # 记忆向量召回用
 
 当前版本不保证旧程序能读取或运行新数据；历史冷备份保持原样，必要时使用对应历史提交在隔离环境离线处理。
 
-[Windows 辅助脚本](../scripts/windows/) 另有恢复人设、撤销音色规则和打开隔离预览。GitHub 与浏览器按 [现行接入说明](../HANDOFF.md#原生能力替换联调现行配置参考) 配置。
+需要恢复已保存的人设时，双击 [restore-persona.cmd](../scripts/windows/restore-persona.cmd)。GitHub 与浏览器按 [现行接入说明](../HANDOFF.md#原生能力替换联调现行配置参考) 配置。
 
 ## 6. 模型与预算
 
