@@ -11,6 +11,7 @@ from veil.tools.recorded_tools import recorded_tool_name
 from veil.tools.tool_facts import tool_fact_rows, tool_fact_status
 from veil.autonomy import phone_push
 from veil.brain.content_safety import redact_text
+from veil.brain.memory_tool_protocol import NATIVE_TOOLS
 from veil.system.diagnostic_report import (
     AUTONOMY_LOG, CONSOLIDATION_STATE, CONTEXT_LOG,
     MEMORY_DIAGNOSTICS, PROVIDER_LOG, TOOLS_LOG,
@@ -41,10 +42,8 @@ GROUP_LABELS = {
     'nowhere': '乌有乡', 'social': '社交',
     'other': '未分组的新工具', 'lab': '实验台与工作区文件', 'self': '作息与记录',
 }
-MEMORY_TOOLS = {
-    'hold', 'recall', 'trace_mem', 'read_memory', 'mem_shelf',
-    'memory_history', 'memory_timeline',
-}
+
+
 def _clamp_hours(hours):
     try:
         return max(1, min(int(hours or 72), 24 * 30))
@@ -181,7 +180,7 @@ def _report_modules(root, role, hub, history, health, now):
         _observations('model', [*history[CONTEXT_LOG], *history[PROVIDER_LOG]],
                       lambda r: r.get('sent') and r.get('usage_status') == 'reported', lambda r: bool(r.get('type') or r.get('status'))),
         _observations('tools', tools, success, failure),
-        _observations('memory', [r for r in tools if recorded_tool_name(r) in MEMORY_TOOLS], success, failure),
+        _observations('memory', [r for r in tools if recorded_tool_name(r) in NATIVE_TOOLS], success, failure),
         _observations('autonomy', history[AUTONOMY_LOG], lambda r: r.get('result') == '完成',
                       lambda r: r.get('result') == '失败', 'finished_at'),
         _observations('glance', [r for r in tools if str(r.get('autonomy_run_id')).startswith('glance:')], success, failure),

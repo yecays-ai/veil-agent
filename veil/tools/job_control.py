@@ -1,9 +1,9 @@
 """Status and control of background host jobs and sub-agents for long tasks."""
 import json
 import re
-from types import SimpleNamespace
 
 from veil.core.facts import stable_hash, text_page
+from veil.tools.tool_access import local_tool
 
 HOST_OUTPUT_PAGE_BYTES = 8192
 DIRECTORY_PAGE_SIZE = 24
@@ -57,9 +57,7 @@ def job_status_tool(jobs=None, *, owner=False, subagent=False, task_control=Fals
     subs = getattr(jobs, 'subagents', None)
     actions = ['status'] if subagent else ['status', 'current', 'detail']
     props = {'action': {'type': 'string', 'enum': actions}, 'offset': {'type': 'integer', 'minimum': 0}}
-    schema = {'type': 'object', 'properties': props, 'additionalProperties': False}
     if subagent:
-        schema['required'] = ['job_id']
         description = 'Check, stop or read your own background job.'
         actions.append('stop')
     else:
@@ -82,7 +80,7 @@ def job_status_tool(jobs=None, *, owner=False, subagent=False, task_control=Fals
         description += ' Host output uses byte offsets. An unchanged next_offset means no more bytes available yet.'
         props.update(stream={'type': 'string', 'enum': ['stdout', 'stderr']},
                      max_bytes={'type': 'integer', 'minimum': 4, 'maximum': HOST_OUTPUT_PAGE_BYTES})
-    return SimpleNamespace(name='quest_check', description=description, inputSchema=schema)
+    return local_tool('quest_check', description, props, required=['job_id'] if subagent else [])
 
 
 def task_jobs(jobs, task_id):
