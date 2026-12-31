@@ -1,14 +1,11 @@
 """Ticket 385: one shared calendar (both see everything), Peter edits but never deletes Lan's records,
 optional time, a per-day log of daily to-dos, and two daily mood emoji."""
 import json
-import tempfile
-import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
-from tests.calendar_fixture import stored_records
+from tests.calendar_fixture import stored_records, temporary_calendar
 from veil.life import life_records
 from veil.life.calendar_db import save_record
 from veil.life.life_records import LifeRecords, valid_emoji
@@ -16,9 +13,7 @@ from veil.life.life_records import LifeRecords, valid_emoji
 
 class CalendarFixture(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.records = LifeRecords(SimpleNamespace(root=Path(self.temp.name), mutex=threading.RLock()), 'peter')
+        self.records = self.enterContext(temporary_calendar('peter'))
 
 
 class SharedCalendarTests(CalendarFixture):

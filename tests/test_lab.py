@@ -16,9 +16,7 @@ from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
 
 class LabTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.cfg = write_character(self.root, input_tokens=32768, model='fake',
                                         persona='Fictional persona', config='''[tools]
 enabled = true

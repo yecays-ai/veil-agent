@@ -23,9 +23,7 @@ def evidence(tool='scribble', path='lab/a.html', state='成功', read_only=False
 
 class WorkCheckpointTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.store = Store(Path(self.tmp.name) / 'data')
+        self.store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data')
         self.long_tasks = FakeLongTasks()
         self.checkpoint = InvestigationCheckpoint(self.store, 'test', self.long_tasks)
 

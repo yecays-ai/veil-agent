@@ -22,9 +22,7 @@ class TurnStopTests(unittest.TestCase):
     """Ticket 138: Peter ends his own turn with done; Lan's stop button ends it between steps."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cfg = replace(write_character(
             self.root,
             character='history_rounds = 20',

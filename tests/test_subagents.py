@@ -75,9 +75,7 @@ def _process_exited(pid):
 
 class ParallelSubagentTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_parallel_subagents_chat_midway_stop_one_and_collect_real_project_result(self):
         cfg, store = _make_role(self.root)

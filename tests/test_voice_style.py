@@ -16,9 +16,7 @@ SAMPLE = '# Rules\n\n- Short answers.\n\n# Samples\n\n> hello\nPeter: hi\nPeterï
 
 class FileTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (root / 'persona').mkdir()
         self.path = voice_path(root / 'persona' / 'fake.md')
         self.store = Store(root / 'data')
@@ -52,9 +50,7 @@ class FileTests(unittest.TestCase):
 
 class ChatTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = root
         self.seen = []
 

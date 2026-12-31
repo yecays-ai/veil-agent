@@ -88,11 +88,7 @@ except BaseException:
 
 class ProcessRecoveryTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=REPO)
-        self.root = Path(self.temp.name)
-
-    def tearDown(self):
-        self.temp.cleanup()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=REPO)))
 
     def _start(self, *args):
         return subprocess.Popen([sys.executable, "-c", _child_code(), *map(str, args)], cwd=REPO,

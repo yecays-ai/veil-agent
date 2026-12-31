@@ -108,9 +108,7 @@ class RealToolProbeTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        root = Path(self.temp.name)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cfg = write_character(
             root,
             name='Peter',

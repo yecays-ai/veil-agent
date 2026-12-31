@@ -33,9 +33,7 @@ else:
 
 class LocalMCPTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name)
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = self.base / 'project'
         self.cfg, self.store = _make_role(self.root, web_enabled=False)
         (self.root / '.env').write_text('FAKE_KEY=offline\n')

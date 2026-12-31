@@ -42,9 +42,7 @@ class IncompleteResponse(FakeResponse):
 
 class VoiceOutputTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)
         provider = {'model': 'fake', 'max_input_tokens': 6000,
