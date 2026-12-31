@@ -91,10 +91,25 @@ def separate_heart(turn, text):
 
 
 def separate_heart_parts(turn, parts):
+    visible, updates = split_heart_parts(parts)
+    apply_heart_updates(turn, updates)
+    return visible
+
+
+def model_reply_text(turn, message):
+    text = getattr(message, 'content', message)
+    updates = getattr(message, 'heart_updates', None)
+    if updates is None:
+        return separate_heart(turn, text)
+    apply_heart_updates(turn, updates)
+    return text or ''
+
+
+def split_heart_parts(parts):
     """Parse across output items once, keeping each public fragment in its original phase."""
     text = ''.join(parts)
     if '<heart' not in text.lower() and '</heart' not in text.lower():
-        return parts
+        return parts, []
     updates, kept, cursor = [], [], 0
     for match in _HEART_RE.finditer(text):
         kept.append((cursor, match.start()))
@@ -106,12 +121,6 @@ def separate_heart_parts(turn, parts):
         cursor = match.end()
     else:
         kept.append((cursor, len(text)))
-    if turn is not None and turn.heart_enabled and len(updates) == 1 and updates[0] is not None and updates[0] != turn.heart_note:
-        if updates[0] and updates[0] == turn.projected_heart and turn.heart_note is None:
-            turn.recorded_heart = updates[0]
-        else:
-            turn.private_note = {'heart_note': updates[0], 'time': now()}
-
     pieces, offset = [], 0
     for part in parts:
         end = offset + len(part)
@@ -126,7 +135,15 @@ def separate_heart_parts(turn, parts):
         pieces[i] = pieces[i].rstrip()
         if pieces[i]:
             break
-    return pieces
+    return pieces, updates
+
+
+def apply_heart_updates(turn, updates):
+    if turn is not None and turn.heart_enabled and len(updates) == 1 and updates[0] is not None and updates[0] != turn.heart_note:
+        if updates[0] and updates[0] == turn.projected_heart and turn.heart_note is None:
+            turn.recorded_heart = updates[0]
+        else:
+            turn.private_note = {'heart_note': updates[0], 'time': now()}
 
 
 def delivery_heart(chat):

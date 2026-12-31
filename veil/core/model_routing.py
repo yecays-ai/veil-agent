@@ -12,7 +12,7 @@ import time
 
 from veil.core.agent_types import BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now
 from veil.core.budget import token_calibration_key
-from veil.core.facts import is_deepseek_official, minimum_output_tokens, requires_user_wake_after_system
+from veil.core.facts import is_deepseek_official, minimum_output_tokens, requires_user_wake_after_system, uses_official_responses
 from veil.core.model_client import SubscriptionLimit, complete_reserved_request, invalid_payload
 from veil.core.model_request import (
     _portable_history, fit_attempt_output, is_image_input_rejection, messages_have_images, planning_output, prepare_request, remaining_wake_budget,
@@ -557,6 +557,8 @@ class ModelRouter:
                 chat.turn.actual_model = _model_info({**cand, 'provider': p})
                 opts = (dict(tools=tools, message_output=True, detail=True, max_tokens=cand_cfg.max_output_tokens)
                         if tool_turn else ({'detail': True} if chat.turn.regeneration_parent_message_id else {}))
+                if not tool_turn and (uses_official_responses(p) or p.get('protocol') == PLAN_PROTOCOL):
+                    opts['message_output'] = True
                 sent = True
                 try:
                     resp, lat, err = _run_reserved_call(

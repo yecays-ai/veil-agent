@@ -405,17 +405,21 @@ def _call_responses(client, model, messages, tools, options, *, want_message, de
     calls = [SimpleNamespace(id=item.call_id, type='function',
                              function=SimpleNamespace(name=item.name, arguments=item.arguments))
              for item in final.output if item.type == 'function_call']
-    # The SDK's output_text concatenates progress updates and the final reply.
+    # Separate private notes across all phases before selecting public final text.
     messages = [item for item in final.output if item.type == 'message']
-    if not calls:
-        messages = [item for item in messages if item.phase == 'final_answer'] or messages
     parts = [''.join(p.text for p in item.content if p.type == 'output_text') for item in messages]
+    heart_updates = None
+    if not calls:
+        from veil.chat.reply_text import split_heart_parts
+        parts, heart_updates = split_heart_parts(parts)
+        if any(item.phase == 'final_answer' for item in messages):
+            parts = [part for item, part in zip(messages, parts, strict=True) if item.phase == 'final_answer']
     content = ''.join(parts) or None
     usage = final.usage
     prompt = getattr(usage, 'input_tokens', None)
     completion = getattr(usage, 'output_tokens', None)
     body = (_ModelMessage(content=content, tool_calls=calls, response=final, response_declarations=declarations,
-                          response_parts=parts, original_parts=parts) if want_message else (content or ''))
+                          response_parts=parts, original_parts=parts, heart_updates=heart_updates) if want_message else (content or ''))
     result = (body, prompt, completion, parse_cache_usage(usage, prompt, final))
     finish = 'length' if event.type == 'response.incomplete' else 'tool_calls' if calls else 'stop'
     return result + (finish,) if detail else result

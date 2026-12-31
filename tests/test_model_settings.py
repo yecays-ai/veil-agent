@@ -302,6 +302,38 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertNotIn('opaque-fixture', str((fresh, snapshots, store.read(chat.path))))
         self.assertNotIn('response_items', _portable_history([{'role': 'assistant', 'response_items': items}])[0])
 
+    def test_responses_private_note_crosses_final_phase_with_or_without_tools(self):
+        path = self.root / 'characters/test/character.toml'
+
+        def transport(request):
+            body = _request_payload(request)
+            messages = [
+                {'type': 'message', 'id': f'msg_{i}', 'role': 'assistant', 'status': 'completed',
+                 'phase': phase, 'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
+                for i, (phase, text) in enumerate([
+                    ('commentary', 'Checking.<heart>Private'),
+                    ('final_answer', ' fixture.</heart>Done.'),
+                ])
+            ]
+            response = {'id': 'resp_fixture', 'object': 'response', 'model': body['model'], 'status': 'completed',
+                        'output': messages, 'usage': {'input_tokens': 200, 'output_tokens': 12, 'total_tokens': 212}}
+            event = json.dumps({'type': 'response.completed', 'sequence_number': 1, 'response': response})
+            return httpx.Response(200, headers={'Content-Type': 'text/event-stream'}, text=f'data: {event}\n\n')
+
+        for enabled in (True, False):
+            with self.subTest(tools=enabled):
+                path.write_text(TOML.replace('fake-model', 'future-model').replace('example.invalid', 'api.openai.com')
+                                .replace('6000', '32000') + f'\n[tools]\nenabled = {str(enabled).lower()}\nmax_steps = 2\n',
+                                encoding='utf-8')
+                cfg = load_character(self.root, 'test')
+                store = Store(self.root / f'data-{enabled}')
+                clients, model = make_model(self.root, cfg)
+                chat = Chat(cfg, store, Budget(store), model, output=lambda _: None)
+                with clients, patch('veil.core.model_client.connection_pool',
+                                    return_value=httpx.Client(transport=httpx.MockTransport(transport))):
+                    self.assertEqual(chat.send('Check the notes.'), 'Done.')
+                self.assertEqual(chat.history_events[-1]['heart_note'], 'Private fixture.')
+
     def test_nested_private_note_replay_keeps_public_prefix(self):
         from veil.chat.reply_text import separate_heart_parts
 

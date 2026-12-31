@@ -370,7 +370,7 @@ class ToolTurn:
                 raise RequestFailed('重新生成达到输出上限，旧回复已保留。')
             raise RequestFailed('重新生成达到输出上限，只发出了部分新回复。')
         if not self.tools_enabled:
-            self.final = reply_text.separate_heart(self.turn, message)
+            self.final = reply_text.model_reply_text(self.turn, message)
             if not isinstance(self.final, str) or (not self.turn.autonomy and not self.final.strip()):
                 raise EmptyReplyError('接口没有返回文字回复。')
             return False
@@ -395,13 +395,12 @@ class ToolTurn:
         return self._handle_text(step, message, prompt, completion, finish, field)
 
     def _handle_text(self, step, message, prompt, completion, finish, field):
-        content = message.content or ''
         if finish == 'length':
             self.turn.tool_stop_reason = LENGTH_STOP_MESSAGE
             self.journal.interrupt('output_limit')
             self.journal.output(LENGTH_STOP_MESSAGE if self.turn.autonomy else ChatOutput(
                 LENGTH_STOP_MESSAGE, request_id=self.turn.request_id, is_error=True))
-        content = reply_text.separate_heart(self.turn, content)
+        content = reply_text.model_reply_text(self.turn, message) or ''
         if not self.turn.autonomy and not content.strip() and not self.turn.allows_empty_reply:
             reasoning = message_field(message, field)
             self._diagnostic('empty_reply', attempt=1, request_id=self.turn.request_id, step=step, model=self.context.cfg.provider.get('model'),
