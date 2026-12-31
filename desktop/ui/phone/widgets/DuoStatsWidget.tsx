@@ -5,7 +5,7 @@ import { api } from "../../src/liveChat";
 import { useAsyncTask } from "../../src/components/uiPrimitives";
 
 type AppStat = { name: string; opens: number; seconds: number | null };
-type PhoneStats = { pwa_observed?: boolean; longest: AppStat | null; most_opened: AppStat | null; veil_seconds: number; chat_seconds: number };
+type PhoneStats = { longest: AppStat | null; most_opened: AppStat | null; veil_seconds: number | null; chat_seconds: number | null };
 
 function duration(seconds: number | null | undefined) {
   if (seconds == null) return "—";
@@ -43,8 +43,8 @@ export function DuoStatsWidget({ summary }: { summary: LivePhoneSummary }) {
           <div className="font-editorial text-[21px] leading-tight" style={{color:"var(--veil-accent)"}}>{duration(phone?.longest?.seconds)}</div>
           <span className="truncate">最久 · {phone?.longest?.name || "—"}</span>
           <span className="truncate">最常打开 · {phone?.most_opened?.name || "—"} {phone?.most_opened ? `${phone.most_opened.opens}次` : ""}</span>
-          <span style={{color:"var(--veil-ink-secondary)"}}>VEIL {duration(phone?.pwa_observed === false ? null : phone?.veil_seconds)}</span>
-          <span style={{color:"var(--veil-ink-secondary)"}}>聊天 {duration(phone?.pwa_observed === false ? null : phone?.chat_seconds)}</span>
+          <span style={{color:"var(--veil-ink-secondary)"}}>VEIL {duration(phone?.veil_seconds)}</span>
+          <span style={{color:"var(--veil-ink-secondary)"}}>聊天 {duration(phone?.chat_seconds)}</span>
         </div>
         <div className="min-w-0 flex flex-col justify-center gap-1 border-l pl-3 [@media(max-height:700px)]:gap-0.5" style={{borderColor:"var(--veil-border)"}}>
           <div className="flex gap-1 items-center font-semibold text-[13px]"><Activity size={13} />{summary.characterName}</div>

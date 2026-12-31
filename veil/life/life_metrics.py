@@ -23,6 +23,7 @@ from veil.life.phone_health import (
 )
 
 DB_NAME = 'life-metrics.db'
+LEGACY_PHONE = 'phone-activity.json'
 NAMES = {'sleep': '睡眠', 'steps': '步数', 'heart': '心率', 'usage': '使用情况'}
 TOPICS = {**{v: k for k, v in NAMES.items()}, '屏幕使用时间': 'usage', 'App': 'usage', **{k: k for k in NAMES}}
 UNITS = {'sleep': 's', 'heart': 'bpm', 'steps': 'count', 'usage': 's'}
@@ -42,7 +43,9 @@ def day_of(text):
 @contextmanager
 def database(root, *, write=False):
     path = Path(root) / DB_NAME
-    if not write and (not path.is_file() or not path.stat().st_size):
+    if write:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    elif not path.is_file() or not path.stat().st_size:
         yield None
         return
     try:
@@ -76,6 +79,33 @@ def get(db, key, default=None):
 
 def save(db, key, value):
     db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (key, json.dumps(value, ensure_ascii=False)))
+
+
+def phone(root):
+    # A committed null means disabled, even if interrupted before removal of the old file.
+    with database(root) as db:
+        data = get(db, 'phone', ...)
+        if data is not ...:
+            return data
+        try:
+            legacy = json.loads((root / LEGACY_PHONE).read_text(encoding='utf-8'))
+            if not isinstance(legacy, dict):
+                raise ValueError('旧手机记录损坏')
+            return legacy
+        except FileNotFoundError:
+            return None
+
+
+def paired(root):
+    try:
+        with database(root) as db:
+            if db is not None:
+                row = db.execute("SELECT value != 'null' FROM settings WHERE name='phone'").fetchone()
+                if row:
+                    return bool(row[0])
+            return (root / LEGACY_PHONE).is_file()
+    except OSError:
+        return False
 
 
 def prefs(db):
@@ -138,14 +168,14 @@ def normalize(row, now):
             if 'latest' not in value or measured.date() != day or measured > observed:
                 raise ValueError('心率测量时间与记录不符')
             body['measured_at'] = measured.isoformat()
-        if 'min' in value and 'latest' in value and not value['min'] <= value['latest'] <= value['max']:
-            raise ValueError('最近心率不在本次上报范围内')
         if 'count' in value and type(value['count']) is not int:
             raise ValueError('心率样本数需要整数')
         if not ('latest' in value or {'min', 'max'} <= value.keys()) or ('min' in value) != ('max' in value):
             raise ValueError('心率需要最近值或完整范围')
         if 'min' in value and not value['min'] <= value.get('avg', value['min']) <= value['max']:
             raise ValueError('心率范围错误')
+        if 'min' in value and 'latest' in value and not value['min'] <= value['latest'] <= value['max']:
+            raise ValueError('最近心率不在本次上报范围内')
     if kind in ('steps', 'heart'):
         complete = complete and day < observed.date() and (kind == 'steps' or body is None or 'min' in body)
     return kind, day.isoformat(), source, observed, complete, body
@@ -206,21 +236,24 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
     if previous:
         if kind == 'heart' and previous['body'] and body:
             old = json.loads(previous['body'])
-            if previous['complete'] and not complete and body.get('measured_at'):
-                at = instant(body['measured_at'])
-                if old.get('measured_at') and instant(old['measured_at']) >= at:
-                    return receipt('older', True)
-                if not old['min'] <= body['latest'] <= old['max']:
-                    raise ValueError('最近心率与已结算范围冲突，请同步全天范围')
+            # The range is versioned by collection time, the sample by measurement time.
+            prior = instant(old['measured_at']) if old.get('measured_at') else None
+            sample = instant(body['measured_at']) if body.get('measured_at') else None
+            if prior and (not sample or sample <= prior):
+                if 'min' not in body:
+                    same = sample == prior and old['latest'] == body['latest']
+                    return receipt('duplicate' if same else 'older', previous['complete'])
+                if body['min'] <= old['latest'] <= body['max']:
+                    body.update(latest=old['latest'], measured_at=old['measured_at'])
+            elif sample and (version < previous['version'] or (previous['complete'] and not complete)):
+                if 'min' in old and not old['min'] <= body['latest'] <= old['max']:
+                    raise ValueError('最近心率与已有范围冲突，请同步全天范围')
                 old.update(latest=body['latest'], measured_at=body['measured_at'])
                 db.execute(
                     'UPDATE daily SET body=?, received=? WHERE metric=? AND day=? AND source=?',
                     (json.dumps(old, sort_keys=True), now, *key),
                 )
-                return receipt('updated', True)
-            if old.get('measured_at') and 'min' in body and body['min'] <= old['latest'] <= body['max']:
-                if not body.get('measured_at') or instant(old['measured_at']) > instant(body['measured_at']):
-                    body.update(latest=old['latest'], measured_at=old['measured_at'])
+                return receipt('updated', previous['complete'])
         if version < previous['version']:
             return receipt('older', previous['complete'])
         if kind == 'sleep' and previous['body'] and body and (complete or 'choices' in body):
@@ -448,8 +481,9 @@ def records(db, kind, start, end, settings, *, detail=False, received=False):
             if kind == 'usage':
                 if not settings['apps']:
                     result.pop('apps', None)
-                if not result.get('pwa_observed', result['veil_seconds']):
-                    result.update(pwa_observed=False, veil_seconds=None, chat_seconds=None)
+                # Old rows encoded absent foreground intervals as zero.
+                if result['veil_seconds'] == 0 and not result.get('pwa_observed'):
+                    result.update(veil_seconds=None, chat_seconds=None)
             if row['segments']:
                 parts = json.loads(row['segments'])
                 if result.get('confirmed'):
@@ -595,7 +629,7 @@ def aggregate(rows, kind, start, end, settings, app=None):
         if all('avg' in r and 'count' in r for r in valid):
             result['avg'] = round(sum(r['avg'] * r['count'] for r in valid) / sum(r['count'] for r in valid), 1)
     if kind == 'usage':
-        covered = [r for r in valid if r.get('pwa_observed', r['veil_seconds'])]
+        covered = [r for r in valid if r['veil_seconds'] is not None]
         result.update(
             pwa_days=len(covered),
             veil_seconds=sum(r['veil_seconds'] for r in covered) if covered else None,
@@ -822,21 +856,8 @@ def configure(db, s, body, now):
                 )
 
 
-@contextmanager
-def clear(root, now):
-    path = root / 'phone-activity.json'
-    original = path.read_bytes() if path.exists() else None
-    changed = False
-    try:
-        with database(root, write=True) as db:
-            for table in ('daily', 'settings', 'excluded'):
-                db.execute('DELETE FROM ' + table)
-            tomorrow = str(datetime.fromtimestamp(now).date() + DAY)
-            save(db, 'prefs', {'cleared_at': now, 'from': {k: tomorrow for k in NAMES if k != 'usage'}})
-            yield
-            changed = True
-    except OSError:
-        if changed and original is not None:
-            from veil.paths import atomic_write_bytes
-            atomic_write_bytes(path, original)
-        raise
+def clear(db, now):
+    for table in ('daily', 'settings', 'excluded'):
+        db.execute('DELETE FROM ' + table)
+    tomorrow = str(datetime.fromtimestamp(now).date() + DAY)
+    save(db, 'prefs', {'cleared_at': now, 'from': {k: tomorrow for k in NAMES if k != 'usage'}})

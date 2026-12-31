@@ -10,9 +10,9 @@ from threading import Thread
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from veil.life import life_metrics
 from veil.phone_activity import query_history
 from veil.server.mobile_gateway import create_server
-
 
 KEY = 'demo-' * 5
 LOCAL_KEY = 'local-' * 5
@@ -185,7 +185,7 @@ class MobileLanTest(TestCase):
                 code, _, response = self.request(port, report, {'event': '已锁定'}, key=supplied)
                 self.assertEqual(code, 403)
                 self.assertIn(reason, json.loads(response)['error'])
-            with patch('veil.phone_activity.atomic_write_bytes', side_effect=PermissionError):
+            with patch('veil.phone_activity._save', side_effect=PermissionError):
                 self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 500)
             self.assertEqual(self.request(port, admin, key=key)[0], 403)
             self.assertEqual(self.request(port, '/api/send', {'text': 'test'}, key=key)[0], 403)
@@ -268,7 +268,7 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 403)
             self.assertEqual(calls, [])
             self.assertEqual(post({'action':'clear'})[0], 200)
-            self.assertEqual(post({'action':'stats'})[1]['stats']['veil_seconds'], 0)
+            self.assertIsNone(post({'action':'stats'})[1]['stats']['veil_seconds'])
             self.assertEqual(post({'action':'disable'})[0], 200)
             self.assertFalse(post(view(1, 'hidden'))[1]['ok'])
             self.assertIsNone(post({'action':'stats'})[1]['stats'])
@@ -482,7 +482,7 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, report, {'event': stages + samples}, key=key)[0], 200)
             index = query_history(root, {'topic': '睡眠'})[0]
             self.assertIn('睡眠心率：61–79 次/分', index)
-            raw = (root / 'phone-activity.json').read_text(encoding='utf-8')
+            raw = json.dumps(life_metrics.phone(root), ensure_ascii=False)
             self.assertNotIn('|123', raw)
             self.assertNotIn('|61', raw)
             self.assertNotIn('睡眠心率样本', raw)
@@ -572,19 +572,20 @@ class MobileLanTest(TestCase):
             self.assertEqual(len(manage('list')['rows']), 131)
             self.assertNotEqual(manage('pair')['key'], key)
             self.assertEqual(self.request(port, report, {'event':'开始充电'}, key=key)[0], 403)
-            path = root / 'phone-activity.json'
-            path.write_text('{', encoding='utf8')
+            with life_metrics.database(root, write=True) as db:
+                life_metrics.save(db, 'phone', 'damaged')
             self.assertTrue(manage('list')['damaged'])
             self.assertFalse(manage('list')['rows'])
             self.assertEqual(manage('clear')['rows'], [])
-            self.assertFalse(path.exists())
+            self.assertFalse(life_metrics.paired(root))
             key = manage('pair')['key']
             send('打开 邮件', '离开 邮件', '打开 邮件')
             self.assertIn('未收到离开记录', query_history(root, {})[0])
-            path.write_text('{', encoding='utf8')
+            with life_metrics.database(root, write=True) as db:
+                life_metrics.save(db, 'phone', 'damaged')
             manage('disable')
             self.assertEqual(manage('clear')['rows'], [])
-            self.assertFalse(path.exists())
+            self.assertFalse(life_metrics.paired(root))
 
     @skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')
     def test_phone_pairing_survives_page_reload(self):
@@ -664,7 +665,7 @@ class MobileLanTest(TestCase):
                     and (response.request.post_data_json or {}).get('view') == 'chat') as observed:
                 page.goto(f'http://127.0.0.1:{port}/mobile/?view=chat&t={KEY}')
             self.assertEqual(observed.value.status, 200)
-            data = json.loads((Path(folder)/'fixture'/'phone-activity.json').read_text(encoding='utf-8'))
+            data = life_metrics.phone(Path(folder) / 'fixture')
             self.assertIn('app', [row[1] for row in data['pwa']])
             self.assertIn('chat', [row[1] for row in data['pwa']])
             browser.close()

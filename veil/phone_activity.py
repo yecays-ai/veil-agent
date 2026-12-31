@@ -7,14 +7,13 @@ import secrets
 import threading
 import time
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from itertools import chain
 
 from veil.life import life_metrics as metrics
 from veil.life import phone_health, phone_snapshots, watch_pulse
-from veil.paths import atomic_write_bytes
 
-ACTIVITY_FILE = 'phone-activity.json'
 METRIC_ACTIONS = (
     'metrics_main',
     'metrics_settings',
@@ -111,9 +110,8 @@ def _read(directory, now):
     midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
     yesterday = (midnight - timedelta(days=1)).timestamp()
     snapshot_start = (midnight - timedelta(days=6)).timestamp()
-    try:
-        data = json.loads((directory / ACTIVITY_FILE).read_text(encoding='utf-8'))
-    except FileNotFoundError:
+    data = metrics.phone(directory)
+    if data is None:
         return {}, [], midnight.timestamp(), yesterday, None
     if (not isinstance(data, dict) or not isinstance(data.get('events'), list)
             or not isinstance(data.get('nonce'), str) or not re.fullmatch('[0-9a-f]{32}', data['nonce'])
@@ -394,8 +392,11 @@ def daily_phone_stats(data, events, start, end, *, settings=None):
     apps = [{'name': name, 'opens': opens[name], 'seconds': _union_seconds(intervals[name]) if name in intervals else None}
             for name in sorted(opens.keys() | intervals.keys())]
     apps.sort(key=lambda row: (-(row['seconds'] or 0), -row['opens'], row['name']))
-    result = dict(veil_seconds=_union_seconds(pwa_app), chat_seconds=_union_seconds(pwa_chat), veil_opens=len(pwa_opens))
-    result['pwa_observed'] = bool(pwa_app)
+    result = dict(
+        veil_seconds=_union_seconds(pwa_app) if pwa_app else None,
+        chat_seconds=_union_seconds(pwa_chat) if pwa_app else None,
+        veil_opens=len(pwa_opens) if pwa_app or pwa_opens else None,
+    )
     if settings is not None:
         result['recorded_seconds'] = _union_seconds(recorded)
         if not windows:
@@ -491,7 +492,7 @@ def query_history(directory, args, *, autonomy=False, should_stop=None):
     if view == 'summary':
         if 'day' in args or not isinstance(app, str):
             return '统计请使用 period 或 date_from 和 date_to。', '被拒绝', name
-        if not (directory / ACTIVITY_FILE).is_file():
+        if not metrics.paired(directory):
             return '手机活动感知未配对或已停用。', '被拒绝', name
         try:
             now = datetime.fromtimestamp(time.time()).astimezone()
@@ -553,10 +554,6 @@ def query_history(directory, args, *, autonomy=False, should_stop=None):
     if view == 'stats':
         start, end = (midnight, now) if day == 'today' else (yesterday, midnight)
         stats = daily_phone_stats(data, events, start, end)
-        if not stats['pwa_observed']:
-            stats['veil_seconds'] = stats['chat_seconds'] = None
-            if not stats['veil_opens']:
-                stats['veil_opens'] = None
         stats['apps'] = [row for row in stats['apps'] if not app.strip() or row['name'] == app.strip()][
             offset : offset + limit
         ]
@@ -588,9 +585,10 @@ def query_history(directory, args, *, autonomy=False, should_stop=None):
 
 def activity_revision(directory):
     try:
-        db = directory / metrics.DB_NAME
-        revision = db.stat().st_mtime_ns if db.exists() else 0
-        return f'{(directory / ACTIVITY_FILE).stat().st_mtime_ns}-{revision}-{datetime.now().date()}'
+        path = directory / metrics.DB_NAME
+        if not path.exists():
+            path = directory / metrics.LEGACY_PHONE
+        return f'{path.stat().st_mtime_ns}-{datetime.now().date()}'
     except FileNotFoundError:
         return ''
     except OSError:
@@ -690,18 +688,17 @@ def _finish_sync(db, now, items, *, settings_changed=False):
         evaluate(db, datetime.fromtimestamp(now).astimezone())
 
 
-def _report(directory, data, events, body, report, locked, now, midnight, yesterday):
+def _report(directory, data, events, body, report, locked, now, midnight, yesterday, expired):
     rows = body.get('metrics') if body else None
     structured = body is not None and 'metrics' in body
     if structured and set(body) != {'metrics'}:
         raise ValueError('指标和普通活动请分批上报')
     snapshots = isinstance(report, str) and '快照 ' in report
-    installed = (directory / metrics.DB_NAME).is_file()
-    track = structured or snapshots and installed
+    track = structured or snapshots
     try:
         incoming, parsed = ([], {}) if structured else _report_rows(report, locked, now, yesterday)
-        usage = installed and any(kind in _APPS or kind in _LOCK_STATES for _, kind, _ in incoming)
-        with metrics.database(directory, write=track or usage) as db:
+        usage = any(kind in _APPS or kind in _LOCK_STATES for _, kind, _ in incoming)
+        with _write(directory, expired, now) as db:
             settings = metrics.prefs(db)
             if settings['paused']:
                 track = False
@@ -709,7 +706,7 @@ def _report(directory, data, events, body, report, locked, now, midnight, yester
             receipts = []
             if structured:
                 receipts = metrics.ingest(db, settings, rows, now)
-            elif track:
+            elif snapshots and metrics.get(db, 'prefs') is not None:
                 receipts = metrics.import_snapshots(db, settings, incoming, now, parsed=parsed)
                 if not incoming and all(r['status'] == 'excluded' for r in receipts):
                     raise ValueError('该日期已删除，需先允许重新导入')
@@ -721,7 +718,7 @@ def _report(directory, data, events, body, report, locked, now, midnight, yester
             if incoming:
                 _merge_events(events, incoming, midnight)
             if incoming or data.get('_pruned'):
-                _save(directory, data, events)
+                _save(db, data, events)
             if usage:
                 _settle_usage(db, settings, data, data['events'], now)
         result = {'ok': True}
@@ -743,12 +740,12 @@ def _report(directory, data, events, body, report, locked, now, midnight, yester
         raise
 
 
-def _settings(directory, data, events, body, now):
+def _settings(directory, data, events, body, now, expired):
     from veil.life import life_care
 
     today = datetime.fromtimestamp(now).date()
     action = body['action']
-    with metrics.database(directory, write=True) as db:
+    with _write(directory, expired, now) as db:
         settings = metrics.prefs(db)
         was_paused, enabled = settings['paused'], set(settings['enabled'])
         metrics.configure(db, settings, body, now)
@@ -774,7 +771,7 @@ def _settings(directory, data, events, body, now):
             _settle_usage(db, settings, data, events, now)
         _finish_sync(db, now, receipts, settings_changed=True)
         if action == 'metrics_delete' or data.get('_pruned') or events != list(map(tuple, data['events'])):
-            _save(directory, data, events)
+            _save(db, data, events)
 
 
 def _manage(directory, body, now, events):
@@ -808,10 +805,26 @@ def _manage(directory, body, now, events):
     return life_care.info(directory, stamp, body if action == 'metrics_query' else None)
 
 
-def _settle_expired(directory, expired, now):
-    if expired and (directory / metrics.DB_NAME).is_file():
+@contextmanager
+def _write(directory, expired, now):
+    # Migrate the original state before the requested change. A failed unlink must not
+    # clear the agreement or accept a report that the caller will retry.
+    legacy = directory / metrics.LEGACY_PHONE
+    if legacy.is_file():
         with metrics.database(directory, write=True) as db:
+            if not db.execute("SELECT 1 FROM settings WHERE name='phone'").fetchone():
+                try:
+                    original, _, _, _, prior = _read(directory, now)
+                except ValueError:
+                    # Only explicit repair reaches a write with an unreadable old record.
+                    original, prior = {}, None
+                source = prior or original
+                _save(db, source, source.get('events', []))
+        legacy.unlink(missing_ok=True)
+    with metrics.database(directory, write=True) as db:
+        if expired:
             _settle_usage(db, metrics.prefs(db), expired, expired['events'], now)
+        yield db
 
 
 def maintain(directory):
@@ -819,23 +832,25 @@ def maintain(directory):
         now = time.time()
         data, events, _, _, expired = _read(directory, now)
         if not data:
+            # A crash after committing disable may have left the old file on disk.
+            (directory / metrics.LEGACY_PHONE).unlink(missing_ok=True)
             return
-        if (directory / metrics.DB_NAME).is_file():
-            with metrics.database(directory, write=True) as db:
-                settings = metrics.prefs(db)
-                metrics.prune(db, datetime.fromtimestamp(now).date())
-                source = expired or data
-                _settle_usage(db, settings, source, source['events'], now)
-                if any(kind == '快照' for _, kind, _ in events):
-                    _finish_sync(db, now, metrics.import_snapshots(db, settings, events, now))
-        if data.get('_pruned') or events != list(map(tuple, data['events'])):
-            _save(directory, data, events)
+        with _write(directory, expired, now) as db:
+            settings = metrics.prefs(db)
+            metrics.prune(db, datetime.fromtimestamp(now).date())
+            if not expired:
+                _settle_usage(db, settings, data, events, now)
+            if settings['enabled'] and any(kind == '快照' for _, kind, _ in events):
+                _finish_sync(db, now, metrics.import_snapshots(db, settings, events, now))
+            if data.get('_pruned') or events != list(map(tuple, data['events'])):
+                _save(db, data, events)
 
 
-def _save(directory, data, events):
-    data.pop('_pruned', None)
-    data['events'] = sorted(events, key=lambda row: row[0])
-    atomic_write_bytes(directory / ACTIVITY_FILE, json.dumps(data, ensure_ascii=False).encode())
+def _save(db, data, events):
+    if data:
+        data.pop('_pruned', None)
+        data['events'] = sorted(events, key=lambda row: row[0])
+    metrics.save(db, 'phone', data or None)
 
 
 def record_wifi_lock(directory, target, locked, *, baseline=False):
@@ -849,9 +864,9 @@ def record_wifi_lock(directory, target, locked, *, baseline=False):
         kind = _lock_state(locked)
         if baseline and next((row[1] for row in reversed(events) if row[1] in _LOCK_STATES), None) == kind:
             return
-        _settle_expired(directory, expired, now)
         events.append((now, kind, 'baseline' if baseline else 'change'))
-        _save(directory, data, events)
+        with _write(directory, expired, now) as db:
+            _save(db, data, events)
 
 
 def activity(
@@ -875,26 +890,20 @@ def activity(
         found = watch_pulse.read()
         return dict(found, revision=_pulse_revision(original, found['target']))
     with _lock:
-        path = directory / ACTIVITY_FILE
-        if action == 'disable':
-            with metrics.clear(directory, time.time()):
-                path.unlink(missing_ok=True)
-            return {'rows': []}
         now = time.time()
         try:
             data, events, midnight, yesterday, expired = _read(directory, now)
         except ValueError:
             if action in ('list', 'stats'):
                 return {'damaged': True, 'rows': []}
-            if action not in ('clear', 'pair'):
+            if action not in ('clear', 'disable', 'pair'):
                 raise
             data, events, midnight, expired = {}, [], now, None
         if action in METRIC_ACTIONS:
             if not data:
                 raise PairingError('请先配对手机')
             if action in ('metrics_settings', 'metrics_delete', 'metrics_restore'):
-                _settle_expired(directory, expired, now)
-                _settings(directory, data, events, body, now)
+                _settings(directory, data, events, body, now, expired)
             return _manage(directory, body, now, events)
         if action == 'stats':
             return {'paired': bool(data), 'stats': daily_phone_stats(data, events, midnight, now) if data else None}
@@ -910,17 +919,15 @@ def activity(
                 return {'ok': False}
             samples = data.setdefault('pwa', [])
             sample = [observed_at, view, session]
-            with metrics.database(directory, write=(directory / metrics.DB_NAME).is_file()) as db:
+            with _write(directory, expired, now) as db:
                 settings = metrics.prefs(db)
                 if settings['paused'] or _excluded_event(db, settings, observed_at, '前台'):
                     return {'ok': False}
                 if sample not in samples:
-                    if expired:
-                        _settle_usage(db, settings, expired, expired['events'], now)
                     samples.append(sample)
                     samples.sort(key=lambda row: row[0])
                     _settle_usage(db, settings, data, events, now)
-                    _save(directory, data, events)
+                    _save(db, data, events)
             return {'ok': True}
         if action == 'pair':
             data = {**{k: data[k] for k in ('boundary', 'pwa') if k in data}, 'nonce': secrets.token_hex(16)}
@@ -942,17 +949,18 @@ def activity(
             data['wifi'] = target
         elif action == 'wifi_off':
             data.pop('wifi', None)
-        elif action == 'clear':
-            with metrics.clear(directory, now):
-                if not data:
-                    path.unlink(missing_ok=True)
-                    return {'rows': []}
-                events = []
-                data.pop('pulse', None)
+        elif action in ('clear', 'disable'):
+            events = []
+            if action == 'disable':
+                data = {}
+            elif data:
+                data = {k: data[k] for k in ('nonce', 'wifi') if k in data}
                 data['pulse_rev'] = secrets.token_hex(8)
-                data.pop('pwa', None)
-                data.pop('boundary', None)
-                _save(directory, data, events)
+            with _write(directory, None, now) as db:
+                metrics.clear(db, now)
+                _save(db, data, events)
+            if not data:
+                return {'rows': []}
         elif action not in ('list', 'report'):
             raise ValueError
 
@@ -967,18 +975,13 @@ def activity(
                 if set(body) != {'sync'}:
                     raise ValueError('同步进度需单独请求')
                 return metrics.sync_plan(directory, body['sync'], datetime.fromtimestamp(now).astimezone())
-            _settle_expired(directory, expired, now)
-            return _report(directory, data, events, body, report, locked, now, midnight, yesterday)
-        if action not in ('list', 'clear'):
-            _settle_expired(directory, expired, now)
-        if action == 'pair' and (directory / metrics.DB_NAME).is_file():
-            from veil.life.life_care import pairing_changed
-
-            with metrics.database(directory, write=True) as db:
-                pairing_changed(db)
-                _save(directory, data, events)
-        elif action not in ('list', 'clear') and data:
-            _save(directory, data, events)
+            return _report(directory, data, events, body, report, locked, now, midnight, yesterday, expired)
+        if action not in ('list', 'clear') and data:
+            with _write(directory, expired, now) as db:
+                if action == 'pair':
+                    from veil.life.life_care import pairing_changed
+                    pairing_changed(db)
+                _save(db, data, events)
         days = _timeline(phone_snapshots.timeline_events(directory, events, datetime.fromtimestamp(now).date()), midnight)
         return {
             'key': token, 'wifi': bool(data.get('wifi')), 'pulse': bool(data.get('pulse')),

@@ -15,8 +15,8 @@ type Info = {
 type Values = { mean_seconds?:number; mean?:number; seconds?:number; count?:number; min?:number; max?:number; latest?:number|string; recorded_seconds?:number };
 type Summary = Values & { last_sample?:{bpm:number;day:string;measured_at?:string|null}; awakening_nights?:number; mean_awakenings?:number; mean_awake_seconds?:number; start:string; end:string; valid:number; days:number; missing:string[]; missing_count:number; mean_bedtime?:string; goal_nights?:number; below?:number };
 type Day = Values & { unverified?:boolean; awakenings?:number; night_awake?:number; longest_awake?:number; day:string; choices?:{start:string;end:string;seconds:number}[]; available_sources?:string[]; sources:string[]; complete:boolean; incomplete?:string; observed_at?:string; measured_at?:string; start?:string; end?:string;
-  segments?:[string,string,string][]; stages?:Record<string,number>; nap_seconds?:number; sleep_hr?:Values; veil_seconds?:number; chat_seconds?:number;
-  pwa_observed?:boolean; apps?:{name:string; opens:number; seconds?:number}[] };
+  segments?:[string,string,string][]; stages?:Record<string,number>; nap_seconds?:number; sleep_hr?:Values; veil_seconds?:number|null; chat_seconds?:number|null;
+  apps?:{name:string; opens:number; seconds?:number}[] };
 type Report = Info & {sync:{attempted_at?:number;accepted_at?:number;last_complete?:string;error?:string}; current:Summary; previous:Summary; rows:Day[]; next_offset?:number};
 const panel = "veil-card-strong rounded-2xl p-4 space-y-3";
 const button = "rounded-xl min-h-11 px-3 py-2.5 text-[14px] font-medium veil-press disabled:opacity-50";
@@ -27,7 +27,7 @@ const range = (s:Summary) => s.start.slice(0,4)===s.end.slice(0,4) && s.end.star
   : s.start+" – "+s.end;
 const short = (stamp:string) => new Date(stamp).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
 const units: Record<string,string> = {"In Bed":"在床",Core:"核心",Deep:"深睡",REM:"快速眼动",Asleep:"其他睡眠",Awake:"清醒"};
-function duration(seconds?:number) {
+function duration(seconds?:number|null) {
   if (seconds == null) return "无记录";
   const mins = Math.round(seconds / 60);
   if (mins < 60) return mins+" 分";
@@ -310,7 +310,7 @@ export default function LifeMetrics({ revision, section, onConnect }: Props) {
             <p>阶段明细仅保留近 7 天，日汇总仍可查看。</p>)}
           {r.nap_seconds!=null && <p>小睡 {duration(r.nap_seconds)}</p>}
           {r.sleep_hr && <p>睡眠心率 {value("heart",r.sleep_hr)} · {r.sleep_hr.count} 次采样</p>}
-          {metric==="usage" && <p>{r.pwa_observed===false ? "缺少 VEIL 前台记录" : "VEIL "+duration(r.veil_seconds)+" · 聊天 "+duration(r.chat_seconds)}</p>}
+          {metric==="usage" && <p>{r.veil_seconds==null ? "缺少 VEIL 前台记录" : "VEIL "+duration(r.veil_seconds)+" · 聊天 "+duration(r.chat_seconds)}</p>}
           {r.apps?.map(a=><p key={a.name}>{a.name} · {a.opens} 次 · {duration(a.seconds)}</p>)}
           {r.available_sources?.map(source=><button className={button + " veil-card-strong"} key={source} disabled={busy} onClick={()=>change("metrics_settings",{metric,source,day:r.day})}>从这天起采用 {source}</button>)}
           <button type="button" className="underline" disabled={busy} onClick={()=>remove(r.day)}>删除这一天</button>

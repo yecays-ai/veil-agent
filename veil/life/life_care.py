@@ -23,7 +23,7 @@ def _agreement(db):
 
 
 def manage(root, args, now):
-    if not (root / 'phone-activity.json').is_file():
+    if not m.paired(root):
         raise ValueError('手机尚未配对')
     action = args.get('op') if args.get('action') == 'care' else args.get('action')
     with m.database(root, write=action != 'list' or (root / m.DB_NAME).is_file()) as db:
@@ -50,10 +50,10 @@ def manage(root, args, now):
                 ]
                 m.save(db, 'prefs', s)
             if any((rule.get('cancelled'), goal != rule.get('goal_minutes'), nights != rule.get('nights'))):
-                review = rule.get('review')
-                rule = dict(since=today, nights=nights, goal_minutes=goal)
-                if review:
-                    rule['review'] = review
+                # Editing the streak must not reset an independent review or its waiting receipt.
+                reviews = [v for v in rule.get('due_items', []) if v['reason'] == 'review']
+                rule = {k: rule[k] for k in ('review', 'notified') if k in rule}
+                rule.update(since=today, nights=nights, goal_minutes=goal, due_items=reviews)
             elif clock != rule.get('time') and rule.get('short_due'):
                 rule['short_due'] = datetime.combine(
                     now.date(), datetime.strptime(clock, '%H:%M').time(), now.tzinfo
@@ -114,18 +114,11 @@ def manage(root, args, now):
         else:
             raise ValueError('不支持的操作')
         m.save(db, 'care', rule)
-        if enabled(s) and not rule.get('cancelled') and not rule.get('paused'):
-            rule = evaluate(db, now)[0]
         return status(db, s, rule, now)
 
 
 def status(db, s, rule, now):
-    # A deadline can pass between uploads and before the next autonomous wake.
-    due = {item['reason'] for item in rule.get('due_items', [])}
-    if enabled(s) and not rule.get('paused') and (
-        ('short_sleep' not in due and rule.get('short_due') and m.instant(rule['short_due']) <= now)
-        or ('review' not in due and not rule.get('notified') and rule.get('review') and m.instant(rule['review']) <= now)
-    ):
+    if rule and enabled(s):
         rule = evaluate(db, now)[0]
     result = dict(rule)
     if rule.get('due_items'):
@@ -182,27 +175,36 @@ def delete_sleep(db, settings, day):
         settings.pop('goals', None)
 
 
+def _recover(db, rule, chat, now):
+    # The existing ledger discards its cursor on rewrite. A failed receipt must remain replayable.
+    ledger, extra = chat.store.incremental_state(chat.path)
+    if not ledger:
+        return
+    pending = rule['due_items']
+    ids = tuple(item.get('id') or item['ref'] for item in pending)
+    previous, cursor = ledger.get('care_checked', (None, 0))
+    rows = ledger['rows']
+    end = len(rows)
+    for index in range(cursor if previous == ids else 0, end + len(extra)):
+        row = rows[index] if index < end else extra[index - end]
+        if row.get('role') != 'assistant' or not row.get('care_ref') or row.get('delivery_rejected'):
+            continue
+        for item in pending:
+            if row['care_ref'] == item.get('ref') or (row.get('care_id') and row['care_id'] == item.get('id')):
+                _receipt(db, rule, item, row['message_id'], now, row['care_ref'])
+                break
+    if len(pending) == len(ids):
+        ledger['care_checked'] = ids, end
+
+
 def evaluate(db, now, chat=None):
     """Use the same records for the open promise and the update visible at the next wake."""
     settings = m.prefs(db)
     if not enabled(settings):
         return {}, [], {}, []
     rule = _agreement(db)
-    outstanding = list(rule.get('due_items', []))
-    if outstanding and chat is not None:
-        # The chat append can survive a failed SQLite commit and a later re-sync.
-        for row in reversed(chat.store.read_incremental(chat.path)):
-            if not row.get('care_ref') or row.get('role') != 'assistant' or row.get('delivery_rejected'):
-                continue
-            for item in outstanding:
-                if row['care_ref'] == item.get('ref') or (
-                    row.get('care_id') and row['care_id'] == item.get('id')
-                ):
-                    _receipt(db, rule, item, row['message_id'], now, row['care_ref'])
-                    outstanding.remove(item)
-                    break
-            if not outstanding:
-                break
+    if chat is not None and rule.get('due_items'):
+        _recover(db, rule, chat, now)
 
     today = now.date()
     last = m.sleep_end(db, today)
@@ -210,8 +212,14 @@ def evaluate(db, now, chat=None):
     # The original unsent promise has its own evidence, even if the streak continued.
     anchor = m.day_of(rule.get('episode', str(last)))
     start = min(last - 13 * m.DAY, anchor - (nights - 1) * m.DAY)
-    review = m.instant(rule['review']) if rule.get('review') else None
-    target = review.astimezone().date() if review and review <= now else None
+    # Reading with a slightly earlier clock must not retract an already issued reminder.
+    issued = {v['due'] for v in rule.get('due_items', [])}
+
+    def due(stamp):
+        return stamp and (stamp in issued or m.instant(stamp) <= now)
+
+    review = rule.get('review')
+    target = m.instant(review).astimezone().date() if due(review) else None
     if target:
         start = min(start, target)
     rows = list(m.records(db, 'sleep', start, today, settings))
@@ -261,7 +269,7 @@ def evaluate(db, now, chat=None):
         items.append(dict(facts, version=version, id=identity, ref=ref))
 
     deadline = rule.get('short_due')
-    if deadline and m.instant(deadline) <= now:
+    if due(deadline):
         add('short_sleep', rule['episode'], deadline)
     if target:
         latest = max((day for day in versions if day >= str(target)), default=None)
@@ -291,7 +299,7 @@ def _comparison(rows, end):
 
 
 def wake_hint(root, now, chat=None):
-    if not (root / m.DB_NAME).is_file() or not (root / 'phone-activity.json').is_file():
+    if not (root / m.DB_NAME).is_file() or not m.paired(root):
         return ''
     with m.database(root, write=True) as db:
         rule, items, current, rows = evaluate(db, now, chat)
@@ -353,7 +361,7 @@ def save_bubble(chat, event, save):
         controller
         and controller.can_deliver_care(now)
         and (root / m.DB_NAME).is_file()
-        and (root / 'phone-activity.json').is_file()
+        and m.paired(root)
     ):
         with m.database(root, write=True) as db:
             rule, items, _, _ = evaluate(db, now, chat)

@@ -43,9 +43,10 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
         const response = await fetch(url, {
           method: "POST", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(15000),
           headers: { "Content-Type": "application/json", "X-Token": state.key },
-          body: JSON.stringify({ event: "前台 VEIL" }),
+          body: JSON.stringify({ event: `${new Date().toISOString()}|前台 VEIL` }),
         });
-        if (!response.ok) throw Error((await response.json()).error || "上报失败，请检查配对");
+        const receipt = await response.json();
+        if (!response.ok || receipt.excluded) throw Error(receipt.error || "这条记录未保存，请检查配对或删除范围");
         setNote("已收到前台记录");
       }
       let body: Record<string, unknown> | undefined = action === "list" || action === "test" ? undefined : { action };
@@ -186,6 +187,7 @@ export default function PhoneActivity({ userName, characterName, onBack, revisio
                 <button type="button" className={action + " veil-card-strong"} onClick={() => copy(url, "地址")}>复制上报地址</button>
                 <button type="button" className={action + " bg-accent text-accent-ink"} onClick={() => copy(key, "配对码")}>复制配对码</button>
               </div>
+              <p>App 自动化请在事件前加 ISO 8601 时间和「|」，重试沿用首次时间，避免重复计数。</p>
               <button type="button" className="min-h-11 text-accent"
                 disabled={busy} onClick={() => update("test")}>测试连接（上报当前页）</button>
             </>}

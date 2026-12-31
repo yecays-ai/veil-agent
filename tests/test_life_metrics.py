@@ -63,13 +63,39 @@ class MetricsGatewayTests(unittest.TestCase):
             observed_at=self.now.isoformat(),
         )
 
+    def test_legacy_pairing_migrates_once_and_cannot_revive_after_disable(self):
+        from veil.life import life_metrics as m
+
+        self.report(event='打开 地图')
+        path = self.root / m.LEGACY_PHONE
+        raw = json.dumps(m.phone(self.root))
+        path.write_text(raw, encoding='utf-8')
+        with m.database(self.root, write=True) as db:
+            db.execute("DELETE FROM settings WHERE name='phone'")
+        with patch('veil.phone_activity._save', side_effect=OSError):
+            self.report(500, event='打开 邮件')
+        self.assertEqual(path.read_text('utf-8'), raw)
+        with patch('pathlib.Path.unlink', side_effect=PermissionError):
+            self.assertEqual(self.client.request(self.port, '/api/mobile/activity', dict(action='disable'))[0], 500)
+        self.assertEqual(self.admin('list')['key'], self.key)
+        maintain(self.root)
+        self.assertFalse(path.exists())
+        self.report(event='离开 地图')
+        self.assertIn('地图', query_history(self.root, {})[0])
+        self.admin('disable')
+        path.write_text(raw, encoding='utf-8')
+        self.assertFalse(m.paired(self.root))
+        self.report(403, event='打开 邮件')
+        maintain(self.root)
+        self.assertFalse(path.exists())
+
     def test_failed_clear_and_disable_roll_back_and_clear_rejects_old_reports(self):
         self.admin('metrics_settings', enabled=['steps'])
         self.report(metrics=self.daily('steps', '2026-11-29', 0))
         event = f'{(self.now - timedelta(minutes=5)).isoformat()}|位置 32,120'
         self.report(event=event)
-        for action, operation in [('clear', 'veil.phone_activity.atomic_write_bytes'), ('disable', 'pathlib.Path.unlink')]:
-            with patch(operation, side_effect=OSError('fixture')):
+        for action in ('clear', 'disable'):
+            with patch('veil.phone_activity._save', side_effect=OSError('fixture')):
                 self.assertEqual(self.client.request(self.port, '/api/mobile/activity', dict(action=action))[0], 500)
             self.assertEqual(self.admin('metrics_query', topic='steps')['current']['total'], 0)
             self.assertIn('32.000000', query_history(self.root, dict(topic='位置'))[0])
@@ -115,7 +141,14 @@ class MetricsGatewayTests(unittest.TestCase):
     def test_heart_sample_after_range_and_pause_are_visible_to_peter(self):
         self.admin('metrics_settings', enabled=['heart'])
         row = self.daily('heart', '2026-11-29', dict(min=51, max=83))
+        self.report(400, metrics=dict(row, value=dict(min=51, latest=79)))
         self.report(400, metrics=dict(row, value=dict(min=51, max=83, latest=99)))
+        for hour in (10, 9):
+            value = dict(latest=70 + hour, measured_at=self.now.replace(hour=hour).isoformat())
+            self.report(metrics=self.daily('heart', '2026-11-30', value))
+            self.now += timedelta(minutes=1)
+        self.assertEqual(self.admin('metrics_query', topic='heart')['current']['last_sample']['bpm'], 80)
+        self.admin('metrics_delete', metric='heart', day='2026-11-30')
         self.report(metrics=row)
         self.report(metrics=dict(row, value=dict(latest=79, measured_at=(self.now-timedelta(days=1)).isoformat())))
         self.admin('metrics_settings', paused=True)
@@ -371,7 +404,7 @@ class MetricsGatewayTests(unittest.TestCase):
         text = query_history(self.root, {'topic': '睡眠'})[0]
         self.assertIn('1 小时45 分', text)
         self.assertIn('61–79', text)
-        self.assertNotIn('|123', (self.root / 'phone-activity.json').read_text('utf8'))
+        self.assertNotIn(b'|123', (self.root / 'life-metrics.db').read_bytes())
         self.assertIn('旧内容', query_history(self.root, {'topic': '睡眠', 'day': 'yesterday'})[0])
         self.report(400, event='快照 步数 100\n打开 地图\n记录 天气 晴')
         self.report(400, event='打开 地图\n快照 步数 100')
@@ -1157,7 +1190,7 @@ class MetricsGatewayTests(unittest.TestCase):
         self.admin('metrics_settings', enabled=['sleep'])
         self.report(event='快照 睡眠\n2026年11月29日 23:00→2026年11月30日 06:00 Core')
         request = dict(action='metrics_delete', metric='sleep', day='2026-11-30')
-        with patch('veil.phone_activity.atomic_write_bytes', side_effect=OSError('simulated failure')):
+        with patch('veil.phone_activity._save', side_effect=OSError('simulated failure')):
             self.assertEqual(self.client.request(self.port, '/api/mobile/activity', request)[0], 500)
         self.assertEqual(self.client.request(self.port, '/api/mobile/activity', dict(request, day=None))[0], 400)
         maintain(self.root)

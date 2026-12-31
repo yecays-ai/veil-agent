@@ -165,9 +165,10 @@ def _available_schemas(chat, configurable):
     from veil.chat.chat_appearance import TOOL as CHAT_APPEARANCE
     from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
     from veil.life.bookkeeping import BOOKKEEPING_TOOL
+    from veil.life.life_metrics import paired
     from veil.life.life_records import LIFE_TOOL
     from veil.life.wallet import WALLET_TOOL
-    from veil.phone_activity import ACTIVITY_FILE, PHONE_TOOL
+    from veil.phone_activity import PHONE_TOOL
     from veil.tools.pending_approvals import SCREEN_SHARE_TOOL
     from veil.tools.tool_access import function_schema, permitted_tools
 
@@ -228,7 +229,7 @@ def _available_schemas(chat, configurable):
     if chat.task_tools_enabled and tools_on:
         life = function_schema(LIFE_TOOL)
         schemas.extend([life, WALLET_TOOL, BOOKKEEPING_TOOL])
-        if (chat.store.root / chat.cfg.id / ACTIVITY_FILE).is_file():
+        if paired(chat.store.root / chat.cfg.id):
             schemas.extend([PHONE_TOOL, SCREEN_SHARE_TOOL])
             fn = life['function']
             fn['description'] += ' ' + prompts.text('life.care.tool')
