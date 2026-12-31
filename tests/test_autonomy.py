@@ -333,7 +333,7 @@ daily_budget_cny = "2"
         self.assertEqual(self.chat.send('Still here?'), 'Expected foreground answer.')
 
     def start_text_only_wake(self):
-        cfg = replace(self.cfg, tools={'enabled': False})
+        cfg = replace(self.cfg, tools=None)
         self.chat = Chat(cfg, self.store, self.budget, self.model)
         self.controller = AutonomyController(self.chat, self.hub)
         self.activity.set(True)

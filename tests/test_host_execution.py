@@ -1557,7 +1557,7 @@ enabled = true
             self.assertEqual(len(schemas), cursor)
             self.assertTrue(status_actions)
             # The unified controls cover subagents only during a completion follow-up.
-            self.assertTrue(all(set(actions) == {'status', 'detail', 'output', 'list', 'stop'} for actions in status_actions))
+            self.assertTrue(all(set(actions) == {'status', 'current', 'detail', 'output', 'list', 'stop'} for actions in status_actions))
             self.assertEqual(host.control({'action': 'stop', 'job_id': jobs[1]}, owner=False)[1], '被拒绝')
             self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
             # Stop after the completion has claimed its work, just before chat startup

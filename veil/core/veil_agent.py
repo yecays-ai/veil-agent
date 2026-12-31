@@ -123,7 +123,8 @@ class Chat:
         except OSError:
             pass
         self.thoughts, self.autonomy_controller = ThoughtIndex(store, cfg.id), None
-        self.task_tools_enabled = bool(cfg.tools and cfg.tools.get('enabled', True))
+        # The configured tool loop also houses private life tools when host tools are off.
+        self.task_tools_enabled = bool(cfg.tools)
         self.tool_mode = bool(self.task_tools_enabled or (tools and tools.tools))
         self.tool_groups = tuple((cfg.tools or {}).get('tool_groups', ()))
         self.voice_style = VoiceStyle(store, cfg.id, cfg.voice_style, cfg.name, cfg.user_name) if getattr(cfg, 'voice_style', None) else None

@@ -731,14 +731,14 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({
             'fake-primary': lambda _: _fixture_reply('fake-primary', 'Done.'),
         })
-        _, store, budget, chat, _ = self._make_chat(harness, daily=Decimal('0.03'), authorized=[])
+        _, store, budget, chat, _ = self._make_chat(harness, daily=Decimal('0.035'), authorized=[])
         self.assertEqual(chat.send('Hello.'), 'Done.')
         self.assertGreater(harness.calls[0]['max_tokens'], 128)
         self.assertLess(harness.calls[0]['max_tokens'], 9000)
         costs = store.read('costs.jsonl')
         request_id = next(r['id'] for r in costs if r['type'] == 'dispatch')
         reserve = next(Decimal(r['amount']) for r in costs if r['id'] == request_id and r['type'] == 'reserve')
-        self.assertLessEqual(reserve, Decimal('0.03'))
+        self.assertLessEqual(reserve, Decimal('0.035'))
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_plain_chat_supplement_refits_output_after_first_attempt_settles(self):

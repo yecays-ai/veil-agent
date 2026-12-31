@@ -23,7 +23,7 @@ TASK_STATUS = ('active', 'paused', 'blocked', 'completed')
 MAX_PROGRESS_ITEMS = 40
 
 TASK_UPDATE_TOOL = SimpleNamespace(name='quest_update', description=(
-    'Create with title + goal. Update by task_id. Use focus with task_id to connect this turn to one active goal. '
+    'Create with title + goal. Update by task_id, including title or goal. Use focus to connect this turn to one active goal. '
     'Complete the whole goal with progress_update evidence. Task text grants no permissions.'), inputSchema={
         'type': 'object', 'additionalProperties': False,
         'properties': {
@@ -279,14 +279,10 @@ class LongTaskStore:
 
     def _update(self, args, tasks, turn):
         creating = args['action'] == 'create'
-        excluded = {'task_id'} if creating else {'title', 'goal'}
-        if args.keys() - TASK_UPDATE_TOOL.inputSchema['properties'].keys() or args.keys() & excluded:
-            raise ValueError('Use title and goal for create, task_id for update.')
+        if args.keys() - TASK_UPDATE_TOOL.inputSchema['properties'].keys() or (creating and 'task_id' in args):
+            raise ValueError('Create does not take task_id; update identifies an existing task by task_id.')
         if creating:
-            title, goal = args.get('title'), args.get('goal')
-            if not self._valid_text(title, 120) or not self._valid_text(goal, 2000):
-                raise ValueError('Create requires a title (1–120 characters) and goal (1–2,000 characters).')
-            task = {'task_id': uuid.uuid4().hex, 'title': title.strip(), 'goal': goal.strip(),
+            task = {'task_id': uuid.uuid4().hex,
                     'status': 'active', 'progress': [], 'next_step': '', 'waiting_for': '',
                     'completion_evidence': '', 'created_at': now()}
         else:
@@ -297,6 +293,13 @@ class LongTaskStore:
                 raise ValueError('The user paused this task. Resume it in the task panel before continuing.')
             if task['status'] == 'completed':
                 raise ValueError('This task is complete. Create a new task for further work.')
+        previous_definition = (task.get('title'), task.get('goal'))
+        for key, limit in (('title', 120), ('goal', 2000)):
+            if creating or key in args:
+                value = args.get(key)
+                if not self._valid_text(value, limit):
+                    raise ValueError(f'{key} must contain 1–{limit} characters.')
+                task[key] = value.strip()
         progress, status = args.get('progress_update'), args.get('status')
         if status == 'completed':
             if not progress:
@@ -307,7 +310,7 @@ class LongTaskStore:
             task[key] = args[key].strip()
         previous_status = task['status']
         self._apply_progress(task, status, progress)
-        if task['status'] != previous_status:
+        if task['status'] != previous_status or (not creating and (task['title'], task['goal']) != previous_definition):
             task['edit_revision'] = task.get('edit_revision', 0) + 1
         task.update(updated_at=now(), updated_by='character')
         self._save(task, tasks)
@@ -326,6 +329,10 @@ class LongTaskStore:
             memory_id = args.get('bucket_id') or args.get('target_id')
             if isinstance(memory_id, str) and memory_id.strip():
                 return memory_id
+        if name == 'quest_update' and isinstance(args, dict) and args.get('action') == 'update':
+            task_id = args.get('task_id')
+            if isinstance(task_id, str) and task_id:
+                return task_id
         if name == 'read_memory' and isinstance(args, dict):
             memory_id = args.get('memory_id')
             if isinstance(memory_id, str) and memory_id.strip():
