@@ -60,8 +60,34 @@ class BackupFixture:
 
 
 class ColdBackupTests(BackupFixture, unittest.TestCase):
+    def test_old_only_calendar_or_invalid_database_cannot_replace_current_data(self):
+        import sqlite3
+        from contextlib import closing
+
+        self._write_files(self.target, {"data/fixture/chat.jsonl": b"keep"})
+        role = self.source / "data/second"
+        self._write_files(role, {"life-records.json": b'{"records":[]}'})
+        with closing(sqlite3.connect(self.base / "trial.db")) as db:
+            db.execute("PRAGMA user_version=4")
+        for content in (None, b"", b"not a database", (self.base / "trial.db").read_bytes()):
+            with self.subTest(length=None if content is None else len(content)):
+                if content is not None:
+                    (role / "calendar.sqlite3").write_bytes(content)
+                backup = self._create()
+                with self.assertRaisesRegex(backup_restore.BackupError, "calendar"):
+                    backup_restore.restore_backup(backup, self.target, desktop_dir=None, replace=True, confirm=self.fail)
+                backup_restore.verify_backup(backup)
+                self.assertEqual((self.target / "data/fixture/chat.jsonl").read_bytes(), b"keep")
+
     def test_cold_roundtrip_keeps_local_state_and_qq_receipts_not_runtime_files(self):
+        from veil.life.life_records import LifeRecords
+        from veil.system.ledger_recovery import Store
+
+        records = LifeRecords(Store(self.source / "data"), "fixture")
+        records.write({"kind": "note", "title": "Today"}, "user")
         samples = {
+            "life-records.json": b"obsolete",
+            "tools.jsonl": b'{"name":"retired_tool","status":"ok"}\n',
             "qq-account.json": b'{"account":"1001","owner":"1200","ws_token":"fiction"}',
             "mcp-services.json": b'{"enabled":true,"services":[{"id":"qq","builtin":true,"enabled":false}]}',
             "qq-social.jsonl": b'{"key":"qq-fixture","account":"1001","state":"unknown"}\n',
@@ -85,7 +111,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         paths = {entry["path"] for entry in manifest["files"]}
         self.assertEqual(count, len(paths))
         self.assertFalse(paths & {"payload/data/web_service.json", "payload/data/costs.tmp"})
-        kept = ("chat.jsonl", "memory/fiction.md", "memory/_agent/state.json", "append-grant.json",
+        kept = ("calendar.sqlite3", "life-records.json", "tools.jsonl", "chat.jsonl", "memory/fiction.md", "memory/_agent/state.json", "append-grant.json",
                 "long-tasks.json", "workspace/fiction.txt", "workspace/process.log", "workspace/ordinary.tmp",
                 "memory/_agent/nested/process.log", "qq-account.json", "mcp-services.json", "qq-social.jsonl",
                 "media/postcard.png", "workspace/project/_agent/tmp/process.log")

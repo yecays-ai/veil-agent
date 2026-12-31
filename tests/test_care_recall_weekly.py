@@ -127,17 +127,13 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             self.assertIn('Ship [today]', state_brief(life_rows=stored_records(records), today='2027-01-02', checks=records.daily_checks()))
 
     @patch('veil.life.life_records.now', return_value='2026-12-25T10:00:00+08:00')
-    def test_cross_day_notice_and_legacy_undo(self, clock):
+    def test_cross_day_notice_and_undo_after_reopen(self, clock):
         with tempfile.TemporaryDirectory() as tmp:
             records = LifeRecords(Store(Path(tmp)), 'fixture')
             row = records.write({'kind': 'note', 'title': 'Pack', 'date': '2026-12-25', 'repeat': 'weekly'}, 'user')
             records.write({'id': row['id'], 'state': 'completed'}, 'user')
             records.write({'id': row['id'], 'title': 'Pack updated'}, 'user')
-            # Before the check log existed, history provided the completion evidence.
-            old = stored_records(records)
-            records = LifeRecords(records.store, 'copy')
-            records.path.parent.mkdir()
-            records.path.with_name('life-records.json').write_text(json.dumps({'records': old}))
+            records = LifeRecords(records.store, 'fixture')
             clock.return_value = '2026-12-26T10:00:00+08:00'
             records.on_lan_record_changed = Mock()
             args = {'id': row['id'], 'occurrence_day': '2026-12-25'}
@@ -160,15 +156,12 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             self.assertEqual(stored_records(records)[0]['date'], '2026-12-25')
 
     @patch('veil.life.life_records.now', return_value='2026-12-25T10:00:00+08:00')
-    def test_same_day_legacy_undo_is_not_reconstructed_as_done(self, clock):
+    def test_same_day_undo_after_reopen_is_not_reconstructed_as_done(self, clock):
         with tempfile.TemporaryDirectory() as tmp:
             records = LifeRecords(Store(Path(tmp)), 'fixture')
             row = records.write({'kind': 'note', 'title': 'Pack', 'repeat': 'weekly', 'date': '2026-12-25',
                                  'state': 'completed'}, 'user')
-            old = stored_records(records)
-            records = LifeRecords(records.store, 'copy')
-            records.path.parent.mkdir()
-            records.path.with_name('life-records.json').write_text(json.dumps({'records': old}))
+            records = LifeRecords(records.store, 'fixture')
             records.write({'id': row['id'], 'state': 'active', 'occurrence_day': '2026-12-25'}, 'user')
             checks = records.daily_checks()
             self.assertEqual(checks['days']['2026-12-25'][row['id']]['state'], 'unchecked')

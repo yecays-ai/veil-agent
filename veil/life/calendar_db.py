@@ -107,9 +107,32 @@ def save_undo(db, token, before, after, at, *, check=None):
                 json.dumps(before, ensure_ascii=False), json.dumps(check, ensure_ascii=False)))
 
 
+LEGACY_FILES = (
+    'life-records.json', 'life-moods.json', 'life-daily-checks.jsonl',
+    'calendar-reminders.jsonl', 'calendar-daily-reminders.jsonl', 'calendar-daily-hints.jsonl',
+    'calendar-agreements.jsonl', 'life-records-deleted.jsonl', 'calendar-settings.json',
+)
+
+
+def _calendar_exists(path):
+    if path.exists() and path.stat().st_size:
+        return True
+    if any((path.parent / name).exists() for name in LEGACY_FILES):
+        raise ValueError('Legacy calendar found. Migrate an isolated copy with 865e063b to SQLite v5 first.')
+    return False
+
+
+def check_calendar_restore(path):
+    if not _calendar_exists(path):
+        return
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        if db.execute('PRAGMA user_version').fetchone()[0] != SCHEMA_VERSION:
+            raise ValueError('Unsupported calendar database version')
+
+
 class CalendarDB:
-    def __init__(self, store, character_id, migrate):
-        self.store, self.migrate = store, migrate
+    def __init__(self, store, character_id):
+        self.store = store
         self.path = Path(store.root) / character_id / 'calendar.sqlite3'
         self.revision = 0
         self._active = None
@@ -122,7 +145,7 @@ class CalendarDB:
                 return
             self.path.parent.mkdir(parents=True, exist_ok=True)
             try:
-                existing = self.path.exists() and self.path.stat().st_size > 0
+                existing = _calendar_exists(self.path)
                 with closing(sqlite3.connect(self.path)) as db, db:
                     db.execute('PRAGMA foreign_keys=ON')
                     db.create_function('effective_state', 3, effective_state, deterministic=True)
@@ -136,7 +159,6 @@ class CalendarDB:
                         if existing:
                             raise OSError('Unrecognized calendar database; original retained')
                         create_schema(db)
-                        self.migrate(self.path.parent, db)
                         db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
                     self._active = db
                     try:
