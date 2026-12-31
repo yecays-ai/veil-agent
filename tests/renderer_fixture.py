@@ -20,14 +20,14 @@ class RendererTestCase(unittest.TestCase):
         except ImportError:
             if required:
                 raise
-            raise unittest.SkipTest('Playwright not installed')
+            raise unittest.SkipTest('Playwright not installed') from None
         pw = cls.enterClassContext(sync_playwright())
         try:
             cls.browser = pw.chromium.launch(
                 executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None, args=list(cls.launch_args))
         except Error as exc:
             if not required and "Executable doesn't exist" in str(exc):
-                raise unittest.SkipTest('Playwright Chromium not installed')
+                raise unittest.SkipTest('Playwright Chromium not installed') from None
             raise
         cls.addClassCleanup(cls.browser.close)
 
