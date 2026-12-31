@@ -100,7 +100,7 @@ class MemoryTests(unittest.TestCase):
         path = Path(self.memory.brain_authority.db_path)
         with closing(brain_writer.connect_write(path)) as db, brain_writer._write_tx(db):
             brain_events.upsert_event(db, {'event_id': 'old-event', 'memory_id': key, 'status': 'open',
-                                          'story': 'Original note', 'story_pending': True}, commit=False, ensure=False)
+                                          'story': 'Original note', 'story_pending': True})
         before = path.read_bytes()
         with self.assertRaisesRegex(UserError, '55d371f5'):
             self.open()

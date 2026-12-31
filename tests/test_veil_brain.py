@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from veil.brain.storage import brain_events, brain_writer, veil_brain
+from veil.brain.storage import brain_writer, veil_brain
 
 
 class VeilBrainTests(unittest.TestCase):
@@ -19,7 +19,6 @@ class VeilBrainTests(unittest.TestCase):
         with closing(sqlite3.connect(str(self.db))) as conn:
             conn.executescript(veil_brain.SCHEMA)
             brain_writer.ensure_schema(conn)
-            brain_events.ensure_schema(conn)
             conn.execute("INSERT INTO meta(key, value) VALUES('schema', ?)", (str(veil_brain.SCHEMA_VERSION),))
             conn.execute(
                 "INSERT INTO memories(id,bucket,file_rel,title,name,body,body_sha256,"

@@ -45,6 +45,14 @@ class WriterTests(unittest.TestCase):
     def connect(self):
         return sqlite3.connect(self.db)
 
+    def test_event_and_stage_belong_to_the_callers_transaction(self):
+        with closing(self.connect()) as db:
+            brain_events.upsert_event(db, {'event_id': 'e', 'title': 'Draft'})
+            brain_events.upsert_stage(db, {'event_id': 'e', 'stage_id': 's', 'text': 'Draft'})
+            db.rollback()
+            self.assertEqual(db.execute('SELECT * FROM events').fetchall(), [])
+            self.assertEqual(db.execute('SELECT * FROM event_stages').fetchall(), [])
+
     def test_create_saved_and_pending_are_distinct(self):
         with closing(self.connect()) as connection:
             first = seed_memory(connection, {'body': 'one', 'title': 'One'},
@@ -106,7 +114,6 @@ class WriterTests(unittest.TestCase):
 
     def test_hard_delete_keeps_shared_event_and_counts_real_sources(self):
         with closing(self.connect()) as connection:
-            brain_events.ensure_schema(connection)
             first = seed_memory(connection, {'body': 'one'}, embedder=None)
             second = seed_memory(connection, {'body': 'two'}, embedder=None)
             connection.execute("INSERT INTO events(event_id,memory_id,source_count,story,story_source,payload_json) "
@@ -129,8 +136,6 @@ class WriterTests(unittest.TestCase):
 
     def test_hard_delete_scrubs_delete_requests_and_event_ledger_text(self):
         with closing(self.connect()) as connection:
-            from veil.brain.storage import brain_events
-            brain_events.ensure_schema(connection)
             created = seed_memory(connection, {'body': 'secret body'}, embedder=None)
             memory_id = created['memory_id']
             connection.execute("INSERT INTO delete_requests(request_id,memory_id,reason,status,created_at,"
@@ -215,7 +220,6 @@ class WriterTests(unittest.TestCase):
         header = '\ufeff---\r\nid: sample\r\ncustom: 原文\ntitle: Old\r\n---\r\n'
         raw = header + body
         with closing(self.connect()) as db:
-            brain_events.ensure_schema(db)
             db.commit()
             seed_memory(db, {'id': 'sample', 'body': body, 'title': 'Old'})
             db.execute('UPDATE memories SET raw_markdown=?, raw_sha256=?', (header.encode('utf-8'), brain_writer._sha(raw)))

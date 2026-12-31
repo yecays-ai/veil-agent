@@ -20,14 +20,13 @@ from veil.core.veil_agent import Budget, Character, Store
 
 def seed_brain_rows(db_path, rows, vectors=None):
     """Populate a Brain SQLite database with fictional test memories and optional vectors."""
-    from veil.brain.storage import brain_authority, brain_events, brain_writer
+    from veil.brain.storage import brain_authority, brain_writer
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     if not db_path.is_file():
         brain_authority.initialize(db_path)
     with closing(sqlite3.connect(db_path, timeout=30)) as conn:
         brain_writer.ensure_schema(conn)
-        brain_events.ensure_schema(conn)
         for key, row in rows.items():
             title = row.get('title', 'Fictional ' + key)
             body = row['content']

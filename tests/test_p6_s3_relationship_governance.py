@@ -10,7 +10,6 @@ from veil.brain.learned_context import LearnedContext, SECTION_BUDGETS
 from veil.brain.relationship_base import (build as build_relationship_base,
                                            select as select_relationship_base)
 from veil.brain.storage.veil_brain import SCHEMA as BRAIN_SCHEMA
-from veil.brain.storage.brain_events import ensure_schema as ensure_event_schema
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from tests.test_learned_context import add_note, replace_note
@@ -29,7 +28,6 @@ class FakeChatModel:
 def _init_brain_db(role_dir: Path):
     conn = sqlite3.connect(str(role_dir / 'brain.db'))
     conn.executescript(BRAIN_SCHEMA)
-    ensure_event_schema(conn)
     return conn
 
 
