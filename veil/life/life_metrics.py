@@ -61,6 +61,8 @@ def database(root, *, write=False):
                     metric TEXT, day TEXT, source TEXT, version REAL, observed TEXT, received REAL,
                     complete INTEGER, body TEXT, segments TEXT, PRIMARY KEY(metric,day,source))""")
                 db.execute('CREATE TABLE IF NOT EXISTS excluded (metric TEXT, day TEXT, PRIMARY KEY(metric,day))')
+                db.execute("""CREATE INDEX IF NOT EXISTS sleep_duration ON daily(json_extract(body,'$.seconds'), day)
+                              WHERE metric='sleep' AND complete=1""")
                 db.execute('BEGIN IMMEDIATE')
             else:
                 db.execute('BEGIN')
@@ -233,28 +235,31 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
     segments = body.pop('segments', None) if body else None
     if day < str(datetime.fromtimestamp(now).date() - 6 * DAY):
         segments = None
+    merge_sample = False
     if previous:
         if kind == 'heart' and previous['body'] and body:
             old = json.loads(previous['body'])
-            # The range is versioned by collection time, the sample by measurement time.
+            # Collection time versions the range only. A point measurement has its own clock.
             prior = instant(old['measured_at']) if old.get('measured_at') else None
             sample = instant(body['measured_at']) if body.get('measured_at') else None
-            if prior and (not sample or sample <= prior):
-                if 'min' not in body:
-                    same = sample == prior and old['latest'] == body['latest']
-                    return receipt('duplicate' if same else 'older', previous['complete'])
-                if body['min'] <= old['latest'] <= body['max']:
-                    body.update(latest=old['latest'], measured_at=old['measured_at'])
-            elif sample and (version < previous['version'] or (previous['complete'] and not complete)):
-                if 'min' in old and not old['min'] <= body['latest'] <= old['max']:
-                    raise ValueError('最近心率与已有范围冲突，请同步全天范围')
-                old.update(latest=body['latest'], measured_at=body['measured_at'])
-                db.execute(
-                    'UPDATE daily SET body=?, received=? WHERE metric=? AND day=? AND source=?',
-                    (json.dumps(old, sort_keys=True), now, *key),
-                )
-                return receipt('updated', previous['complete'])
-        if version < previous['version']:
+            if prior and sample == prior and old['latest'] != body['latest']:
+                raise ValueError('同一测量时间心率不同')
+            point = body if sample and (not prior or sample > prior) else old if prior else None
+            if 'min' in old and ('min' not in body or version < previous['version'] or previous['complete'] and not complete):
+                if point is not body:
+                    return receipt('duplicate' if sample and sample == prior else 'older', previous['complete'])
+                body, complete = old, previous['complete']
+                observed, version = instant(previous['observed']), previous['version']
+                merge_sample = True
+            elif 'min' not in old:
+                if 'min' not in body and prior and point is old:
+                    return receipt('duplicate' if sample == prior else 'older')
+                merge_sample = bool(prior or sample)
+            if point:
+                if 'min' in body and not body['min'] <= point['latest'] <= body['max']:
+                    raise ValueError('最近心率与范围冲突，请同步全天范围')
+                body.update(latest=point['latest'], measured_at=point['measured_at'])
+        if version < previous['version'] and not merge_sample:
             return receipt('older', previous['complete'])
         if kind == 'sleep' and previous['body'] and body and (complete or 'choices' in body):
             merged = merge_sleep(
@@ -270,10 +275,10 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
             complete = 'end' in body
         if kind != 'usage' and body is not None and previous['complete'] and not complete and 'choices' not in body:
             return receipt('partial', True)
-    if kind == 'sleep' and complete and body and 'stages' in body and not body.get('confirmed'):
-        # A stage-only report entirely after the sleep-day boundary lacks evidence of a main night.
-        if body['start'][:10] == day and bedtime(body) < 1440 and not (previous and previous['complete']):
-            body = dict(choices=[body], incomplete='仅记录到日间睡眠，请确认是否为主睡眠')
+    # A single same-day stage does not identify the main sleep, regardless of clock time.
+    if kind == 'sleep' and complete and body and not body.get('confirmed') and not (previous and previous['complete']):
+        if body['start'][:10] == day and len(body.get('stages', {})) == 1:
+            body = dict(choices=[body], incomplete='仅有单段睡眠，请确认是否为主睡眠')
             complete = False
     content = json.dumps(body, ensure_ascii=False, sort_keys=True) if body is not None else None
     detail = json.dumps(segments) if segments else None
@@ -283,7 +288,7 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
             return receipt('duplicate', complete and body)
         # The old Shortcut timestamps single samples to the minute, without a revision number.
         provisional = source == 'legacy' and body and ('choices' in body or body.get('unverified'))
-        if version == previous['version'] and kind != 'usage' and not provisional:
+        if version == previous['version'] and kind != 'usage' and not provisional and not merge_sample:
             raise ValueError(f'{day} 同一采集版本内容不同')
     db.execute(
         'INSERT OR REPLACE INTO daily VALUES (?,?,?,?,?,?,?,?,?)',
@@ -346,7 +351,7 @@ def recent_snapshots(directory, today):
             return []
         settings = prefs(db)
         return [
-            (row['received'], '日记录', f"{NAMES[kind]} {row['day']}")
+            (row['received'], NAMES[kind], row['day'])
             for kind in ('sleep', 'steps', 'heart')
             for row in records(db, kind, today - 6 * DAY, today, settings, received=True)
         ]
@@ -482,7 +487,7 @@ def records(db, kind, start, end, settings, *, detail=False, received=False):
                 if not settings['apps']:
                     result.pop('apps', None)
                 # Old rows encoded absent foreground intervals as zero.
-                if result['veil_seconds'] == 0 and not result.get('pwa_observed'):
+                if result['veil_seconds'] == 0:
                     result.update(veil_seconds=None, chat_seconds=None)
             if row['segments']:
                 parts = json.loads(row['segments'])
@@ -503,6 +508,26 @@ def records(db, kind, start, end, settings, *, detail=False, received=False):
         if received:
             result['received'] = max(r['received'] for r in eligible or candidates)
         yield result
+
+
+def latest_complete(db, kind, start, end, settings):
+    rows = records(db, kind, start, end, settings)
+    return next((r for r in rows if r['complete']), None)
+
+
+def recovered_since(db, settings, anchor, last, goal):
+    if anchor >= last:
+        return False
+    # The index finds possible recoveries. Only the resolved source can settle an agreement.
+    candidates = db.execute(
+        """SELECT DISTINCT day FROM daily INDEXED BY sleep_duration WHERE metric='sleep' AND complete=1
+           AND json_extract(body,'$.seconds')>=? AND day>? AND day<=?""", (goal, str(anchor), str(last))
+    )
+    for day, in candidates:
+        row = latest_complete(db, 'sleep', day, day, settings)
+        if row and row['seconds'] >= goal:
+            return True
+    return False
 
 
 def sleep_end(db, today):
@@ -673,24 +698,24 @@ def report(db, settings, args, today, *, mobile):
     prev = list(records(db, kind, before, until, settings))
     prior = aggregate(prev, kind, before, until, settings, app)
     out = dict(metric=kind, current=current, previous=prior)
+    out['sync'] = dict(enabled=kind in settings['enabled'], paused=settings['paused'])
     if kind == 'usage' or args.get('compare') in ('usage', '使用情况'):
-        out['usage_tracking'] = dict(
-            enabled='usage' in settings['enabled'],
-            paused=settings['paused'],
+        tracking = out['sync']
+        if kind != 'usage':
+            tracking = out['usage_tracking'] = dict(enabled='usage' in settings['enabled'], paused=settings['paused'])
+        tracking.update(
             since=settings.get('since', {}).get('usage'),
             basis='只统计已结算日，今天未结算。今昨的短期明细另查 view=stats，不自动补存开启前的记录。',
         )
-    out['sync'] = dict(enabled=kind in settings['enabled'], paused=settings['paused'])
     issues = {r['day']: r['incomplete'] for r in rows if r.get('incomplete') and r['day'] in current['missing']}
     if issues:
         out['sync']['issues'] = issues
     if db is not None:
-        recent = records(db, kind, '', today, settings)
-        latest = next((row['day'] for row in recent if row['complete']), None)
+        latest = latest_complete(db, kind, '', today, settings)
         out['sync'].update(
             attempted_at=get(db, 'attempt:' + kind),
             accepted_at=get(db, 'sync:' + kind),
-            last_complete=latest,
+            last_complete=latest and latest['day'],
             error=get(db, 'error:' + kind),
         )
     compare = args.get('compare')

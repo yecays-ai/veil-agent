@@ -48,7 +48,7 @@ class MetricsGatewayTests(unittest.TestCase):
         return json.loads(out)
 
     def dismiss_current(self):
-        pending = self.admin('metrics_info')['rule']['pending']
+        pending = self.admin('metrics_info')['rule']['due_items'][0]
         return self.admin('care', op='followup', followup_status='dismiss', version=pending['version'])
 
     def daily(self, metric, day, value, *, source='apple_health', complete=True):
@@ -157,15 +157,28 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(result['current']['max'], 83)
         self.assertTrue(result['sync']['paused'])
 
+    def test_heart_range_and_sample_merge_in_either_order(self):
+        self.admin('metrics_settings', enabled=['heart'])
+        for i, reverse in enumerate((False, True, False, True), 1):
+            stamp = self.now - timedelta(days=i)
+            day = str(stamp.date())
+            point = self.daily('heart', day, dict(latest=72, measured_at=stamp.isoformat()))
+            limits = self.daily('heart', day, dict(min=50, max=90))
+            limits['observed_at'] = (self.now - timedelta(minutes=2 if i <= 2 else 0)).isoformat()
+            self.report(metrics=[limits, point] if reverse else [point, limits])
+            row = self.admin('metrics_query', topic='heart', date_from=day, date_to=day)['rows'][0]
+            self.assertTrue(row['complete'])
+            self.assertEqual((row['min'], row['max'], row['latest'], row['measured_at']), (50, 90, 72, stamp.isoformat()))
+
     def test_isolated_daytime_stage_waits_for_confirmation(self):
         self.now = self.now.replace(hour=15)
         self.admin('metrics_settings', enabled=['sleep'], care=True)
         self.admin('care', op='create', goal_minutes=420, nights=1, time='00:00')
         job = self.report(sync=dict(metric='daily', source='watch'))['jobs'][0]
-        self.report(metrics=dict(job['row'], value='2026年11月30日 12:30→2026年11月30日 13:00 Core'))
+        self.report(metrics=dict(job['row'], value='2026年11月30日 11:59→2026年11月30日 12:29 Core'))
         page = self.admin('metrics_query', topic='sleep')
         self.assertEqual(page['current']['valid'], 0)
-        self.assertNotIn('pending', page['rule'])
+        self.assertNotIn('due_items', self.admin('metrics_info')['rule'])
         row = page['rows'][0]
         self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
         self.assertEqual(self.admin('metrics_query', topic='sleep')['current']['mean_seconds'], 1800)
@@ -183,12 +196,12 @@ class MetricsGatewayTests(unittest.TestCase):
         hint = life_care.wake_hint(self.root, self.now)
         self.assertIn('short_sleep', hint)
         self.assertIn('review', hint)
-        old = self.admin('metrics_info')['rule']['pending']
+        old = self.admin('metrics_info')['rule']['due_items'][0]
         self.report(metrics=night(self.now, 480))
         for change in [dict(followup_status='completed'), dict(followup_status='dismiss', version=old['version'])]:
             code, _, _ = self.client.request(self.port, '/api/mobile/activity', dict(action='care', op='followup', **change))
             self.assertEqual(code, 400)
-        self.assertEqual(self.admin('metrics_info')['rule']['pending']['reason'], 'review')
+        self.assertEqual(self.admin('metrics_info')['rule']['due_items'][0]['reason'], 'review')
 
     def test_legacy_pending_and_disabled_history_survive_reopening(self):
         from veil.life import life_care, life_metrics
@@ -243,7 +256,7 @@ class MetricsGatewayTests(unittest.TestCase):
         self.now += timedelta(days=1)
         self.admin('metrics_settings', enabled=['usage'])
         result = self.admin('metrics_query', topic='usage')
-        self.assertEqual(result['usage_tracking']['since'], str(self.now.date()))
+        self.assertEqual(result['sync']['since'], str(self.now.date()))
         self.assertFalse(result['current']['valid'])
         self.admin('metrics_restore', metric='usage', day='2026-11-29')
         self.assertEqual(self.admin('metrics_query', topic='usage')['current']['recorded_seconds'], 600)
@@ -260,8 +273,8 @@ class MetricsGatewayTests(unittest.TestCase):
 
         schedule(5)
         self.report(metrics=night(self.now, 330))
-        self.assertEqual(self.admin('metrics_info')['rule']['pending']['reason'], 'short_sleep')
-        self.assertEqual(schedule(7)['pending']['reason'], 'short_sleep')
+        self.assertEqual(self.admin('metrics_info')['rule']['due_items'][0]['reason'], 'short_sleep')
+        self.assertEqual(schedule(7)['due_items'][0]['reason'], 'short_sleep')
         result = self.dismiss_current()
         self.now += timedelta(days=7)
         self.assertEqual(result['review'], self.now.isoformat())
@@ -291,8 +304,8 @@ class MetricsGatewayTests(unittest.TestCase):
         earlier = follow('scheduled', next_week)
         later = follow('snoozed', self.now + timedelta(hours=1))
         self.assertEqual(later['review'], next_week.isoformat())
-        self.assertTrue(earlier['pending']['ref'])
-        self.assertNotIn('pending', later)
+        self.assertTrue(earlier['due_items'][0]['ref'])
+        self.assertNotIn('due_items', later)
         self.assertNotIn('commitment due', life_care.wake_hint(self.root, self.now))
         self.now += timedelta(hours=1)
         self.assertIn('short_sleep', life_care.wake_hint(self.root, self.now))
@@ -330,13 +343,13 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(both()['mean_seconds'], 372 * 60)
         self.assertEqual((both()['below'], both()['streak']), (18, 3))
         self.assertEqual((both(period='7d')['valid'], both(period='7d')['below']), (6, 4))
-        self.assertIn('pending', self.admin('metrics_info')['rule'])
+        self.assertIn('due_items', self.admin('metrics_info')['rule'])
         self.assertTrue(all(r['status'] == 'duplicate' for r in self.report(metrics=days[-1:] * 20)['items']))
         revised = night(self.now.replace(hour=7), 432, observed_at=self.now.isoformat())
         self.assertEqual(self.report(metrics=[revised, days[-1]])['items'][1]['status'], 'older')
         self.assertEqual(both()['mean_seconds'], 376 * 60)
         self.assertEqual(both()['streak'], 0)
-        self.assertNotIn('pending', self.admin('metrics_info')['rule'])
+        self.assertNotIn('due_items', self.admin('metrics_info')['rule'])
         self.assertEqual(both(period='7d')['mean_seconds'], 390 * 60)
         self.report(metrics=[night(self.now.replace(day=26, hour=7), 420)])
         self.assertEqual(both(period='7d')['total_seconds'], 2760 * 60)
@@ -535,9 +548,9 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertIn(first, hint)
         self.assertIn('no recent sleep data', hint)
         self.report(metrics=[night(self.now, 465)])
-        self.assertNotIn('pending', self.admin('metrics_info')['rule'])
+        self.assertNotIn('due_items', self.admin('metrics_info')['rule'])
 
-    def test_provisional_night_does_not_rearm_an_acknowledged_reminder(self):
+    def test_provisional_night_does_not_rearm_a_skipped_reminder(self):
         self.admin('metrics_settings', enabled=['sleep'], care=True)
         self.admin('care', op='create', goal_minutes=420, nights=1, time='00:00')
         self.report(metrics=[night(self.now, 360)])
@@ -546,17 +559,17 @@ class MetricsGatewayTests(unittest.TestCase):
         self.report(metrics=[night(self.now, 360, complete=False)])
         self.report(metrics=[night(self.now, 360, observed_at=(self.now + timedelta(seconds=1)).isoformat())])
         rule = self.admin('metrics_info')['rule']
-        self.assertIn('acknowledged', rule)
-        self.assertNotIn('pending', rule)
+        self.assertNotIn('acknowledged', rule)
+        self.assertNotIn('due_items', rule)
 
-    def test_acknowledged_streak_does_not_swallow_a_new_streak_after_a_gap(self):
+    def test_skipped_streak_does_not_swallow_a_new_streak_after_a_gap(self):
         self.admin('metrics_settings', enabled=['sleep'], care=True)
         self.admin('care', op='create', goal_minutes=420, nights=2, time='00:00')
         for day in (0, 1, 5, 6):
             self.now = datetime(2026, 11, 30, 12).astimezone() + timedelta(days=day)
             self.report(metrics=night(self.now, 360))
             rule = self.admin('metrics_info')['rule']
-            self.assertEqual('pending' in rule, day in (1, 6))
+            self.assertEqual('due_items' in rule, day in (1, 6))
             if day == 1:
                 self.dismiss_current()
         self.assertNotIn('acknowledged', rule)
@@ -565,12 +578,12 @@ class MetricsGatewayTests(unittest.TestCase):
         self.admin('metrics_settings', enabled=['sleep', 'steps'], care=True)
         self.admin('care', op='create', goal_minutes=420, nights=1, time='00:00')
         self.report(metrics=[night(self.now, 360)])
-        first = self.admin('metrics_info')['rule']['pending']
+        first = self.admin('metrics_info')['rule']['due_items'][0]
         self.dismiss_current()
         self.now += timedelta(days=2)
         self.report(metrics=[night(self.now - timedelta(days=1), 480), night(self.now, 360)])
         rule = self.admin('metrics_info')['rule']
-        self.assertNotEqual(rule['pending']['ref'], first['ref'])
+        self.assertNotEqual(rule['due_items'][0]['ref'], first['ref'])
         self.assertNotIn('acknowledged', rule)
         step = self.daily('steps', '2026-11-30', 2400, source='phone')
         self.report(metrics=[step, dict(step, source='watch', value=2500), dict(step, day='2026-12-01')])
@@ -608,14 +621,14 @@ class MetricsGatewayTests(unittest.TestCase):
         self.admin('care', op='create', goal_minutes=420, nights=3, time='00:00')
         self.now = self.now.replace(day=30)
         self.report(metrics=[night(self.now.replace(day=d), 360) for d in (2, 3, 4, 27, 28, 30)])
-        self.assertNotIn('pending', self.admin('metrics_info')['rule'])
+        self.assertNotIn('due_items', self.admin('metrics_info')['rule'])
         self.assertEqual(self.admin('metrics_info')['rule']['streak'], 1)
         self.report(metrics=[night(self.now.replace(day=29), 360)])
-        self.assertIn('pending', self.admin('metrics_info')['rule'])
+        self.assertIn('due_items', self.admin('metrics_info')['rule'])
         self.admin('care', op='followup', followup_status='cancelled')
         self.assertTrue(self.admin('metrics_info')['rule']['cancelled'])
         self.report(metrics=[night(self.now.replace(day=29), 360)])
-        self.assertNotIn('pending', self.admin('metrics_info')['rule'])
+        self.assertNotIn('due_items', self.admin('metrics_info')['rule'])
 
     def test_deleting_original_trigger_reanchors_unspoken_time(self):
         from veil.life import life_care
@@ -629,6 +642,23 @@ class MetricsGatewayTests(unittest.TestCase):
         self.admin('metrics_delete', metric='sleep', day='2026-11-29')
         self.assertNotIn('care_ref=', life_care.wake_hint(self.root, self.now))
         self.assertIn('short_sleep, 2026-11-30', life_care.wake_hint(self.root, self.now.replace(hour=9)))
+
+    def test_old_promise_survives_unrelated_backfill_but_rechecks_recovery(self):
+        from veil.life import life_care, life_metrics
+
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        self.admin('care', op='create', goal_minutes=420, nights=1, time='00:00')
+        start = self.now
+        self.report(metrics=night(start, 300))
+        first = self.admin('metrics_info')['rule']['due_items'][0]
+        self.now += timedelta(days=3650)
+        self.report(metrics=[night(start + timedelta(days=i), 300) for i in range(1, 101)])
+        with life_metrics.database(self.root, write=True) as db:
+            _, items, _, rows = life_care.evaluate(db, self.now)
+            self.assertEqual(items, [first])
+            self.assertFalse(rows)
+        self.report(metrics=night(start + timedelta(days=30), 480, observed_at=self.now.isoformat()))
+        self.assertNotIn('due_items', self.admin('metrics_info')['rule'])
 
     def test_late_review_uses_the_latest_complete_night_since_the_requested_date(self):
         self.admin('metrics_settings', enabled=['sleep'], care=True)
@@ -684,7 +714,10 @@ class MetricsGatewayTests(unittest.TestCase):
                                 False, mixed, self.now.timestamp())
         self.now += timedelta(minutes=1)
         result = self.report(event='快照 睡眠\n' + old + '\n' + today)
-        self.assertTrue(result['items'][0]['complete'])
+        self.assertFalse(result['items'][0]['complete'])
+        row = self.admin('metrics_query', topic='sleep')['rows'][0]
+        self.assertEqual(len(row['choices']), 1)
+        self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
         rows = self.admin('metrics_query', topic='sleep', date_from='2026-11-29', date_to='2026-11-30')['rows']
         self.assertEqual([row['seconds'] for row in rows], [24180, 28800])
         self.assertNotIn('choices', rows[0])
@@ -712,12 +745,12 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(len(row['choices']), 2)
         self.admin('care', op='create', nights=1, goal_minutes=420, time='00:00')
         self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
-        self.assertIn('pending', self.admin('metrics_info')['rule'])
+        self.assertIn('due_items', self.admin('metrics_info')['rule'])
         self.dismiss_current()
         self.now += timedelta(seconds=30)
         self.report(event=mixed)
         report = self.admin('metrics_query', topic='睡眠')
-        self.assertNotIn('pending', report['rule'])
+        self.assertNotIn('due_items', self.admin('metrics_info')['rule'])
         self.assertEqual(report['current']['mean_seconds'], (7 * 60 - 8) * 60)
         self.assertEqual(report['rows'][0]['nap_seconds'], 3600)
         self.report(
@@ -817,7 +850,7 @@ class MetricsGatewayTests(unittest.TestCase):
             self.now += timedelta(minutes=1)
             self.report(event=text)
             self.assertEqual(self.admin('metrics_query', topic='sleep')['current']['mean_seconds'], seconds)
-            self.assertEqual('pending' in self.admin('metrics_info')['rule'], due)
+            self.assertEqual('due_items' in self.admin('metrics_info')['rule'], due)
 
     def test_split_sleep_is_one_decision_and_later_revision_is_visible(self):
         self.admin('metrics_settings', enabled=['sleep'])
@@ -978,7 +1011,7 @@ class MetricsGatewayTests(unittest.TestCase):
             row = send(main.replace('07:00', '06:00'))
             self.assertFalse(row['complete'])
             self.assertEqual(row['nap_seconds'], 3600)
-            self.assertNotIn('pending', self.admin('metrics_info')['rule'])
+            self.assertNotIn('due_items', self.admin('metrics_info')['rule'])
 
     def test_historical_pulse_does_not_use_upload_time_as_measurement(self):
         self.admin('metrics_settings', enabled=['heart'])
@@ -1071,11 +1104,11 @@ class MetricsGatewayTests(unittest.TestCase):
             chat = query_history(self.root, dict(view='summary', topic=topic, period='30d'))[0]
             self.assertEqual(page, json.loads(chat.splitlines()[2])['current'])
             self.assertEqual(page['valid'], count)
-        ref = self.admin('metrics_info')['rule']['pending']['ref']
+        ref = self.admin('metrics_info')['rule']['due_items'][0]['ref']
         self.now += timedelta(minutes=20)
         for job in jobs():
             self.report(metrics=fill(job))
-        self.assertEqual(ref, self.admin('metrics_info')['rule']['pending']['ref'])
+        self.assertEqual(ref, self.admin('metrics_info')['rule']['due_items'][0]['ref'])
         self.admin('metrics_delete', metric='sleep', day=str(self.now.date()))
         self.assertNotIn(str(self.now.date()), [j['row']['day'] for j in jobs()])
         self.admin('metrics_settings', paused=True)
@@ -1252,7 +1285,7 @@ class MetricsGatewayTests(unittest.TestCase):
             at = self.now - timedelta(days=i, hours=4)
             intervals = []
             for start, end, stage in (
-                [(-430, -220, 'Core'), (-220, -210, 'Awake'), (-210, 0, 'REM')] if i < 7 else [(-420, 0, 'Deep')]
+                [(-430, -220, 'Core'), (-220, -210, 'Awake'), (-210, 0, 'REM')] if i < 7 else [(-420, -210, 'Deep'), (-210, 0, 'Core')]
             ):
                 intervals.append(
                     dict(
@@ -1395,20 +1428,20 @@ class CareFlowTests(unittest.TestCase):
     def test_pending_message_changes_version_before_release(self):
         self.queue_reminder()
         self.upload([night(self.now - timedelta(seconds=5), 360, observed_at=self.now.isoformat())])
-        self.assertNotEqual(self.release_obsolete_draft()['pending']['ref'], self.ref)
+        self.assertNotEqual(self.release_obsolete_draft()['due_items'][0]['ref'], self.ref)
 
     def test_repair_invalidates_queued_draft_but_keeps_agreement(self):
         from veil.phone_activity import activity
 
         self.queue_reminder()
         activity(self.root, 'pair', device='fixture')
-        self.assertNotEqual(self.release_obsolete_draft()['pending']['ref'], self.ref)
+        self.assertNotEqual(self.release_obsolete_draft()['due_items'][0]['ref'], self.ref)
 
     def test_queued_reminder_rechecked_after_correction(self):
         self.queue_reminder()
         self.upload([night(self.now, 480)])
         rule = self.release_obsolete_draft()
-        self.assertNotIn('pending', rule)
+        self.assertNotIn('due_items', rule)
         self.assertNotIn('last', rule)
 
     def test_owner_agreement_due_wake_receipt_and_no_duplicate(self):
@@ -1485,13 +1518,32 @@ class CareFlowTests(unittest.TestCase):
                 'care_ref': ref,
             },
         )
+        from veil.life import life_metrics
+
+        with life_metrics.database(self.root, write=True) as db:
+            old = life_metrics.get(db, 'care')
+            old['pending'] = old.pop('due_items')[0]
+            old['pending'].pop('id')
+            life_metrics.save(db, 'care', old)
+        self.assertNotEqual(life_care.info(self.root, self.now)['rule']['due_items'][0]['ref'], ref)
         self.hub.autonomy = AutonomyController(self.chat, self.hub)
         with patch('veil.autonomy.phone_push.notify') as push:
             self.assertNotIn('care_ref=', self.hub.autonomy._context().text)
             push.assert_not_called()
         rule = life_care.info(self.root, self.now)['rule']
         self.assertEqual(rule['last']['message_id'], 'saved-message')
-        self.assertNotIn('pending', rule)
+        self.assertNotIn('due_items', rule)
+        ack = dict(action='followup', followup_status='completed', care_id='saved-message')
+        life_care.manage(self.root, ack, self.now)
+        life_care.manage(self.root, dict(action='create', nights=1, goal_minutes=420, time='00:00'), self.now)
+        self.upload([night(self.now, 300)])
+        rule = life_care.info(self.root, self.now)['rule']
+        self.assertEqual(rule['last']['acknowledged'], self.now.isoformat())
+        for item in rule['due_items']:
+            skip = dict(action='care', op='followup', followup_status='dismiss', version=item['version'])
+            rule = life_care.manage(self.root, skip, self.now + timedelta(minutes=1))
+        self.assertEqual(rule['last']['acknowledged'], self.now.isoformat())
+        self.assertNotIn('due_items', rule)
 
     def test_both_obligations_reach_the_model_and_settle_independently(self):
         import re
@@ -1554,7 +1606,7 @@ class CareFlowTests(unittest.TestCase):
 
         def compose(*args, **kwargs):
             self.chat.turn.autonomy = True
-            ref = life_care.info(self.root, self.now)['rule']['pending']['ref']
+            ref = life_care.info(self.root, self.now)['rule']['due_items'][0]['ref']
             self.assertEqual(send_message(self.chat, dict(text='Unrelated'), 'req', 'other')[1], '成功')
             self.hub.input_coordinator.set_composing(True)
             self.assertEqual(send_message(self.chat, dict(text='Due', care_ref=ref), 'req', 'due')[1], '已暂缓')
@@ -1563,7 +1615,7 @@ class CareFlowTests(unittest.TestCase):
 
         self.chat.send = compose
         self.controller.run()
-        self.assertIn('pending', life_care.info(self.root, self.now)['rule'])
+        self.assertIn('due_items', life_care.info(self.root, self.now)['rule'])
         self.assertNotIn('last', life_care.info(self.root, self.now)['rule'])
 
     def test_unspoken_review_waits_for_a_normal_wake_without_system_reminders(self):
@@ -1585,7 +1637,7 @@ class CareFlowTests(unittest.TestCase):
             self.controller.run()
             self.assertIn('waiting for sleep data', str(self.chat.model.call_args.args[0]))
             rule = life_care.info(self.root, self.now)['rule']
-            self.assertIn('pending', rule)
+            self.assertIn('due_items', rule)
             self.assertNotIn('last', rule)
             self.upload([night(self.now, 450)])
             restarted = AutonomyController(self.chat, self.hub)
@@ -1593,7 +1645,7 @@ class CareFlowTests(unittest.TestCase):
             self.assertIn('data available', restarted._context().text)
             push.assert_not_called()
             self.assertNotIn('care_ref=', restarted._context().text)
-            self.assertIsNone(life_care.info(self.root, self.now)['rule']['pending']['ref'])
+            self.assertIsNone(life_care.info(self.root, self.now)['rule']['due_items'][0]['ref'])
 
             def model(messages, **kwargs):
                 tools = [m['content'] for m in messages if m['role'] == 'tool']

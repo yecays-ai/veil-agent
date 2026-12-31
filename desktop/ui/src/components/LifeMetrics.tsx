@@ -10,7 +10,7 @@ const endpoint = "/api/mobile/activity";
 type Info = {
   settings: { enabled: Metric[]; paused: boolean; apps: boolean; care: boolean; from?: Partial<Record<Metric,string>> };
   rule?: { cancelled?: boolean; paused?: boolean; enabled: boolean; nights?: number; goal_minutes?: number; time?: string; streak?: number;
-    due_items?: {reason:string; waiting?:boolean; version:string; day:string}[]; short_due?: string; review?: string; notified?:boolean; last?: {at:string;message_id:string; revised?:boolean}; acknowledged?: string };
+    due_items?: {reason:string; waiting?:boolean; version:string; day:string}[]; short_due?: string; review?: string; notified?:boolean; last?: {at:string;message_id:string; revised?:boolean; acknowledged?: string } };
 };
 type Values = { mean_seconds?:number; mean?:number; seconds?:number; count?:number; min?:number; max?:number; latest?:number|string; recorded_seconds?:number };
 type Summary = Values & { last_sample?:{bpm:number;day:string;measured_at?:string|null}; awakening_nights?:number; mean_awakenings?:number; mean_awake_seconds?:number; start:string; end:string; valid:number; days:number; missing:string[]; missing_count:number; mean_bedtime?:string; goal_nights?:number; below?:number };
@@ -48,7 +48,7 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
   change: Change; busy: boolean; onConnect: ()=>void;
 }) {
   const blocked = settings.paused || !settings.enabled.includes("sleep");
-  const status = rule.paused ? "已暂停" : rule.due_items?.length || rule.short_due ? "待提醒" : rule.acknowledged ? "已确认" : "";
+  const status = rule.paused ? "已暂停" : rule.due_items?.length || rule.short_due ? "待提醒" : "";
   return <>
     <section className="veil-card-strong rounded-2xl px-4 py-5">
       <div className="flex items-center gap-3">
@@ -103,7 +103,10 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
     </section>
     {!rule.enabled && !blocked && <p className="text-ink-secondary">开启主动关心后可保存约定。</p>}
     {rule.cancelled && <p>已停止提醒</p>}
-    {rule.last && <p className="px-1">{short(rule.last.at)} 已提醒{rule.last.revised && "，之后数据有修订"}</p>}
+    {rule.last && <p className="px-1">{short(rule.last.at)} 已提醒{rule.last.revised && "，之后数据有修订"}
+      {rule.last.acknowledged ? "，已确认" : <button className={button + " veil-card-strong"} disabled={busy}
+          onClick={()=>change("care",{op:"followup",followup_status:"completed",care_id:rule.last?.message_id},"已确认本次提醒")}>知道了</button>}
+    </p>}
     {!!(rule.nights || rule.review) && <section className="space-y-2 px-1">
       <h3 className="font-semibold">{!rule.enabled ? "约定已暂停" : status || "已约好"}</h3>
       {!!rule.nights && !!rule.streak && <p>连续 {rule.streak} 晚未达标</p>}
@@ -117,8 +120,6 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
                 change("care",{op:"followup",followup_status:"dismiss",version:item.version},"已跳过"+label);
             }}>{item.waiting?"等待睡眠数据 · ":""}跳过{label}</button>;
         })}
-        {rule.last && !rule.acknowledged && <button className={button + " veil-card-strong"} disabled={busy}
-          onClick={()=>change("care",{op:"followup",followup_status:"completed",care_id:rule.last?.message_id},"已确认本次提醒")}>知道了</button>}
         {([[rule.paused?"active":"paused",rule.paused?"恢复约定":"暂停约定"],["cancelled","停止提醒"]]).map(([state,title])=>
           <button key={state} className={button + " veil-card-strong"} disabled={busy}
             onClick={()=>change("care",{op:"followup",followup_status:state})}>{title}</button>)}
@@ -174,7 +175,7 @@ export default function LifeMetrics({ revision, section, onConnect }: Props) {
     const load = () => {
       if (document.hidden) return;
       const query = section!=="stats" || (custom && !(from && to)) ? {action:"metrics_info"} : {
-        action:"metrics_query", include_rule:false, topic:metric, offset, limit:7,
+        action:"metrics_query", topic:metric, offset, limit:7,
         ...(custom ? {date_from:from, date_to:to} : {period}),
       };
       void runLatest(version, () => api<Report | Info>(endpoint,query), data => {
@@ -303,7 +304,7 @@ export default function LifeMetrics({ revision, section, onConnect }: Props) {
           {r.awakenings!=null && <p>睡着后清醒 {r.awakenings} 次 · 共 {duration(r.night_awake)}{!!r.awakenings && " · 最长 "+duration(r.longest_awake)}</p>}
           {r.stages && <p>{Object.entries(r.stages).map(([k,v])=>(units[k]||k)+" "+duration(v)).join(" · ")}</p>}
           {r.stages && <button type="button" disabled={busy} className="underline" onClick={()=>void run(async()=>{
-            const data=await api<Report>(endpoint,{action:"metrics_query",include_rule:false,topic:"sleep",date_from:r.day,date_to:r.day});
+            const data=await api<Report>(endpoint,{action:"metrics_query",topic:"sleep",date_from:r.day,date_to:r.day});
             setSegments({day:r.day,list:data.rows[0]?.segments});
           })}>查看阶段时间</button>}
           {segments?.day===r.day && (segments.list?.map(([a,b,k],i)=><p key={i}>{short(a)} – {short(b)} · {units[k] || k}</p>) ||

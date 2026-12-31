@@ -246,7 +246,7 @@ def _timeline(events, midnight, app=None):
             continue
         day = yesterday if stamp < midnight else today
         if kind == '日记录':
-            label, day_key = value.split()
+            label, day_key = value
             day[index] = dict(title=label, time=_clock(stamp), kind='快照', day=day_key,
                               detail=f'{day_key} 的日记录 · 按接收时间显示')
             continue
@@ -287,7 +287,7 @@ def _union_seconds(intervals):
     for left, right in sorted(intervals):
         total += max(0, right - max(left, end))
         end = max(end, right)
-    return round(total)
+    return max(1, round(total)) if total else 0
 
 
 def _visits(events):
@@ -789,7 +789,7 @@ def _manage(directory, body, now, events):
         rows = sorted({
             (str(datetime.fromtimestamp(at).date()), value.partition(' ')[0])
             for at, kind, value in events if kind == '快照'
-        } | {(value.split()[1], value.split()[0]) for _, _, value in metrics.recent_snapshots(directory, today)},
+        } | {(day, name) for _, name, day in metrics.recent_snapshots(directory, today)},
             reverse=True)
         rows = [dict(day=day, topic=name) for day, name in rows]
         return {'rows': rows}
@@ -831,11 +831,11 @@ def maintain(directory):
     with _lock:
         now = time.time()
         data, events, _, _, expired = _read(directory, now)
-        if not data:
-            # A crash after committing disable may have left the old file on disk.
-            (directory / metrics.LEGACY_PHONE).unlink(missing_ok=True)
+        if not data and not (directory / metrics.LEGACY_PHONE).is_file():
             return
         with _write(directory, expired, now) as db:
+            if not data:
+                return
             settings = metrics.prefs(db)
             metrics.prune(db, datetime.fromtimestamp(now).date())
             if not expired:

@@ -18,7 +18,8 @@ def duration(seconds):
 
 
 def timeline_events(directory, events, today):
-    return sorted(events + metrics.recent_snapshots(directory, today), key=lambda row: row[0])
+    daily = [(at, '日记录', (name, day)) for at, name, day in metrics.recent_snapshots(directory, today)]
+    return sorted(events + daily, key=lambda row: row[0])
 
 
 def _sleep_detail(row):
