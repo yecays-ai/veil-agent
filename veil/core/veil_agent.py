@@ -479,8 +479,10 @@ class Chat:
                 stack.enter_context(omit(hidden))
             visible_text = character_chat_batch_text(text, kwargs.get('user_events'), kwargs.get('message_id'))
             stack.enter_context(self.host_turn.scope(self, visible_text, autonomy, kwargs))
+            reply = ''
             try:
-                return self._send(text, visible_text, autonomy=autonomy, **kwargs)
+                reply = self._send(text, visible_text, autonomy=autonomy, **kwargs)
+                return reply
             finally:
                 self.turn.captures.clear()
                 self.turn.expanded_groups.clear()
@@ -488,7 +490,8 @@ class Chat:
                 if self.turn.force_reply and self.turn.reply_later_batch and self.turn.delivered:
                     chat_cadence.cancel_reply_later(self, answered_batch=self.turn.reply_later_batch)
                 if self.memory is not None:
-                    for name in ('confirm_delivery' if self.turn.delivered else 'rollback_recall', 'save_recall_debug'):
+                    used = self.turn.delivered or (autonomy and reply.strip())
+                    for name in ('confirm_delivery' if used else 'rollback_recall', 'save_recall_debug'):
                         if cb := getattr(self.memory, name, None):
                             cb(self.turn.request_id)
                 if self.turn.regeneration_replaced_ids:

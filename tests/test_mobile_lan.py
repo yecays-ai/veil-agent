@@ -1220,11 +1220,24 @@ class MobileLanTest(TestCase):
                                              r.post_data_json.get('composing') is False, timeout=2000):
                         page.evaluate('height=>testKeyboardHeight(height)', height)
                     expect(box).to_be_focused()
-                    with page.expect_request(lambda r: r.url.endswith('/api/composing') and
-                                             r.post_data_json.get('composing') is True, timeout=2000):
-                        box.tap()
+                    # Empty focus/keyboard is not composing. Actual text restores the wait.
+                    blank_composing = []
+                    def record_composing(request):
+                        if request.url.endswith('/api/composing'):
+                            blank_composing.append(request.post_data_json)
+                    page.on('request', record_composing)
+                    box.tap()
                     page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
+                    with page.expect_request(lambda r: r.url.endswith('/api/composing') and
+                                             r.post_data_json.get('composing') is True, timeout=2000):
+                        box.fill('typing again')
+                    self.assertTrue(blank_composing)
+                    self.assertTrue(all(r.get('composing') is True for r in blank_composing))
+                    page.remove_listener('request', record_composing)
+                    with page.expect_request(lambda r: r.url.endswith('/api/composing') and
+                                             r.post_data_json.get('composing') is False, timeout=2000):
+                        box.fill('')
                     page.evaluate('height=>testKeyboardHeight(height)', height)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(0)
                     page.get_by_role('button', name='返回主页').click()

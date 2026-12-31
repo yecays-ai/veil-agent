@@ -101,13 +101,12 @@ def save_message(chat, event, output=None, *, track=True):
 def publish_reply(chat, reply, opening_turn):
     turn = chat.turn
     with saving():
-        if turn.autonomy:
-            turn.autonomy_reply_delivered = bool(reply.strip())
-        else:
+        if not turn.autonomy:
             sent = turn.bubbles_since_input
             parts = reply_text.split_bubbles(reply, chat.cfg.tools, sent=sent)
             if parts:
-                _save_text(chat, parts)
+                if not _save_text(chat, parts):
+                    reply = '\n'.join(turn.bubbles_since_input)
             elif sent:
                 reply = sent[-1]
         if turn.has_private_update and not turn.autonomy_interrupted and not chat.user_stop.is_set():
@@ -124,10 +123,13 @@ def _save_text(chat, parts):
     turn = chat.turn
     try:
         for index, part in enumerate(parts):
+            if chat.user_stop.is_set():
+                return False
             event = turn.reply_event(part, turn.request_id)
             if index == len(parts) - 1:
                 event.update(turn.heart_fields())
             save_message(chat, event)
+        return True
     except RequestFailed as exc:
         emit_reply_bubbles(chat, turn_output(chat))
         if turn.sent_since_input:

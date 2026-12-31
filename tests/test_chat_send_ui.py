@@ -139,10 +139,47 @@ class ChatSendUITests(unittest.TestCase):
         fixture.hub.busy = False
 
         def request(path, body=None):
-            status, data = fixture.call(path, body)
+            origin = f'http://127.0.0.1:{fixture.port}' if path == '/api/composing' else None
+            status, data = fixture.call(path, body, origin=origin)
             return {'ok': status == 200, 'status': status, 'data': data}
 
         return fixture, token, request
+
+    def test_consecutive_messages_wait_for_typing_but_not_empty_focus(self):
+        fixture, token, request = self.paired_chat()
+
+        def scenario(_):
+            self.assertTrue(fixture.wait(lambda: fixture.hub.ready and not fixture.hub.busy))
+            with chat_browser(fixture, token, mobile=False) as (browser, _, expect):
+                page = desktop_page(browser, request)
+                draft = page.locator('[data-chat-draft]')
+                draft.fill('First thought')
+                draft.press('Enter')
+                expect(page.get_by_text('First thought', exact=True)).to_be_visible()
+                # Clicking an already empty composer must not clear the sent deadline.
+                fixtures = page.evaluate("""() => {
+                    const request = window.veilDesktop.request;
+                    window.blankClickComposing = [];
+                    window.veilDesktop.request = async (path, body) => {
+                        if (path === '/api/composing') window.blankClickComposing.push(body);
+                        return request(path, body);
+                    };
+                    return true;
+                }""")
+                self.assertTrue(fixtures)
+                draft.click()
+                draft.fill('One more detail')
+                self.assertTrue(all(req['composing'] for req in page.evaluate('window.blankClickComposing')))
+                page.wait_for_timeout(1600)
+                fixture.model.assert_not_called()
+                draft.press('Enter')
+                expect(page.get_by_text('A fictional reply', exact=True)).to_be_visible(timeout=8000)
+                expect(draft).to_be_focused()
+                fixture.model.assert_called_once()
+                self.assertEqual([r['content'] for r in fixture.store.read('test/chat.jsonl') if r['role'] == 'user'],
+                                 ['First thought', 'One more detail'])
+
+        fixture.run_loop(scenario)
 
     def test_phone_new_conversation_can_queue_while_replying(self):
         fixture, token, _ = self.paired_chat()
@@ -556,6 +593,48 @@ class ChatSendUITests(unittest.TestCase):
             expect(quote).to_contain_text('原消息不可用')
             page.reload()
             expect(page.locator('.veil-quote-block').filter(has_text='原消息不可用')).to_have_count(2)
+
+    def test_gap_quote_refresh_cannot_restore_edited_text(self):
+        fixture, token, request = self.paired_chat()
+        fixture._attach_chat(fixture.hub.chat)
+        with chat_browser(fixture, token, mobile=False) as (browser, _, expect):
+            page = desktop_page(browser, request)
+            self.assertTrue(request('/api/send', {'text': 'original source', 'request_id': 'source'})['ok'])
+            fixture._run_one_chat_input(fixture.hub.chat)
+            page.get_by_text('original source', exact=True).first.click(button='right')
+            page.get_by_text('引用', exact=True).first.click()
+            preview = page.get_by_label('取消引用').locator('..')
+            expect(preview).to_contain_text('original source')
+            # This server-admitted preview has disappeared from the rebuilt history.
+            fixture.hub.push('media_pending', 'old preview', message_id='server-preview',
+                             request_id='server-preview', media={'id': 'voice-preview', 'kind': 'voice'})
+            pending = page.locator('[data-message-id="server-preview"]')
+            expect(pending).to_be_visible()
+            with fixture.hub.cond:
+                fixture.hub.events[:] = [e for e in fixture.hub.events if e.get('message_id') != 'server-preview']
+            page.evaluate("""() => {
+                const request = window.veilDesktop.request;
+                let gap = true;
+                window.veilDesktop.request = async (path, body) => {
+                    if (gap && path.startsWith('/api/events?')) {
+                        gap = false;
+                        const result = await request('/api/events?after=0', body);
+                        return {...result, data: {...result.data, event_gap: true}};
+                    }
+                    const result = await request(path, body);
+                    if (path.startsWith('/api/chat/search?') && path.includes('id=source') && !window.releaseQuote)
+                        return new Promise(resolve => { window.releaseQuote = () => resolve(result); });
+                    return result;
+                };
+            }""")
+            page.wait_for_function('() => typeof window.releaseQuote === "function"')
+            expect(pending).to_have_count(0)
+            self.assertTrue(request('/api/message/action', {'action': 'edit', 'message_id': 'source',
+                                                           'content': 'changed source'})['ok'])
+            expect(preview).to_contain_text('changed source')
+            page.evaluate('window.releaseQuote()')
+            page.wait_for_timeout(150)
+            expect(preview).to_contain_text('changed source')
 
     def test_live_search_when_desktop_message_is_committed(self):
         fixture, token, request = self.paired_chat()
@@ -1148,7 +1227,7 @@ class ChatSendUITests(unittest.TestCase):
         days = [today.replace(day=n).isoformat() for n in range(1, 6) if n != today.day][:4]
         counts = dict(zip(days, [301, 401, 501, 601]))
         together = {'today': today.isoformat(), 'days': 1, 'streak': 1, 'since': '',
-                    'lit_today': True, 'activity': counts, 'keepsakes': []}
+                    'lit_today': True, 'activity': counts}
 
         def assert_shades(page):
             cells = [page.locator(f'button[title*="{count} 条消息"]') for count in counts.values()]

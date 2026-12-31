@@ -54,7 +54,7 @@ export interface ChatWorkspaceProps {
 export function ChatWorkspace(props: ChatWorkspaceProps) {
   const { draft, chatScope, mobile, timeline, stickerCatalog, signals, pendingApprovals,
     intent, onNavigate, setError, fail, displayName, userName, isEditingMobileDraft } = props;
-  const { messages, setMessages, snapshot, setSnapshot, together, balance, queuedReplies,
+  const { messages, setMessages, snapshot, setSnapshot, together, balance, revealing,
     flushReplies, relationship, setRelationship } = timeline;
   const { approvals, approvalError, refreshApprovals, decideApproval } = pendingApprovals;
   const [revealedWhispers, setRevealedWhispers] = useState<Set<string>>(() => new Set());
@@ -77,25 +77,26 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
 
   const tray = useRef(false);
   const locateSeq = useRef(0);
+  const quoteRefresh = useRef(0);
   const client = useRef(crypto.randomUUID());
   const seq = useRef(0);
   const composing = useRef<boolean | undefined>(false);
 
-  const composerPresence = () =>
-    lock.current ||
-    delivery.stickerPending() ||
-    (!document.hidden &&
-      (tray.current ||
-        (isEditingMobileDraft
-          ? isEditingMobileDraft()
-          : document.hasFocus() && !!document.activeElement?.matches("[data-chat-draft]"))));
+  const ime = useRef(false);
+  const composerPresence = () => {
+    const field = document.activeElement;
+    const editing = field instanceof HTMLTextAreaElement && field.matches("[data-chat-draft]") &&
+      (isEditingMobileDraft?.() ?? document.hasFocus()) && (ime.current || !!field.value.trim());
+    return lock.current || delivery.stickerPending() || (!document.hidden && (tray.current || editing));
+  };
 
-  function syncComposing(active: boolean, activity = false, renew = false) {
-    if (!chatScope) return;
-    if (active === composing.current && !activity && !renew) return;
+  function syncComposing(active = composerPresence(), reason?: "input" | "sent" | "renew") {
+    if (!chatScope || (active === composing.current && !reason)) return;
     composing.current = active;
     const revision = ++seq.current;
-    void api("/api/composing", { composing: active, client_id: client.current, seq: revision, activity }).catch(() => {
+    void api("/api/composing", {
+      composing: active, client_id: client.current, seq: revision, activity: reason === "input", sent: reason === "sent",
+    }).catch(() => {
       if (seq.current === revision) composing.current = undefined;
     });
   }
@@ -107,18 +108,32 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     setError,
     flushReplies,
     syncComposing,
-    composerPresence,
   });
   signals.current = { canonical: delivery.acknowledge, error: fail, archive: (events) => {
     if (events.some((e) => e.message_id?.startsWith("approval:"))) void refreshApprovals();
-    if (events.some((e) => e.kind === "reset")) {
+    if (!events.length || events.some((e) => e.kind === "reset")) {
       ++locateSeq.current;
-      setQuote(null);
+      const revision = ++quoteRefresh.current;
+      const selected = draft.currentQuote.current;
+      if (events.length) setQuote(null);
+      else if (selected) {
+        const refresh = (row?: ChatMessage) => setQuote((old) =>
+          revision !== quoteRefresh.current || old?.selection !== selected.selection
+            ? old : row ? { ...old, content: previewChatText(row.content) } : null);
+        void fetchArchive(new URLSearchParams({ id: selected.id })).then(
+          ({ items }) => refresh(items.find((row) => row.id === selected.id)),
+          (error) => {
+            if (revision === quoteRefresh.current && draft.currentQuote.current?.selection === selected.selection)
+              error.status === 404 ? refresh() : fail(error);
+          },
+        );
+      }
       setArchiveContext(null);
       setJumpTo(null);
       return;
     }
     for (const e of events.filter(changesQuote)) {
+      if (draft.currentQuote.current?.id === e.message_id) ++quoteRefresh.current;
       setQuote((old) => {
         if (!old || old.id !== e.message_id) return old;
         return e.edited ? { ...old, content: previewChatText(e.text) } : null;
@@ -132,22 +147,27 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   } };
 
   useEffect(() => {
-    const update = () => syncComposing(composerPresence());
-    const activity = (event: Event) =>
-      event.target instanceof HTMLElement && event.target.matches("[data-chat-draft]")
-        ? syncComposing(composerPresence(), true)
-        : update();
+    const update = () => syncComposing();
+    const activity = (event: Event) => {
+      if (!(event.target instanceof HTMLElement && event.target.matches("[data-chat-draft]"))) return update();
+      if (event.type === "compositionstart") ime.current = true;
+      if (event.type === "compositionend" || event.type === "focusout") ime.current = false;
+      const active = composerPresence();
+      if (!active && composing.current === false && (event.type === "pointerdown" || event.type === "focusin")) return;
+      syncComposing(active, "input");
+    };
     const timer = setInterval(() => {
-      if (composing.current || composerPresence()) syncComposing(composerPresence(), false, true);
+      if (composing.current || composerPresence()) syncComposing(undefined, "renew");
     }, 23000);
     const sub = new AbortController();
-    for (const ev of ["focusin", "input", "pointerdown"]) document.addEventListener(ev, activity, { signal: sub.signal });
-    for (const ev of ["focusout", "visibilitychange"]) document.addEventListener(ev, update, { signal: sub.signal });
+    for (const ev of ["focusin", "focusout", "input", "compositionstart", "compositionend", "pointerdown"])
+      document.addEventListener(ev, activity, { signal: sub.signal });
+    document.addEventListener("visibilitychange", update, { signal: sub.signal });
     for (const ev of ["blur", "focus", "veil:composer-visibility"]) window.addEventListener(ev, update, { signal: sub.signal });
     return () => {
       clearInterval(timer);
       sub.abort();
-      syncComposing(false, true);
+      syncComposing(false, "input");
     };
   }, []);
 
@@ -186,10 +206,10 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   }
 
   const replying = !!snapshot?.busy;
-  const chatOccupied = replying || snapshot?.message_action_busy || queuedReplies > 0;
+  const chatOccupied = replying || snapshot?.message_action_busy || revealing;
   const reply = async (action: "request-reply" | "stop") => {
     if (lock.current) return;
-    if (action === "request-reply" && queuedReplies) return flushReplies.current();
+    if (action === "request-reply" && revealing) return flushReplies.current();
     lock.current = true;
     setSending(true);
     try {
@@ -200,7 +220,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     } finally {
       lock.current = false;
       setSending(false);
-      syncComposing(composerPresence());
+      syncComposing();
     }
   };
 
@@ -242,7 +262,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   const newConversationDisabled = !snapshot?.ready || snapshot.stopped || snapshot.message_action_busy || sending;
   const latestUser = messages.filter((m) => m.sender === "user" && isConversationMessage(m)).at(-1);
   const typing =
-    (replying || queuedReplies > 0) &&
+    (replying || revealing) &&
     !snapshot?.stopped &&
     !snapshot?.transcribing_voice &&
     !sending &&
@@ -320,7 +340,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
           onReplyAction={reply}
           onTrayOpenChange={(open) => {
             tray.current = open;
-            syncComposing(composerPresence(), true);
+            syncComposing(undefined, "input");
           }}
           compactMobile={mobile}
           modelPicker={props.modelPicker}

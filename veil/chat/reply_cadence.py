@@ -5,11 +5,11 @@ import json
 import uuid
 
 from veil.chat import delivery as chat_delivery, processing
-from veil.core.agent_types import ChatOutput, RequestFailed, TooLong, UserError, identity_text, is_shared_chat_message, now
+from veil.core.agent_types import ChatOutput, RequestFailed, TooLong, UserError, identity_text, is_shared_chat_message, now, timeline_time
 from veil.core.facts import decode_tool_arguments
 
 
-def _read_reply_later(chat, batches=None):
+def _read_reply_later(chat, batches=None, *, due_by=None):
     path = chat.store.root / chat.cfg.id / 'reply-later.json'
     try:
         saved = json.loads(path.read_text(encoding='utf-8'))
@@ -20,32 +20,33 @@ def _read_reply_later(chat, batches=None):
     except (OSError, ValueError) as exc:
         raise UserError('定时回复记录读不到，原记录未改动。') from exc
 
-    # A replacement stays bound to the latest answer. Ordinary reminders survive partial input deletion.
-    pending = [r for r in saved.get('pending', []) if isinstance(r, dict) and r.get('state') == 'pending' and r.get('reply_origin')]
+    pending = [r for r in saved.get('pending', []) if isinstance(r, dict) and r.get('state') == 'pending'
+               and r.get('reply_origin') and (due_by is None or timeline_time(r.get('due')) <= due_by)]
     if not pending:
-        return saved
-    recent = {r.get('message_id') for r in chat.history_events if r.get('role') == 'user' and not r.get('recalled')}
-    missing = [r for r in pending if not r.get('regenerate') and r.get('batch_id') not in recent]
-    replacements = [r for r in pending if r.get('regenerate')]
-    if not missing and not replacements:
         return saved
     if batches is None:
         batches = processing.processing_batches(chat)
-    for row in replacements:
-        batch_id = row['batch_id']
-        ids = batches.get(batch_id, {}).get('message_ids') or [batch_id]
-        latest = processing.latest_reply_group(chat.history_events, ids)
-        if batch_id not in recent or ids[0] not in recent or not any(r['message_id'] == row['regenerate'] for r in latest):
-            row.update(state='cancelled', note='')
-    if missing:
-        visible = {r.get('message_id') for r in chat.store.read_incremental(chat.path)[chat.session_start:]
-                   if r.get('role') == 'user' and is_shared_chat_message(r)}
-        for row in missing:
-            batch = batches.get(row.get('batch_id'))
-            if not batch:  # Older reminders used a random batch ID.
-                batch = next((b for b in batches.values() if b.get('request_id') == row['reply_origin']), None)
-            if batch and (ids := batch.get('message_ids')) and visible.isdisjoint(ids):
+    users = processing.user_inputs(chat.history_events)
+    for row in pending:
+        batch = batches.get(row['batch_id'])
+        if not batch:  # Older reminders used a random batch ID.
+            batch = next((b for b in batches.values() if b.get('request_id') == row['reply_origin']), {})
+        ids = batch.get('message_ids') or [row['batch_id']]
+        if not batch and ids[0] not in users and not row.get('regenerate'):
+            continue  # A legacy wake without a traceable input keeps its original note.
+        if target := row.get('regenerate'):
+            if ids[0] not in users or not any(r['message_id'] == target for r in processing.latest_reply_group(chat.history_events, ids)):
                 row.update(state='cancelled', note='')
+                continue
+        elif any(mid not in users for mid in ids):
+            # Messages outside the recent window are still valid sources.
+            users.update(processing.user_inputs(r for i, r in processing.message_records(chat, ids) if i >= chat.session_start))
+        remaining = [mid for mid in ids if mid in users]
+        if not remaining and batch.get('message_ids'):
+            row.update(state='cancelled', note='')
+        elif remaining and (len(remaining) != len(ids) or any(
+                timeline_time(users[mid].get('edited_at')) > timeline_time(row.get('created_at')) for mid in remaining)):
+            row['note'] = 'Original input changed. Recheck the remaining messages: ' + ', '.join('chat:' + mid for mid in remaining)
     if any(r['state'] == 'cancelled' for r in pending):
         _save_reply_later(chat, saved)
     return saved
@@ -210,8 +211,8 @@ def _same_local_day(stamp, current):
 
 
 def claim_due_reply_later(chat):
-    saved = _read_reply_later(chat)
     current = datetime.now().astimezone()
+    saved = _read_reply_later(chat, due_by=current.timestamp())
     wakes = [s for s in saved.get('wake_log', []) if isinstance(s, str) and _same_local_day(s, current)]
     daily = int((chat.cfg.tools or {}).get('reply_later_daily_wakes', 20))
     ctrl = chat.autonomy_controller

@@ -381,6 +381,23 @@ class FreeReplyTests(ChatTestCase):
         self.assertEqual((saved['pending'][0]['state'], saved['pending'][0]['note']), ('cancelled', ''))
         self.assertEqual(model.call_count, 1)
 
+    def test_deferred_note_does_not_reintroduce_an_edited_or_removed_input(self):
+        from veil.chat.message_actions import delete_messages, edit_message
+
+        model, requests = _model_script(
+            _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'old clue'})), _text_message('Got it'))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat.send('old clue\nmore', user_events=[{'content': 'old clue', 'message_id': 'a'},
+                                                {'content': 'more', 'message_id': 'b'}])
+        edit_message(chat, 'a', 'corrected')
+        self.assertNotIn('old clue', chat_cadence.pending_reply_later_context(chat))
+        delete_messages(chat, ['a'])
+        reopened = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat_cadence.request_reply(reopened, {}, Mock())
+        self.assertIn('chat:b', str(requests[-1][0]))
+        self.assertNotIn('old clue', str(requests[-1][0]))
+        self.assertIsNone(chat_cadence.pending_reply_later_context(reopened))
+
     def test_deferred_regeneration_replaces_only_after_delivery_across_restart(self):
         from datetime import datetime, timedelta
         model, prompts = _model_script(_text_message('initial wording'),
@@ -628,8 +645,8 @@ class WaitWhileLanTypesTests(ChatTestCase):
 
         hub2 = self.hub()
         hub2.input_coordinator.enqueue(ChatInput('stuck', None, None, 'id-3', persisted=False))
-        hub2.input_coordinator.set_composing(True)
         with patch('veil.server.input_coordinator.TYPING_MAX_WAIT_SECONDS', 0.15):
+            hub2.input_coordinator.set_composing(True)
             hub2.input_fn()
         self.assertFalse(hub2.is_user_composing())
 
@@ -697,6 +714,23 @@ class WaitWhileLanTypesTests(ChatTestCase):
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['first', 'voice-note'])
         self.assertFalse(hub.is_user_composing())
+
+    def test_send_gap_expires_without_a_client_timer_and_real_input_takes_over(self):
+        from veil.server.input_coordinator import InputCoordinator
+        coord = InputCoordinator(clock=lambda: clock)
+        clock = 10
+        coord.set_composing(True, 'phone', 1)
+        coord.set_composing(False, 'phone', 2, sent=True, activity=False)
+        clock += 1
+        self.assertTrue(coord.is_composing())
+        clock += .3
+        self.assertFalse(coord.is_composing())
+        coord.set_composing(True, 'phone', 4)
+        coord.set_composing(False, 'phone', 3, sent=True)
+        clock += 2
+        self.assertTrue(coord.is_composing())
+        coord.set_composing(False, 'phone', 5)
+        self.assertFalse(coord.is_composing())
 
     def test_delayed_composing_request_cannot_undo_a_newer_state(self):
         hub = self.hub()
