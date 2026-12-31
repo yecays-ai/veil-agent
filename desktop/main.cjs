@@ -289,7 +289,7 @@ const screenPop = createScreenPopHost({
     if (connecting || (settings.roleId && endpoint.role_id !== settings.roleId)) return;
     const changed = agentEndpoint?.role_id !== endpoint.role_id;
     agentEndpoint = endpoint;
-    publishIdentity();
+    publishIdentity(); refreshTrayMenu();
     if (changed) void readAvatar().then(avatar => {
       if (agentEndpoint?.role_id === endpoint.role_id) broadcastChannel('avatar:changed', avatar);
     });

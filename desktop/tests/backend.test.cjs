@@ -476,6 +476,28 @@ test('desktop chat and composing requests carry the same authenticated origin', 
   assert.deepEqual(headers.map(h=>h.Origin),[origin,origin]);
 });
 
+test('late backend discovery enables tray voice wake only for the selected role', async () => {
+  const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  const menu = source.slice(source.indexOf('function refreshTrayMenu()'), source.indexOf('function createTray()'));
+  const start = source.indexOf('onEndpointDiscovered: endpoint');
+  const discover = source.slice(start, source.indexOf('getAgentRoot:', start));
+  let items;
+  const context = {
+    tray: { isDestroyed: () => false, setContextMenu: value => { items = value; } },
+    Menu: { buildFromTemplate: value => value }, voiceWake: { getState: () => ({}) },
+    agentEndpoint: null, settings: { roleId: 'mira' }, connecting: false, roleSwitching: false,
+    publishIdentity() {}, readAvatar: async () => null, broadcastChannel() {},
+    showActivity() {}, showAppearance() {}, quitAgent() {},
+  };
+  const accept = vm.runInNewContext(menu + '\nrefreshTrayMenu(); ({' + discover + '}).onEndpointDiscovered', context);
+  const canListen = () => items.find(item => item.label === '开启语音唤醒').enabled;
+  assert.equal(canListen(), false);
+  accept({ role_id: 'other' });
+  assert.equal(canListen(), false);
+  accept({ role_id: 'mira' });
+  assert.equal(canListen(), true);
+});
+
 test('voice wake gates enrollment, serializes speech, and restores tray status', async () => {
   const { EventEmitter } = require('node:events');
   let child, stopped = 0, confirm, upload, failSend = true, sequence = 0;
