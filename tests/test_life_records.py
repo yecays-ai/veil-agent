@@ -8,13 +8,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests.calendar_fixture import stored_records
-from veil.life.life_records import LifeRecords, effective
+from veil.life.life_records import LIFE_TOOL, LifeRecords, effective
+from veil.tools.tool_facts import requires_replay_guard
 
 
 class LifeRecordsTest(unittest.TestCase):
     def test_calendar_reads_can_repeat_but_edits_need_replay_protection(self):
-        from veil.tools.tool_facts import requires_replay_guard
-        from veil.life.life_records import LIFE_TOOL
         for action in LIFE_TOOL.inputSchema['properties']['action']['enum']:
             self.assertEqual(requires_replay_guard('life_record', dict(action=action), None),
                              action not in ('history', 'list'), action)
