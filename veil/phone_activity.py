@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from itertools import pairwise
 
-from veil.life import life_care, phone_health, phone_snapshots, watch_pulse
+from veil.life import life_care, phone_health, phone_snapshots
 from veil.life import life_metrics as metrics
 
 _WRITES = ('metrics_main', 'metrics_settings', 'metrics_delete', 'metrics_restore')
@@ -343,15 +343,14 @@ PHONE_TOOL = {
     'function': {
         'name': 'check_phone',
         'description': (
-            'view=live 只在需要当前心率时临时连接已绑定手环，失败不代入旧值，自行决定是否提醒开广播。'
-            '其余为 {user_name} 的手机上报记录。默认最近3条 App、电量等，stats 查使用排名。'
+            '查询 {user_name} 的手机上报记录。默认最近3条 App、电量等，stats 查使用排名。'
             'topic 查记录或7天快照（睡眠、心率步数、位置天气），day 展开一天。'
             'summary 查长期睡眠（含夜醒次数和时长）、心率、步数、使用情况和前期对比，period 或日期范围，limit 翻日值。'
         ),
         'parameters': {
             'type': 'object',
             'properties': {
-                'view': {'type': 'string', 'enum': ['recent', 'stats', 'summary', 'live']},
+                'view': {'type': 'string', 'enum': ['recent', 'stats', 'summary']},
                 'day': {'type': 'string', 'description': 'today、yesterday；快照可用 recent 或 YYYY-MM-DD'},
                 'app': {'type': 'string'},
                 'topic': {'type': 'string', 'description': '睡眠/步数/心率/使用情况或记录名'},
@@ -370,45 +369,7 @@ PHONE_TOOL = {
 }
 
 
-def _pulse_revision(data, target):
-    from veil.core.facts import stable_hash
-
-    return stable_hash((data.get('nonce'), data.get('pulse_rev'), target))
-
-
-def _live_heart(directory, should_stop):
-    from veil.core.facts import wrap_untrusted_tool_data
-
-    def binding():
-        if should_stop and should_stop():
-            raise PairingError('已停止本次心率查询。')
-        with metrics.database(directory) as db:
-            data = metrics.binding(db)
-            if metrics.prefs(db)['paused']:
-                raise PairingError('手机采集已暂停，本次没有实时心率。')
-        if not data.get('pulse') or not data.get('pulse_rev'):
-            raise PairingError('尚未绑定手环。用户可在「足迹 → 连接」授权实时心率。')
-        return data['pulse'], data['pulse_rev']
-
-    def check():
-        if binding() != original:
-            raise PairingError('手环授权已变化，已丢弃本次读数。')
-
-    try:
-        original = binding()
-        sample = watch_pulse.read(original[0], check)
-        check()
-    except PairingError as exc:
-        return str(exc), '被拒绝'
-    except (OSError, ValueError) as exc:
-        reason = str(exc) if isinstance(exc, ValueError) else ''
-        return reason or '无法读取手环设置。', '出错'
-    return wrap_untrusted_tool_data(
-        'phone_activity', '手环实时心率，received_at 是电脑接收时间', json.dumps(sample)
-    ), '成功'
-
-
-def query_history(directory, args, *, autonomy=False, should_stop=None):
+def query_history(directory, args, *, autonomy=False):
     from veil.core.facts import wrap_untrusted_tool_data
 
     if not isinstance(args, dict) or not args.keys() <= PHONE_TOOL['function']['parameters']['properties'].keys():
@@ -416,10 +377,6 @@ def query_history(directory, args, *, autonomy=False, should_stop=None):
     name = phone_snapshots.phone_query_summary(args)
     view, day, app = args.get('view', 'recent'), args.get('day', ''), args.get('app', '')
     topic = args.get('topic', '')
-    if view == 'live':
-        if args.keys() - {'view', 'topic'} or topic not in ('', '心率', 'heart'):
-            return '实时读取只支持当前心率。', '被拒绝', name
-        return (*_live_heart(directory, should_stop), name)
     if not all(isinstance(v, str) for v in (topic, app, day)) or view not in ('summary', 'stats', 'recent'):
         return '查询参数不支持。', '被拒绝', name
     topic, app = topic.strip(), app.strip()
@@ -688,7 +645,6 @@ def _settings(db, settings, body, now):
                 _trim_usage(data, events, midnight, before=day == str(today))
             events[:] = [r for r in events if r[1] not in _APPS or day and str(datetime.fromtimestamp(r[0]).date()) != day]
         if pause:
-            metrics.save(db, 'phone', dict(metrics.binding(db), pulse_rev=secrets.token_hex(8)))
             events.append((now, '暂停采集', ''))
             # Only the page requesting pause is known to still be open.
             session = body.get('session')
@@ -769,13 +725,6 @@ def record_wifi_lock(directory, target, locked, *, baseline=False):
 
 def activity(directory, action, *, device, key='', target=None, body=None):
     body = body or {}
-    if action == 'pulse_scan':
-        with metrics.database(directory) as db:
-            original = metrics.binding(db)
-            if not original or metrics.prefs(db)['paused']:
-                raise ValueError('请先配对手机并恢复采集。')
-        found = watch_pulse.read()
-        return dict(found, revision=_pulse_revision(original, found['target']))
     if action == 'report':
         return _report(directory, body, device, key)
     if action in (*_WRITES, 'metrics_query', 'metrics_info', 'snapshot', 'snapshots', 'care'):
@@ -793,28 +742,22 @@ def activity(directory, action, *, device, key='', target=None, body=None):
             phone = {}
         if action in ('clear', 'disable'):
             metrics.clear(db, now)
-            phone = {k: phone[k] for k in ('nonce', 'wifi') if k in phone} if action == 'clear' else {}
+            if action == 'disable':
+                phone = {}
         elif action == 'pair':
             phone = dict(nonce=secrets.token_hex(16))
             if rule := metrics.get(db, 'care'):
                 rule.pop('due_items', None)
                 metrics.save(db, 'care', rule)
-        elif action in ('pulse_on', 'pulse_off', 'wifi_on', 'wifi_off'):
+        elif action in ('wifi_on', 'wifi_off'):
             if not phone:
                 raise PairingError('请先配对手机。')
-            name, switch = action.split('_')
-            if name == 'pulse':
-                target = body.get('target')
-                if switch == 'on' and (body.get('revision') != _pulse_revision(phone, target)
-                                       or metrics.prefs(db)['paused']):
-                    raise ValueError('配对或采集状态已变化，请重新搜索手环。')
-                phone['pulse_rev'] = secrets.token_hex(8)
-            if switch == 'on':
+            if action == 'wifi_on':
                 if not _valid_target(target):
                     raise PairingError('请先配对设备。')
-                phone[name] = target
+                phone['wifi'] = target
             else:
-                phone.pop(name, None)
+                phone.pop('wifi', None)
         elif action == 'pwa_view':
             data, events, _, yesterday = _read(db, now, write=True)
             session, view, observed_at = body.get('session'), body.get('view'), body.get('at')
@@ -840,7 +783,7 @@ def activity(directory, action, *, device, key='', target=None, body=None):
             data, events, midnight, _ = _read(db, now)
             stats = daily_phone_stats(_usage(data, events), midnight, now) if phone else None
             return {'paired': bool(phone), 'stats': stats}
-        result = dict(key=_key(directory, device, phone), wifi=bool(phone.get('wifi')), pulse=bool(phone.get('pulse')))
+        result = dict(key=_key(directory, device, phone), wifi=bool(phone.get('wifi')))
         if timeline and phone:
             _, events, midnight, _ = _read(db, now)
             days = _timeline(events, midnight, db=db)

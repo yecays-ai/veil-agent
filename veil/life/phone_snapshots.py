@@ -124,8 +124,6 @@ def history(db, settings, events, topic, day, today, offset, limit, *, mobile=Fa
 def phone_query_summary(args):
     if not isinstance(args, dict):
         return 'check_phone'
-    if args.get('view') == 'live':
-        return '实时心率'
     topic = str(args.get('topic', '')).strip()
     if topic in _WEATHER_QUERIES:
         return '位置与天气'
