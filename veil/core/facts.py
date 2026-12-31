@@ -96,6 +96,8 @@ def parse_cache_usage(usage, prompt_tokens, response=None):
             found.append((field, raw))
     reasoning = _usage_path(usage, 'completion_tokens_details.reasoning_tokens')
     if reasoning is None:
+        reasoning = _usage_path(usage, 'output_tokens_details.reasoning_tokens')
+    if reasoning is None:
         reasoning = _usage_path(usage, 'thoughtsTokenCount') or _usage_path(response, 'usageMetadata.thoughtsTokenCount')
     creation = _usage_path(usage, 'cache_creation_input_tokens')
     details = (reasoning if type(reasoning) is int and reasoning >= 0 else None,
@@ -120,7 +122,8 @@ def _strip_media_payload(part):
 
 
 def message_request_bytes(message):
-    sized = message
+    # Responses replays the original items instead of the portable tool-call projection.
+    sized = (message.get('response_items') or message) if isinstance(message, dict) else message
     content = message.get('content') if isinstance(message, dict) else None
     if isinstance(content, list):
         sized = {**message, 'content': [_strip_media_payload(p) for p in content]}

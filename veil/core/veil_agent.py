@@ -389,7 +389,8 @@ class Chat:
             self.record_incoming_state(uncertain, 'uncertain', reason='interrupted_during_processing')
         return pending, settled
 
-    def _log_context(self, kind, request_id, context, *, sent=False, estimate=None):
+    def _log_context(self, kind, request_id, context, *, sent=False, estimate=None, cfg=None):
+        provider = (cfg or context.cfg).provider
         window = self.history_window or {}
         planned = getattr(self.memory, 'last_context_refs', None) if not context.skip_recall else None
         try:
@@ -397,7 +398,7 @@ class Chat:
                 'time': now(), 'kind': kind, 'request_id': request_id,
                 'autonomy_run_id': str((self.bg.run_id if self.bg else None) or '') if kind != 'chat' else '',
                 'sent': sent, 'usage_status': 'preflight',
-                'model': context.cfg.provider.get('model'), 'model_input_limit': context.cfg.provider.get('max_input_tokens'),
+                'model': provider.get('model'), 'model_input_limit': provider.get('max_input_tokens'),
                 'history_rounds': sum(m.get('role') == 'user' for m in context.history_slice()),
                 'history_total_rounds': window.get('total_rounds'), 'history_dropped_rounds': window.get('dropped_rounds', 0),
                 'history_dropped_since': window.get('dropped_since') or '', 'trim_note': context.trim_note or '',

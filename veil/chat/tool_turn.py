@@ -188,7 +188,7 @@ class ToolTurn:
         self.context.sync_response_directive(self.chat, incoming)
         _bind_voice_delivery([incoming], rows)
 
-    def _prepare_model_step(self, messages, model_messages, cfg):
+    def _prepare_model_step(self, messages, model_messages):
         if callable(stage := getattr(self.context.memory, 'stage_recall_attempt', None)):
             stage(messages, self.turn.request_id, getattr(self.context, 'experience_message', None),
                   getattr(self.context, 'experience_entries', ()))
@@ -200,7 +200,7 @@ class ToolTurn:
         self.snapshots.step(self.snapshot_step_no, model_messages, self.offered, cfg=cfg, sent=sent,
                             estimated_tokens=estimate, message_ids=steered_ids or None)
         if not self.tools_enabled:
-            self.chat._log_context(self.snapshots.kind, self.turn.request_id, self.context, sent=sent, estimate=estimate)
+            self.chat._log_context(self.snapshots.kind, self.turn.request_id, self.context, sent=sent, estimate=estimate, cfg=cfg)
 
     def _confirm_delivery(self, model_messages):
         chat = self.chat

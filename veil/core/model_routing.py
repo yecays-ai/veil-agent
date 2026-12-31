@@ -539,7 +539,7 @@ class ModelRouter:
                     budget_err = exc
                     continue
                 try:
-                    sent_bytes = prepare_step(attempt_msgs, model_msgs, cand_cfg) if prepare_step else 0
+                    sent_bytes = prepare_step(attempt_msgs, model_msgs) if prepare_step else 0
                 except BaseException:
                     chat.budget.release_not_sent(attempt_res)
                     raise

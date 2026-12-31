@@ -45,6 +45,22 @@ class _ModelMessage(SimpleNamespace):
                  **({'thought_signature': tc.thought_signature} if getattr(tc, 'thought_signature', None) else {})}
                 for tc in self.tool_calls
             ]
+        if self.tool_calls and (response := getattr(self, 'response', None)):
+            # A private note stripped before execution must not reappear through native replay.
+            cleaned = self.content != response.output_text
+            remaining = self.content
+            items = []
+            for item in response.output:
+                if item.type == 'message' and cleaned:
+                    if remaining:
+                        visible = {'role': 'assistant', 'content': remaining}
+                        remaining = None
+                        if item.phase:
+                            visible['phase'] = item.phase
+                        items.append(visible)
+                elif item.type in ('message', 'function_call') or (item.type == 'reasoning' and item.encrypted_content):
+                    items.append(item.model_dump(exclude_none=True))
+            out['response_items'] = items
         if getattr(self, 'reasoning_content', None):
             out['reasoning_content'] = self.reasoning_content
         return out
@@ -318,17 +334,22 @@ def _responses_content(content):
             image = part['image_url']
             parts.append({'type': 'input_image', 'image_url': image['url'],
                           'detail': image.get('detail', 'auto')})
+        elif part.get('type') == 'file':
+            parts.append({'type': 'input_file', **part['file']})
+        elif part.get('type') == 'input_audio':
+            audio = part['input_audio']
+            parts.append({'type': 'input_audio', 'audio_url': f"data:audio/{audio['format']};base64,{audio['data']}"})
         else:
-            raise RequestNotSent('ChatGPT 订阅暂不支持此媒体类型。')
+            raise RequestNotSent('Responses 暂不支持此媒体类型。')
     return parts
 
 
-def _plan_input(messages, tools):
+def _responses_input(messages):
     items = []
-    if tools:
-        definitions = [{'type': 'function', **t['function'], 'strict': False} for t in tools]
-        items.append({'type': 'additional_tools', 'role': 'developer', 'tools': definitions})
     for msg in messages:
+        if msg['role'] == 'assistant' and msg.get('response_items'):
+            items.extend(msg['response_items'])
+            continue
         role, content = msg['role'], _responses_content(msg.get('content'))
         if role == 'tool':
             items.append({'type': 'function_call_output', 'call_id': msg['tool_call_id'], 'output': content})
@@ -341,32 +362,58 @@ def _plan_input(messages, tools):
     return items
 
 
-def _call_plan(client, model, messages, tools, options, *, want_message, detail):
-    req = {'model': model, 'input': _plan_input(messages, tools), 'store': False, 'stream': True}
-    if effort := options.get('reasoning_effort'):
+def _call_responses(client, model, messages, tools, options, *, want_message, detail, max_output_tokens=None, disabled=False):
+    # Subscription requests declare tools in the input and do not accept an output cap.
+    plan = max_output_tokens is None
+    req = {'model': model, 'input': _responses_input(messages), 'store': False, 'stream': True}
+    if tools:
+        definitions = [{'type': 'function', **t['function'], 'strict': False} for t in tools]
+        if plan:
+            req['input'].insert(0, {'type': 'additional_tools', 'role': 'developer', 'tools': definitions})
+        else:
+            req['tools'] = definitions
+    extra = dict(options.get('extra_body') or {})
+    effort = extra.pop('reasoning_effort', None)
+    effort = options.get('reasoning_effort') or effort
+    if not disabled and effort:
         req['reasoning'] = {'effort': effort}
+    if not plan:
+        req['max_output_tokens'] = max_output_tokens
+        for key in ('temperature', 'top_p', 'extra_headers'):
+            if key in options:
+                req[key] = options[key]
+        for key in ('thinking', 'max_completion_tokens', 'max_output_tokens', 'input', 'store', 'previous_response_id', 'conversation'):
+            extra.pop(key, None)
+        if extra:
+            req['extra_body'] = extra
     with client.responses.create(**req) as stream:
         for event in stream:
-            if event.type == 'response.completed':
+            if event.type == 'response.completed' or (
+                    event.type == 'response.incomplete' and getattr(event.response.incomplete_details, 'reason', None) == 'max_output_tokens'):
                 final = event.response
                 break
             if event.type in ('response.failed', 'response.incomplete', 'error'):
                 error = getattr(getattr(event, 'response', None), 'error', event)
-                if getattr(error, 'code', None) == SubscriptionLimit.code:
+                if plan and getattr(error, 'code', None) == SubscriptionLimit.code:
                     raise SubscriptionLimit()
-                raise RuntimeError('ChatGPT 订阅请求未完成。')
+                raise RuntimeError('Responses 请求未完成。')
         else:
-            raise RuntimeError('ChatGPT 订阅请求没有收到完成事件。')
+            raise RuntimeError('Responses 请求没有收到完成事件。')
     calls = [SimpleNamespace(id=item.call_id, type='function',
                              function=SimpleNamespace(name=item.name, arguments=item.arguments))
              for item in final.output if item.type == 'function_call']
+    # The SDK's output_text concatenates progress updates and the final reply.
+    answers = [item for item in final.output if item.type == 'message' and item.phase == 'final_answer']
+    if answers and not calls:
+        final = final.model_copy(update={'output': answers})
     content = final.output_text or None
     usage = final.usage
     prompt = getattr(usage, 'input_tokens', None)
     completion = getattr(usage, 'output_tokens', None)
-    body = _ModelMessage(content=content, tool_calls=calls) if want_message else (content or '')
+    body = _ModelMessage(content=content, tool_calls=calls, response=final) if want_message else (content or '')
     result = (body, prompt, completion, parse_cache_usage(usage, prompt, final))
-    return result + ('tool_calls' if calls else 'stop',) if detail else result
+    finish = 'length' if event.type == 'response.incomplete' else 'tool_calls' if calls else 'stop'
+    return result + (finish,) if detail else result
 
 
 def connection_not_sent(exc):
@@ -483,7 +530,7 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
             try:
                 with OpenAI(api_key=access_token(root), base_url=PLAN_URL, max_retries=0, timeout=duration,
                             http_client=Client(timeout=duration, follow_redirects=False)) as client:
-                    return _call_plan(client, p['model'], messages, tools, options,
+                    return _call_responses(client, p['model'], messages, tools, options,
                                       want_message=tools is not None or message_output, detail=detail)
             except PlanError as exc:
                 raise RequestNotSent(str(exc)) from exc
@@ -515,8 +562,11 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
         client = client_for(p, key=key)
         if duration != timeout:
             client = client.with_options(timeout=duration)
-        request = _chat_completion_payload(p, messages, tools, options, req_tokens, disabled)
         try:
+            if is_openai_official(p) and p['model'].startswith(('gpt-5', 'gpt-6')):
+                return _call_responses(client, p['model'], messages, tools, options, max_output_tokens=req_tokens,
+                                       disabled=disabled, want_message=tools is not None or message_output, detail=detail)
+            request = _chat_completion_payload(p, messages, tools, options, req_tokens, disabled)
             response = client.chat.completions.create(**request)
         except APIConnectionError as exc:
             if connection_not_sent(exc):
