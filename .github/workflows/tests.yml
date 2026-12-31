@@ -132,8 +132,6 @@ jobs:
         shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -177,8 +175,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+        if: needs.changes.outputs.docs_only != 'true'
       - name: Fail closed if classification or a Windows shard failed
         env:
           CHANGES: ${{ needs.changes.result }}
