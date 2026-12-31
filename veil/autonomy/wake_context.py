@@ -139,21 +139,23 @@ def _recall_query(history, wake_reason, task, prev, clues):
     history = [r for r in history
                if r.get('role') in ('user', 'assistant') and not r.get('recalled') and isinstance(r.get('content'), str)]
     tail = history[-3:]
-    recent = '\n'.join(f'{r["role"]}: {snippet(r, 65)}' for r in tail) or '(none)'
-    last_user = ''
+    lines = []
+    if wake_reason:
+        lines.append('Wake reason: ' + _short_context_value(wake_reason, 100))
+    if task and task['status'] != 'completed':
+        lines.append(f"Long task ({task['status']}): {task['title'][:80]}")
+    if clues:
+        lines.append('Due life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues[:3]))
     if not any(r['role'] == 'user' for r in tail):
         prior_user = next((r for r in reversed(history) if r['role'] == 'user'), None)
         if prior_user:
-            last_user = f'\nLast user message: {snippet(prior_user, 80)}'
-    active_task = task.get('title', '')[:80] if task and task.get('status') != 'completed' else '(none)'
-    focus = _short_context_value(prev.get('current_focus') or activity_note(prev), 80)
-    next_step = _short_context_value(prev.get('next_step'), 80)
-    reason_line = f'\nWake reason: {_short_context_value(wake_reason, 100)}' if wake_reason else ''
-    life_line = ''
-    if clues:
-        life_line = '\nDue life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues[:3])
-    return (f'Recent chat:\n{recent}{last_user}{reason_line}\nActive long task: {active_task}'
-            f'\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}{life_line}')[:800]
+            lines.append('Last user message: ' + snippet(prior_user, 80))
+    lines.extend(f'{r["role"]}: {snippet(r, 65)}' for r in tail)
+    if focus := prev.get('current_focus') or activity_note(prev):
+        lines.append('Previous wake focus: ' + _short_context_value(focus, 80))
+    if step := prev.get('next_step'):
+        lines.append('Previous wake next step: ' + _short_context_value(step, 80))
+    return '\n'.join(lines)[:800] or 'Recent chat: (none)'
 
 
 def _life_wake_context(controller, stamp):

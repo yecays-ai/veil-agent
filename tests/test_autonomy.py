@@ -324,7 +324,7 @@ daily_budget_cny = "2"
         self.assertNotIn('Fixture private draft', str(self.controller.rows[-1]))
 
     def test_weekly_todos_reach_peter_on_the_right_day_and_reset_next_week(self):
-        clock = ['2026-11-13T12:00:00+08:00']
+        clock = [datetime(2026, 11, 13, 12).astimezone().isoformat()]
         self.budget.clock = lambda: clock[0]
         self.activity.set(True)
         with patch('veil.life.life_records.now', side_effect=lambda: clock[0]), \
@@ -348,7 +348,7 @@ daily_budget_cny = "2"
             self.assertIn('checked today by Lan: Pack orders', request)
             self.assertNotIn('Pack orders [today]', request)
 
-            clock[0] = '2026-11-14T12:00:00+08:00'
+            clock[0] = datetime(2026, 11, 14, 12).astimezone().isoformat()
             self.controller.run()
             request = json.dumps(self.model.call_args.args[0], ensure_ascii=False)
             self.assertIn('Ship orders [today]', request)
@@ -356,7 +356,7 @@ daily_budget_cny = "2"
             records.write({'id': pack['id'], 'state': 'completed'}, 'user')
             self.assertNotIn('2026-11-14', records.daily_checks()['days'])
 
-            clock[0] = '2026-11-20T12:00:00+08:00'
+            clock[0] = datetime(2026, 11, 20, 12).astimezone().isoformat()
             self.controller.run()
             self.assertIn('Pack orders [today]', json.dumps(self.model.call_args.args[0], ensure_ascii=False))
             self.assertEqual(records.daily_checks()['days']['2026-11-13'][pack['id']]['state'], 'completed')
@@ -706,7 +706,7 @@ daily_budget_cny = "2"
 
     @patch('veil.autonomy.autonomy.datetime', wraps=datetime)
     def test_b1_recall_query_keeps_last_user_wake_reason_and_life_clues(self, clock):
-        clock.now.return_value = datetime.fromisoformat("2026-12-26T10:00:00+08:00")
+        clock.now.return_value = datetime(2026, 12, 26, 10).astimezone()
         life_rows = [
             {'id': 'w1', 'kind': 'note', 'title': '📦 打包快递', 'date': '2026-12-25', 'repeat': 'weekly', 'state': 'active'},
             {'id': 'w2', 'kind': 'note', 'title': '🚚 快递发货', 'date': '2026-12-26', 'repeat': 'weekly', 'state': 'active'},
@@ -728,6 +728,45 @@ daily_budget_cny = "2"
         self.assertIn('Wake reason: 9:00 PM bedtime check', q)
         self.assertIn('Due life items:', q)
         self.assertIn('快递发货', q)
+
+    @patch('veil.autonomy.autonomy.datetime', wraps=datetime)
+    def test_midnight_during_wake_keeps_one_local_day(self, clock):
+        clock.now.return_value = datetime(2026, 12, 25, 23, 59, 59).astimezone()
+        life = self.chat.life_records
+        life.write(dict(kind='note', title='Pack', date='2026-12-25', repeat='weekly'), 'user')
+        life.write(dict(kind='note', title='Ship', date='2026-12-26', repeat='weekly'), 'user')
+        read = life.read
+
+        def cross_midnight():
+            clock.now.return_value = datetime(2026, 12, 26, 0, 0, 1).astimezone()
+            return read()
+
+        with patch.object(life, 'read', side_effect=cross_midnight):
+            text, query = self.controller._context()
+        self.assertIn('Pack [today]', text)
+        self.assertIn('Pack (today)', query)
+        self.assertNotIn('Ship', query)
+        self.assertIn('Ship (today)', self.controller._context().memory_query)
+
+    def test_full_wake_query_keeps_due_items_and_task_status(self):
+        today = datetime.now().astimezone().date().isoformat()
+        titles = [name * 16 for name in ('pack', 'ship', 'mail')]
+        for title in titles:
+            self.chat.life_records.write(dict(kind='note', title=title, date=today), 'user')
+        tasks = self.chat.long_tasks
+        tasks.invoke('quest_update', dict(action='create', title='Study ' * 14, goal='Draft'))
+        task_id = tasks.read()['task_id']
+        self.chat.model_history_events = [dict(role=role, content='long chat ' * 20)
+                                          for role in ('user', 'assistant', 'assistant', 'assistant')]
+        self.controller.rows.append(dict(started_at=today, current_focus='focus ' * 20, next_step='next ' * 20))
+        for status in ('active', 'blocked', 'paused'):
+            tasks.edit_from_desktop(task_id, {'state': status})
+            text, query = self.controller._context('alarm ' * 20)
+            self.assertIn(f'"status":"{status}"', text)
+            self.assertLessEqual(len(query), 800)
+            for title in titles:
+                self.assertIn(title + ' (today)', query)
+            self.assertIn(f'Long task ({status}): Study', query)
 
     def test_wake_recall_only_uses_visible_chat_after_restart(self):
         for role, hint in [('user', 'paper'), ('assistant', 'ink')]:
