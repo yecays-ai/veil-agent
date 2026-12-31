@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from veil.chat.processing import receipt_digest
 from veil.chat.session import is_chat_command
+from veil.core.agent_types import MESSAGE_ID_RE, external_chat_source
 
 TYPING_MAX_WAIT_SECONDS = 90.0
 
@@ -63,6 +64,8 @@ class InputCoordinator:
         with self.cond:
             if request_id in self.submissions:
                 status = 'duplicate' if self.submissions[request_id] == digest else 'conflict'
+            elif not external_chat_source(item.source) and not MESSAGE_ID_RE.fullmatch(request_id):
+                status = 'request_id'
             elif request_id in self.retryable and self.retryable[request_id] != digest:
                 status = 'conflict'
             elif self._is_stopping():

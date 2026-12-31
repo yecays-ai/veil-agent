@@ -417,6 +417,12 @@ def _interaction_source(chat, mid):
         return row
 
 
+def current_user_reaction(chat, mid, stamp, emoji):
+    state = message_state(chat, mid)
+    return (state.get('reaction_at', {}).get('user') == stamp and state.get('reactions', {}).get('user') == emoji
+            and _interaction_source(chat, mid) is not None)
+
+
 def record_user_reaction(chat, message_id, emoji):
     if not (mid := _clean_message_id(message_id)):
         raise UserError('无效的消息标识。')
@@ -505,8 +511,8 @@ def record_character_voice_listen(chat, message_id, media_id, request_id, tool_c
     return count
 
 
-def record_whisper_opened(chat, row):
-    _append_event(chat, {'kind': 'whisper_opened', 'actor': 'character'}, source=row)
+def record_whisper_opened(chat, message_id):
+    _append_event(chat, {'kind': 'whisper_opened', 'actor': 'character', 'message_id': message_id, 'source_readable': True})
 
 
 def clear_chat_css(chat, expires_at):
@@ -521,13 +527,6 @@ def clear_chat_css(chat, expires_at):
         event = _append_event(chat, event, emit=False)
         chat.chat_appearance = None
     publish_event(chat, event)
-    return True
-
-
-def record_typing_cancelled(chat):
-    if _in_cooldown(chat, 'typing_cancelled', 'user', 60):
-        return False
-    _append_event(chat, {'kind': 'typing_cancelled', 'actor': 'user'})
     return True
 
 

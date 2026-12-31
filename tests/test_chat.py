@@ -202,11 +202,39 @@ class ChatTests(unittest.TestCase):
         search, _ = query_chat_history(self.chat, {'keywords': ['paper']}, wrap_untrusted_tool_data)
         self.assertNotIn(secret, search)
         self.assertIn('chat:whisper-1', search)
-        history, _ = query_chat_history(self.chat, {'message_id': 'chat:whisper-1'}, wrap_untrusted_tool_data)
+        ref = 'chat:whisper-1'
+        history, _ = query_chat_history(self.chat, {'message_id': ref}, wrap_untrusted_tool_data)
         self.assertIn(secret, history)
-        self.assertTrue(any(e['kind'] == 'whisper_opened' and e['message_id'] == 'whisper-1'
-                            for e in interaction.read_interactions(self.chat)))
+        self.assertFalse(any(e['kind'] == 'whisper_opened' for e in interaction.read_interactions(self.chat)))
+        model, requests = _model_script(
+            _tool_message(('bad', 'dig_back', {'message_id': ref, 'offset': 1})),
+            _tool_message(('open', 'dig_back', {'message_id': ref})),
+            _text_message('Understood.'))
+        chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 4}), self.store, self.budget, model)
+        chat.send('Read it')
+        self.assertIn('invalid offset', str(requests[1][0]))
+        self.assertNotIn(secret, str(requests[1][0]))
+        self.assertIn(secret, str(requests[2][0]))
+        self.assertEqual([e['message_id'] for e in interaction.read_interactions(chat) if e['kind'] == 'whisper_opened'],
+                         ['whisper-1'])
         self.assertEqual(next(r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'user'), card)
+
+    def test_whisper_continuations_do_not_announce_a_second_open(self):
+        from veil.chat.chat_search import query_chat_history
+        from veil.core.facts import wrap_untrusted_tool_data
+
+        self.store.append(self.chat.path, dict(role='user', message_id='letter',
+                          content='[悄悄话]' + json.dumps({'secret': 'long note ' * 140, 'hint': 'paper'})))
+        chat = Chat(replace(self.cfg, tools={'max_result_bytes': 480}), self.store, self.budget, self.model)
+        args = {'message_id': 'chat:letter'}
+        first, _ = query_chat_history(chat, args, wrap_untrusted_tool_data)
+        page = json.loads(first)
+        self.assertIn('long note', page['text'])
+        self.assertEqual(first.whisper_id, 'letter')
+        args.update(offset=page['next_offset'], version=page['version'])
+        second, _ = query_chat_history(chat, args, wrap_untrusted_tool_data)
+        self.assertIsNone(second.whisper_id)
+        self.assertFalse(any(e['kind'] == 'whisper_opened' for e in interaction.read_interactions(chat)))
 
     def test_host_followup_keeps_mixed_batch_whisper_sealed(self):
         from veil.tools.host_turn import HostWork
@@ -257,8 +285,7 @@ class ChatTests(unittest.TestCase):
         for row, secret in [(user, 'legacy-secret'), (assistant, 'own-secret')]:
             opened, _ = query_chat_history(self.chat, {'message_id': message_id_for(row)}, wrap_untrusted_tool_data)
             self.assertIn(secret, opened)
-        self.assertEqual([e['message_id'] for e in interaction.read_interactions(self.chat) if e['kind'] == 'whisper_opened'],
-                         [message_id_for(user)])
+            self.assertEqual(bool(opened.whisper_id), row['role'] == 'user')
 
     def test_chat_and_wake_share_one_note_of_feelings_and_wishes(self):
         note = 'I am oddly proud, and still a little irritated. I want to try an asymmetric fold.'
@@ -1193,7 +1220,17 @@ class ChatTests(unittest.TestCase):
                     self.assertIn(text, str(outputs))
                     self.assertIsNone(records.claim_daily_hint())
 
+    def test_calendar_restart_after_rejection_does_not_bypass_block(self):
+        from veil import interaction
+        interaction.relationship_action(self.chat, 'user', {'action': 'block', 'blocked': True})
+        self._calendar_restart_after_attempt()
+        self.assertEqual(self.store.read(self.chat.path)[-1]['delivery_rejected'], 'blocked')
+        self.assertFalse(self.chat.user_notices.with_history([]))
+
     def test_calendar_restart_after_delivery_does_not_call_model_twice(self):
+        self._calendar_restart_after_attempt()
+
+    def _calendar_restart_after_attempt(self):
         from veil.tools.user_notices import calendar_due
         with patch('veil.life.life_records.now', return_value='2026-07-31T10:00:00+08:00') as clock:
             records = self.chat.life_records
