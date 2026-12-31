@@ -69,6 +69,22 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(after['transactions'], before['transactions'])
         self.assertEqual(self.api(), after)
 
+    def test_ledger_timeline_projection_does_not_count_as_transaction_read(self):
+        from veil.interaction import model_interaction_timeline
+
+        chat = self.fixture.hub.chat
+        tx = dict(id='receipt', title='Tea', category='daily', type='expense', amount_cents=900,
+                  memberId='lan', dateKey='2026-12-24', timeLabel='12:00')
+        row = self.api('add_transaction', tx)['transactions'][0]
+        timeline = model_interaction_timeline(chat)
+        self.assertIn('[ledger:' + row['id'] + ']', str(timeline))
+        # Projection may be cut before the model receives it. It is not a transaction read.
+        args = dict(action='comment', id=row['id'], comment='Tea?')
+        self.assertEqual(self.tool('ledger', args, 'unread').state, '被拒绝')
+        self.assertNotIn('comment', self.api()['transactions'][0])
+        self.assertEqual(self.tool('ledger', dict(action='view', id=row['id']), 'read').state, '成功')
+        self.assertEqual(self.tool('ledger', args, 'write').state, '成功')
+
     def test_comment_rechecks_the_transaction_seen_by_the_role(self):
         tx = dict(title='Tea', category='daily', type='expense', amount_cents=900, memberId='lan',
                   dateKey='2026-12-24', timeLabel='12:00')

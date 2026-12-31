@@ -398,7 +398,6 @@ def execute(chat, body=None, *, actor='user', record_id=None):
         from veil.interaction import _append_event
         try:
             _append_event(chat, {'kind': 'bookkeeping', 'actor': actor, 'action': action, 'transaction_id': notice['id'],
-                                 'transaction_version': stable_hash(notice),
                                  **{key: notice[key] for key in ('memberId', 'type', 'amount_cents', 'title')}})
         except Exception as exc:  # The ledger has already committed.
             logging.getLogger(__name__).warning('Bookkeeping saved but its notice failed (%s)', type(exc).__name__)
