@@ -473,10 +473,15 @@ class TurnContext:
         return estimate_request_tokens([*self.head, *self.runtime_required, self.user] if required else self.payload(),
                                        self.tool_schema, self.calibration, image_tokens=self.image_tokens)
 
+    @property
+    def can_browse_thoughts(self):
+        return any(s['function']['name'] == 'thought' for s in self.tool_schema or ())
+
     def _fit_private_context(self, messages, over_limit):
         heart = self.heart_message
         if heart in messages and '"ideas":' in heart['content'] and over_limit():
-            payload = {'ideas': 'Use thought(action=list) for private ideas.'}
+            payload = {'ideas': ('Use thought(action=list) for private ideas.' if self.can_browse_thoughts
+                                 else 'Private ideas omitted for this request’s context limit.')}
             if self.heart_time:
                 payload.update(time=self.heart_time, text=self.turn.projected_heart)
             heart['content'] = PRIVATE_HEART_PREFIX + ' ' + json.dumps(payload, ensure_ascii=False)
@@ -795,7 +800,7 @@ def _private_context(chat, request):
     replies = message_actions.private_note_replies(chat)
     note = heart_context(chat.store, request.cfg, replies, chat.history_window.get('session_start')) if turn.heart_enabled else None
     turn.thought_sources = message_actions.private_note_sources(chat, replies)
-    ideas = chat.thoughts.offer(turn.thought_sources)
+    ideas = chat.thoughts.offer(turn.thought_sources, can_browse=request.can_browse_thoughts)
     if note or ideas:
         payload = dict(note or {})
         if note:

@@ -158,10 +158,13 @@ class ThoughtIndex:
             self._save(thoughts)
             return f'Thought {item["id"]} is now {item["state"]}: {item["text"]}', '成功', f'thought {item["id"]}'
 
-    def offer(self, sources):
+    def offer(self, sources, *, can_browse=True):
         with self.lock:
             try:
                 active = [i for i in self._read() if i['state'] in ('kept', 'passing') and self._visible(i, sources)]
+                if not can_browse:
+                    return {i['id']: [i['last_touched'], i['state'], i['text'],
+                                      *('memory:' + mid for mid in i['memory_ids'] if isinstance(mid, str))] for i in active}
                 page = {i['id']: [i['last_touched'], i['state'], _preview(i['text'])] for i in active[-DIRECTORY_PAGE_SIZE:]}
                 if len(active) > len(page):
                     page['more'] = f'{len(active)} open ideas; use thought(action=list) to browse or search.'

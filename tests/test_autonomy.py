@@ -461,6 +461,33 @@ daily_budget_cny = "2"
         self.assertTrue(any(row['tool'] == 'bubble_up' and row['state'] == '成功'
                             for row in self.controller.rows[-1]['tools']))
 
+    def test_kept_wake_thought_reaches_one_step_chat_in_full_after_restart(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4},
+                      provider={**self.cfg.provider, 'max_input_tokens': 24000})
+        idea = 'Try folded paper, then choose a shade. ' * 9 + 'The last swatch was cinnabar.'
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        self.model.side_effect = [(_tool_message(('note', 'thought', dict(action='create', keep=True, text=idea))), 50, 5, 0),
+                                  (_text_message('Done.'), 45, 3, 0)]
+        self.activity.set(True)
+        wake = AutonomyController(chat, self.hub)
+        wake.run()
+        self.assertEqual(wake.rows[-1]['tools'][0]['state'], '成功')
+        for steps in (1, 4):
+            with self.subTest(steps=steps):
+                store = Store(self.store.root)
+                model = Mock(return_value=(_text_message('Hello'), 30, 3, 0))
+                restarted = Chat(replace(cfg, tools={**cfg.tools, 'max_steps': steps}), store, Budget(store), model)
+                restarted.send('Hello')
+                private = next(m['content'] for m in model.call_args.args[0] if '"ideas":' in str(m['content']))
+                offered = {t['function']['name'] for t in model.call_args.kwargs.get('tools') or ()}
+                if steps == 1:
+                    self.assertFalse(offered)
+                    self.assertIn(idea, private)
+                else:
+                    self.assertIn('thought', offered)
+                    self.assertIn(idea[:160], private)
+                    self.assertNotIn('cinnabar', private)
+
     def test_wake_releases_its_feeling_even_when_its_message_is_recalled(self):
 
         cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 12000}, tools={'enabled': True, 'max_steps': 5})
@@ -2068,10 +2095,9 @@ daily_budget_cny = "2"
         chat.send(request)
         self.assertEqual([(files.lab / path).read_text(encoding='utf-8') for path in ('a.txt', 'b.txt')],
                          ['Atlas A', 'Birch B'])
-        goals = {task['title']: key for key, task in chat.long_tasks.read_all().items()}
-        facts = chat.investigation.read()['evidence']
-        self.assertEqual([row['long_task_id'] for row in facts if row['tool'] == 'scribble'],
-                         [goals['Atlas A'], goals['Birch B']])
+        receipts = self.store.read('test/tools.jsonl')
+        self.assertEqual([(r['tool'], Path(r['path']).name) for r in receipts if r['state'] == '成功'],
+                         [('quest_update', 'Atlas A'), ('scribble', 'a.txt'), ('quest_update', 'Birch B'), ('scribble', 'b.txt')])
         chat.investigation.capture_work()
         chat.send('Hello')
         context = next(m['content'] for m in self.model.call_args.args[0]

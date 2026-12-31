@@ -206,8 +206,6 @@ class InvestigationCheckpoint:
             item = {'time': now(), 'tool': name, 'call': _signature(name, arguments),
                     'state': state, 'read_only': not side_effect,
                     'source': str(summary)[:240], 'evidence': safe_tool_activity_detail(result, limit=600)}
-            if goal_id:
-                item['long_task_id'] = goal_id
             if call_id:
                 item.update(request_id=request_id, call_id=call_id)
             # A user-confirmed nonexecution can legitimately precede a new call. Retire
