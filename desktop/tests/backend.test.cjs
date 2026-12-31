@@ -481,21 +481,48 @@ test('late backend discovery enables tray voice wake only for the selected role'
   const menu = source.slice(source.indexOf('function refreshTrayMenu()'), source.indexOf('function createTray()'));
   const start = source.indexOf('onEndpointDiscovered: endpoint');
   const discover = source.slice(start, source.indexOf('getAgentRoot:', start));
-  let items;
+  const switching = source.slice(source.indexOf('async function pickRole('), source.indexOf('async function showDesktopView('));
+  const attempts = [], errors = [];
+  let items, choice = 0;
   const context = {
     tray: { isDestroyed: () => false, setContextMenu: value => { items = value; } },
-    Menu: { buildFromTemplate: value => value }, voiceWake: { getState: () => ({}) },
+    Menu: { buildFromTemplate: value => value }, voiceWake: { getState: () => ({}), stop() {} },
     agentEndpoint: null, settings: { roleId: 'mira' }, connecting: false, roleSwitching: false,
+    chat: null, quitting: false, detachedWindows: new Map(), agentRoot: () => 'root', adjacentAgentRoot: () => '',
+    availableRoles: async () => ['mira', 'nova'], readEndpoint: async () => context.agentEndpoint,
+    dialog: { showMessageBox: async () => ({ response: choice }), showErrorBox: (_, error) => errors.push(error) },
+    screenPop: { stopPolling() {}, startPolling() {}, async flush() {} },
+    async endpointRequest() {}, async waitForEndpointRemoval() {}, async save() {},
+    async connect(root, launcher, role) { attempts.push(role); throw new Error('timeout'); },
     publishIdentity() {}, readAvatar: async () => null, broadcastChannel() {},
     showActivity() {}, showAppearance() {}, quitAgent() {},
   };
-  const accept = vm.runInNewContext(menu + '\nrefreshTrayMenu(); ({' + discover + '}).onEndpointDiscovered', context);
+  const accept = vm.runInNewContext(switching + menu + '\nrefreshTrayMenu(); ({' + discover + '}).onEndpointDiscovered', context);
   const canListen = () => items.find(item => item.label === '开启语音唤醒').enabled;
   assert.equal(canListen(), false);
   accept({ role_id: 'other' });
   assert.equal(canListen(), false);
   accept({ role_id: 'mira' });
   assert.equal(canListen(), true);
+
+  await context.chooseCharacter(); // Cancel the picker.
+  assert.deepEqual(attempts, []);
+  assert.equal(context.agentEndpoint.role_id, 'mira');
+  assert.equal(canListen(), true);
+
+  choice = 2;
+  await context.chooseCharacter();
+  assert.deepEqual(attempts, ['nova']);
+  assert.deepEqual(errors, ['timeout']);
+  assert.equal(canListen(), false);
+  accept({ role_id: 'mira' });
+  assert.equal(context.agentEndpoint, null);
+  assert.equal(canListen(), false);
+  accept({ role_id: 'nova' });
+  assert.equal(context.agentEndpoint.role_id, 'nova');
+  assert.equal(canListen(), true);
+  accept({ role_id: 'mira' });
+  assert.equal(context.agentEndpoint.role_id, 'nova');
 });
 
 test('voice wake gates enrollment, serializes speech, and restores tray status', async () => {

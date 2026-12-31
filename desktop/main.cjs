@@ -204,6 +204,8 @@ async function showChat(selectedRole) {
         if (!selected) return;
       }
     }
+    // Discovery must keep the chosen role even if connect times out before it becomes ready.
+    if (selected && selected !== settings.roleId) { settings.roleId = selected; await save().catch(() => {}); }
     const endpoint = await connect(root, undefined, selected); if (quitting) return;
     agentEndpoint = endpoint;
     if (endpoint.role_id && settings.roleId !== endpoint.role_id) { settings.roleId = endpoint.role_id; await save(); }
