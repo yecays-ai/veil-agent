@@ -7,14 +7,14 @@ from datetime import datetime, timedelta
 from veil.core.agent_types import UserError
 from veil.core.facts import stable_hash
 from veil.paths import atomic_write_bytes
-from veil.tools.job_control import DIRECTORY_PAGE_SIZE, detail_page, directory_page
+from veil.tools.job_control import DIRECTORY_PAGE_SIZE, HOST_OUTPUT_PAGE_BYTES, detail_page, directory_page
 
 CLOSED_FORGOTTEN_AFTER = timedelta(days=30)
 STATES = ('passing', 'kept', 'done', 'dropped')
 
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
-    'description': 'Private ideas. Touch edits or reopens. Search open or recently closed ideas with query. Continue with next_offset and version. Detail by thought_id returns full text and links.',
+    'description': 'Private ideas. Touch edits or reopens. Search open or recently closed ideas with query. Continue with next_offset and version. Detail by thought_id returns full text and links; large link sets follow the text on the same pages.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list', 'list_closed', 'detail']},
         'text': {'type': 'string'},
@@ -108,8 +108,13 @@ class ThoughtIndex:
                 if not item:
                     return 'Choose a visible thought ID.', '被拒绝', 'thought'
                 version = stable_hash(item)
-                return detail_page(args, item['id'], item['text'], version, 'thought_id', 'thought',
-                                   {'state': item['state'], 'memory_ids': item['memory_ids']})
+                raw = item['text']
+                metadata = {'state': item['state'], 'memory_ids': item['memory_ids']}
+                links = json.dumps(item['memory_ids'], ensure_ascii=False)
+                if len(links.encode('utf-8')) > HOST_OUTPUT_PAGE_BYTES // 2:
+                    metadata = {'state': item['state'], 'text_length': len(raw)}
+                    raw += '\n\nSource memory IDs: ' + links
+                return detail_page(args, item['id'], raw, version, 'thought_id', 'thought', metadata)
             text = args.get('text')
             if text is not None:
                 if not isinstance(text, str) or not text.strip():

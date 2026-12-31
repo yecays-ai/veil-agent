@@ -1999,6 +1999,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(len(harness.calls), 1)
         self.assertTrue(chat.turn.autonomy_interrupted)
         self.assertEqual(files.invocations, [])
+        held = chat.paused_tasks.paused_task()
+        self.assertEqual((held['status'], held['resume_attempts']), ('waiting', 0))
 
     def test_user_paused_goal_holds_its_waiting_autonomous_continuation(self):
         harness, files = FakeProviderHarness({}), FakeTools()

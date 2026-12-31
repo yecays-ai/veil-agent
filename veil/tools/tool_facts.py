@@ -367,7 +367,7 @@ def action_replay_guard(store, character, *, autonomy, task_id, prior_request_id
             recently_verified = (row.get('verified_by') in ('user', 'readback')
                                  and timeline_time(row.get('time')) > previous_finished)
             if uncertain:
-                blocked = (in_request or in_task or not goal_id or not row.get('task_id')) and (same_args or same_target)
+                blocked = same_args or (same_target and (in_request or in_task or not goal_id or not row.get('task_id')))
             elif overwrite and (in_request or changed):
                 continue
             else:

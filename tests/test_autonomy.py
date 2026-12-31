@@ -820,6 +820,18 @@ daily_budget_cny = "2"
         self.assertIn('Due life items:', q)
         self.assertIn('快递发货', q)
 
+        self.controller.rows = [{'started_at': '2026-12-26T09:00:00+08:00',
+                                 'finished_at': '2026-12-26T09:01:00+08:00', 'result': '已结束',
+                                 'current_focus': 'Fold paper cranes', 'next_step': 'Paint them blue'}]
+        life_rows.extend({'id': f'event-{i}', 'kind': 'event', 'title': f'Appointment {i} ' + 'x' * 65,
+                          'date': '2026-12-26', 'state': 'active'} for i in range(15))
+        with patch.object(life, 'read', return_value=life_rows):
+            _, q = self.controller._context('9:00 PM bedtime check')
+        for clue in ('Last user message:', 'checking vpn status 2', 'Fold paper cranes', 'Paint them blue',
+                     'Due life items:', 'Appointment 0'):
+            self.assertIn(clue, q)
+        self.assertLessEqual(len(q), 800)
+
     @patch('veil.autonomy.autonomy.datetime', wraps=datetime)
     def test_midnight_during_wake_keeps_one_local_day(self, clock):
         clock.now.return_value = datetime(2026, 12, 25, 23, 59, 59).astimezone()
@@ -1890,6 +1902,38 @@ daily_budget_cny = "2"
         self.assertTrue(any(row['state'] == '成功' and row['path'] == 'lab/other.md' for row in rows))
         self.assertEqual((lab / 'progress.md').read_text(encoding='utf-8'), 'fixture')
         self.assertEqual((lab / 'other.md').read_text(encoding='utf-8'), 'new')
+
+    def test_uncertain_write_cannot_be_replayed_under_another_goal(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        def append(name, args, approval, **kwargs):
+            path = self.root / args['path']
+            path.parent.mkdir(exist_ok=True)
+            with path.open('a', encoding='utf-8') as stream:
+                stream.write(args['content'])
+            return 'fixture receipt', '结果未知' if path.name == 'uncertain.txt' else '成功', args['path']
+        tools = _fake_tools('scribble', preview=lambda _, args: args['path'])
+        tools.invoke.side_effect = append
+        chat = Chat(cfg, self.store, self.budget, self.model, tools=_directory(tools))
+        self.activity.set(True)
+        for title in ('Atlas', 'Birch'):
+            chat.long_tasks.invoke('quest_update', dict(action='create', title=title, goal=title))
+        goals = list(chat.long_tasks.read_all())
+        for goal in goals:
+            calls = [('focus', 'quest_update', dict(action='focus', task_id=goal))]
+            calls.extend((file, 'scribble', dict(operation='append', path='lab/' + file, content='fixture'))
+                         for file in ('uncertain.txt', 'known.txt'))
+            self.model.side_effect = [(_tool_message(*calls), 100, 20, 0), (_text_message('Done'), 20, 5, 0)]
+            AutonomyController(chat, self.hub).run()
+        for file, expected in (('uncertain.txt', 'fixture'), ('known.txt', 'fixturefixture')):
+            self.assertEqual((self.root / 'lab' / file).read_text(encoding='utf-8'), expected)
+        from veil.core.facts import tool_fact_rows
+        rows = [row for row, _ in tool_fact_rows(self.store.read('test/tools.jsonl')) if row['tool'] == 'scribble']
+        self.assertEqual([(r.get('task_id'), r['state']) for r in rows if r['state'] != '被拒绝'],
+                         [(goals[0], '结果未确认'), (goals[0], '成功'), (goals[1], '成功')])
+        denied, = [r for r in rows if r['state'] == '被拒绝']
+        self.assertEqual(denied['request_id'], rows[-1]['request_id'])
+        self.assertIn('do not replay', denied['detail'])
+        self.assertEqual(tools.invoke.call_count, 3)
 
     def test_length_stop_keeps_saved_file_and_is_not_a_personal_decision(self):
         from test_tools import ToolLoopTests

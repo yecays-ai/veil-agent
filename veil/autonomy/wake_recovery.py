@@ -273,7 +273,14 @@ class PausedTasks:
 
         starting = chat.long_tasks.read_all()
         starting_task = chat.long_tasks.find(key) if (key := task.get('task_id')) else None
-        suspended = chat.long_tasks.pause_guard(chat, starting, task.get('task_id'))
+        pause_guard = chat.long_tasks.pause_guard(chat, starting, task.get('task_id'))
+        was_suspended = False
+
+        def suspended():
+            nonlocal was_suspended
+            paused = pause_guard()
+            was_suspended |= paused
+            return paused
 
         runner = runner or chat.autonomy_controller
         status = self._goal_status(task, starting_task)
@@ -295,7 +302,7 @@ class PausedTasks:
         try:
             self._resume_wake(chat, task, send, output, runner, suspended)
         except (TooLong, RequestFailed, UserError) as exc:
-            terminal = self._finish_claim(task, False, exc, suspended=suspended() and not chat.turn.closing_wake)
+            terminal = self._finish_claim(task, False, exc, suspended=(was_suspended or suspended()) and not chat.turn.closing_wake)
             if terminal and (terminal['status'] == 'exhausted' or
                              terminal['status'] == 'cancelled' and terminal.get('cancel_reason') != 'user_stop'
                              and not chat.user_stop.is_set()):
@@ -304,7 +311,7 @@ class PausedTasks:
             self._finish_claim(task, False)
             raise
         else:
-            self._finish_claim(task, True, suspended=suspended() and not chat.turn.closing_wake)
+            self._finish_claim(task, True, suspended=(was_suspended or suspended()) and not chat.turn.closing_wake)
 
     @staticmethod
     def _resume_wake(chat, task, send, output, runner, suspended):

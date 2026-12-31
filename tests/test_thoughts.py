@@ -86,6 +86,28 @@ class ThoughtIndexTests(unittest.TestCase):
         self.assertEqual(self.index.invoke(dict(action='create', text=' '))[1], '被拒绝')
         self.assertEqual(self.index.invoke(dict(action='touch', thought_id='missing'))[1], '被拒绝')
 
+    def test_many_source_links_are_readable_with_the_same_detail_cursor(self):
+        text = 'An idea across several pages. ' + '星' * 4000
+        key = self.note(text)
+        links = [f'mem-{n:03}' + 'x' * 73 for n in range(100)]
+        for memory_id in links:
+            self.index.invoke(dict(action='touch', thought_id=key, memory_id=memory_id))
+        args = dict(action='detail', thought_id=key)
+        body = ''
+        while True:
+            raw, state, _ = self.index.invoke(args)
+            self.assertEqual(state, '成功', raw)
+            self.assertLessEqual(len(raw.encode('utf-8')), 8192)
+            page = json.loads(raw)
+            self.assertEqual(page['text_length'], len(text))
+            body += page['text']
+            if page['next_offset'] is None:
+                break
+            self.assertEqual(page['next_offset'], len(body))
+            args.update(offset=page['next_offset'], version=page['version'])
+        self.assertEqual(body[:len(text)], text)
+        self.assertEqual(json.loads(body[len(text):].split('Source memory IDs: ', 1)[1]), links)
+
     def test_directory_search_and_read_long_idea_without_exposing_hidden_sources(self):
         for i in range(28):
             self.note('Moon ' + str(i))
