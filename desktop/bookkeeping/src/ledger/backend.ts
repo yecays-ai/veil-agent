@@ -39,7 +39,7 @@ type LedgerSnapshot = {
   accounts: Required<RealAccount>[];
   transactions: TransactionItem[];
   categories: CategoryMeta[];
-  prefs: {bookName: string; homeHeadline: string; monthStartDay: number; allowComments?: boolean;
+  prefs: {bookName: string; homeHeadline: string; monthStartDay: number; allowComments: boolean;
     walletPrefs: Record<MemberId, {monthlyBudget: number; background: CardBackgroundPreset}>};
 };
 
@@ -75,7 +75,7 @@ export function snapshotToView(raw: LedgerData): LedgerSnapshot {
   const period = billingPeriod(raw.periods.current, raw.prefs.monthStartDay);
   const accounts = raw.accounts.map(a => ({...a, original: a, balance: a.balance_cents / 100}));
   const transactions = raw.transactions.map(t => ({
-    ...t, original: t, monthKey: raw.periods[t.dateKey],
+    ...t, original: t, note: t.note ?? '', monthKey: raw.periods[t.dateKey],
     accountName: t.accountName || accounts.find(a => a.id === t.accountId)?.name || '未指定账户',
   }));
   const prefsFor = (id: MemberId) => {

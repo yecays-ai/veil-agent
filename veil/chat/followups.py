@@ -5,12 +5,11 @@ from datetime import datetime, timedelta
 from random import randint
 
 from veil.chat import followup_context, processing
-from veil.core.agent_types import UserError, now, timeline_time
-from veil.core.facts import decode_tool_arguments
+from veil.core.agent_types import UserError, identity_text, now, timeline_time
 
 
-def active(saved):
-    return [r for r in saved.get('pending', []) if isinstance(r, dict) and r.get('state') == 'pending']
+def reminders(saved, state='pending'):
+    return [r for r in saved.get('pending', []) if isinstance(r, dict) and r.get('state') == state]
 
 
 def read(chat, batches=None, *, due_by=None):
@@ -25,23 +24,19 @@ def read(chat, batches=None, *, due_by=None):
     except (OSError, ValueError) as exc:
         raise UserError('定时回复记录读不到，原记录未改动。') from exc
 
-    pending = [r for r in active(saved) if r.get('source_ids', r.get('reply_origin'))
-               and (due_by is None or timeline_time(r.get('due')) <= due_by)]
-    if not pending:
-        return saved
-    users = processing.user_inputs(chat.history_events)
     changed = False
-    for row in pending:
-        ids = row.get('source_ids')
-        if not ids:  # Legacy rows only recorded a batch or request ID.
+    users = None
+    for row in reminders(saved):
+        if 'source_ids' not in row or 'reply_route' not in row:
             if batches is None:
                 batches = processing.processing_batches(chat)
-            batch = batches.get(row['batch_id'])
-            if not batch:
-                batch = next((b for b in batches.values() if b.get('request_id') == row['reply_origin']), {})
-            ids = batch.get('message_ids') or [row['batch_id']]
-            if not batch and ids[0] not in users and not row.get('regenerate'):
-                continue
+            _upgrade(row, saved['pending'], batches, chat)
+            changed = True
+        ids = row['source_ids']
+        if not ids or (due_by is not None and timeline_time(row.get('due')) > due_by):
+            continue
+        if users is None:
+            users = processing.user_inputs(chat.history_events)
         if not row.get('regenerate') and any(mid not in users for mid in ids):
             # Messages outside the recent window are still valid sources.
             records = processing.message_records(chat, ids)
@@ -60,11 +55,27 @@ def read(chat, batches=None, *, due_by=None):
             row.update(source_ids=remaining, checked_at=now())
             changed = True
             row.pop('ref', None)
-            row.pop('source', None)
             row['note'] = 'Original input changed. Recheck the remaining messages: ' + ', '.join('chat:' + mid for mid in remaining)
     if changed:
         save(chat, saved)
     return saved
+
+
+def _upgrade(row, rows, batches, chat):
+    """Convert unfinished reminders once. Completed history stays untouched."""
+    key = row['batch_id']
+    batch = batches.get(key)
+    if not batch and row.get('reply_origin'):
+        batch = next((b for b in batches.values() if b.get('request_id') == row['reply_origin']), None)
+        if batch:
+            row['batch_id'] = batch['batch_id']
+    ids = (batch or {}).get('message_ids')
+    if not ids and (row.get('regenerate') or key in processing.user_inputs(chat.history_events)):
+        ids = [key]
+    row.setdefault('source_ids', ids or [])
+    row.setdefault('reply_route', [row.pop('reply_source', None)])
+    row.setdefault('deferred', True)
+    row.setdefault('depth', sum(isinstance(r, dict) and r.get('batch_id') == key for r in rows))
 
 
 def save(chat, saved):
@@ -76,50 +87,68 @@ def save(chat, saved):
 
 def cancel(chat, *, answered=None):
     saved = read(chat)
-    dropped = 0
-    for row in active(saved):
-        # A reminder explicitly rescheduled during Request Reply is still wanted.
-        if answered is not None and row != answered:
-            continue
-        row['state'] = 'cancelled_by_request_reply' if answered is not None else 'cancelled_by_peter'
-        dropped += 1
-    if dropped:
+    rows = reminders(saved)
+    if answered:
+        rows = [r for r in rows if r['id'] == answered['id'] and r['due'] == answered['due']]
+    for row in rows:
+        row['state'] = 'cancelled_by_request_reply' if answered else 'cancelled_by_peter'
+    if rows:
         save(chat, saved)
-    return dropped
+    return len(rows)
 
 
-def reply_later(chat, arguments):
+def invoke(chat, name, args):
     try:
-        args = decode_tool_arguments(arguments)
-    except (ValueError, TypeError):
-        args = None
-    fields = {'id', 'minutes', 'max_minutes', 'at', 'note', 'ref', 'complete', 'cancel'}
-    if not isinstance(args, dict) or args.keys() - fields:
-        return 'Invalid follow-up arguments.', '被拒绝', 'reply_later'
-    if 'id' in args and (not isinstance(args['id'], str) or not args['id']):
-        return 'No such pending follow-up.', '被拒绝', 'reply_later'
-    try:
-        if not args:
-            return followup_context.pending_text(chat, active(read(chat))) or 'No pending follow-ups.', '成功', 'reply_later'
         with chat.store.mutex:
+            if name == 'stay_silent':
+                return _stay_silent(chat, args)
             if args.get('cancel') is True and len(args) == 1:
                 dropped = cancel(chat)
-                chat.turn.last_followup_id = ''
-                return f'Cancelled {dropped} pending reminders.', '成功', 'reply_later'
-            return _schedule(chat, args)
+                chat.turn.new_followups.clear()
+                return f'Cancelled {dropped} pending reminders.', '成功', name
+            if args:
+                return _schedule(chat, args)
+            rows = reminders(read(chat))
+        return pending_context(chat, rows) or 'No pending follow-ups.', '成功', name
     except UserError as exc:
-        return str(exc), '出错', 'reply_later'
+        return str(exc), '出错', name
+
+
+def _stay_silent(chat, args):
+    turn = chat.turn
+    if turn.autonomy and not turn.steered_message_ids:
+        return 'stay_silent needs an incoming chat message.', '被拒绝', 'stay_silent'
+    if turn.force_reply:
+        msg = identity_text('{user_name} pressed Request Reply, so this turn needs actual message text.', chat.cfg)
+        return msg, '被拒绝', 'stay_silent'
+    key = args.get('id', next(reversed(turn.new_followups), None))
+    if args and (set(args) != {'id'} or not isinstance(key, str) or key not in turn.new_followups):
+        return 'Choose a reminder saved in this exchange.', '被拒绝', 'stay_silent'
+    if key:
+        saved = read(chat)
+        row = next((r for r in reminders(saved) if r['id'] == key), None)
+        if not row:
+            return 'No such pending follow-up.', '被拒绝', 'stay_silent'
+        row['deferred'] = True
+        if turn.regeneration_replaced_ids and not turn.delivered:
+            row['regenerate'] = min(turn.regeneration_replaced_ids)
+        save(chat, saved)
+    turn.ending = 'silent'
+    return 'No reply sent. Continue your activity.' if turn.autonomy else 'Staying silent. Your turn ends here.', '成功', 'stay_silent'
 
 
 def pending(chat):
     try:
-        return active(read(chat))
+        return reminders(read(chat))
     except UserError:
         return []  # The scheduler reports unreadable records without blocking ordinary chat.
 
 
-def pending_context(chat):
-    return followup_context.pending_text(chat, pending(chat))
+def pending_context(chat, rows=None):
+    if rows is None:
+        rows = pending(chat)
+    if rows:
+        return 'Pending reply_later (private data):\n' + '\n'.join(followup_context.describe_followup(chat, r) for r in rows)
 
 
 def _changes(args, previous, current, max_hours):
@@ -158,13 +187,17 @@ def _renewal_parent(turn, args):
 
 
 def _schedule(chat, args):
+    if args.keys() - {'id', 'minutes', 'max_minutes', 'at', 'note', 'ref', 'complete', 'cancel'}:
+        return 'Invalid follow-up arguments.', '被拒绝', 'reply_later'
     turn = chat.turn
     saved = read(chat)
-    pending_rows = active(saved)
+    pending_rows = reminders(saved)
     parent = _renewal_parent(turn, args)
-    key = parent.get('renewed_id') if parent else args.get('id')
+    key = args.get('id')
+    if parent:
+        key = next((k for k, origin in turn.new_followups.items() if origin == parent['id']), None)
     target = next((r for r in pending_rows if r.get('id') == key), None) if key else None
-    if key and not target:
+    if not target and 'id' in args and not parent:
         return 'No such pending follow-up.', '被拒绝', 'reply_later'
 
     if 'cancel' in args or 'complete' in args:
@@ -176,8 +209,7 @@ def _schedule(chat, args):
         state = 'completed' if action == 'complete' else 'cancelled_by_peter'
         target.update(state=state, finished_at=now())
         save(chat, saved)
-        if turn.last_followup_id == key:
-            turn.last_followup_id = ''
+        turn.new_followups.pop(key, None)
         return f'Follow-up {key}: {state}.', '成功', 'reply_later'
 
     cfg = chat.cfg.tools or {}
@@ -197,7 +229,7 @@ def _schedule(chat, args):
     max_deferrals = int(cfg.get('reply_later_max_deferrals', 2))
     if len(pending_rows) >= max_pending:
         return f'At most {max_pending} reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
-    depth = parent.get('depth', 1) + 1 if parent else 1
+    depth = parent['depth'] + 1 if parent else 1
     if depth > max_deferrals:
         return f'The same follow-up may be postponed at most {max_deferrals} times.', '被拒绝', 'reply_later'
     key = uuid.uuid4().hex
@@ -205,11 +237,9 @@ def _schedule(chat, args):
         'id': key, 'state': 'pending', 'created_at': current.isoformat(), **changes,
         'batch_id': turn.processing_batch or turn.reply_later_batch or turn.regeneration_parent_message_id or key,
         'depth': depth, 'deferred': False,
-        'source_ids': list(turn.input_message_ids),
+        'source_ids': parent['source_ids'] if parent else list(turn.input_message_ids),
         'reply_route': turn.reply_route or [None], 'reply_origin': turn.reply_origin,
     })
     save(chat, saved)
-    turn.last_followup_id = key
-    if parent:
-        parent['renewed_id'] = key
+    turn.new_followups[key] = parent['id'] if parent else None
     return f"Saved {key} for {changes['due']}. Your turn continues.", '成功', 'reply_later'

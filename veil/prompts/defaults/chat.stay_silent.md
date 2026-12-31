@@ -1,1 +1,1 @@
-Leave this message unanswered. If you just set a reply_later reminder, it becomes the deferred reply.
+End this exchange silently. To defer, choose a reply_later id saved this exchange (default: last).

@@ -17,8 +17,6 @@ def describe_followup(chat, row):
     info = {k: row[k] for k in ('id', 'due', 'note', 'ref', 'alarm_id', 'reason') if row.get(k)}
     if ids := row.get('source_ids'):
         info['source'] = 'chat:' + ids[-1]
-    elif row.get('source'):
-        info['source'] = 'chat:' + row['source']
     kind, _, key = row.get('ref', '').partition(':')
     try:
         if kind in ('life', 'task', 'ledger') and not (chat.task_tools_enabled and chat.cfg.tools.get('enabled', True)):
@@ -73,8 +71,3 @@ def linked_context(chat):
     except (OSError, ValueError, UserError, sqlite3.Error):
         parts.append('Life updates unavailable.')
     return '\n'.join(filter(None, parts))
-
-
-def pending_text(chat, pending):
-    if pending:
-        return 'Pending reply_later (private data):\n' + '\n'.join(describe_followup(chat, r) for r in pending)

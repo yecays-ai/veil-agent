@@ -22,20 +22,20 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   onClose,onSave,onDelete,onOpenReceipt,
 }) => {
   const names = useMemberNames();
-  const [amount, setAmount] = useState(String(transaction.amount_cents / 100));
+  const initialAccount = accounts.find(a => a.id === transaction.accountId)?.id ?? '';
+  const initialAmount = String(transaction.amount_cents / 100);
+  const [amount, setAmount] = useState(initialAmount);
   const [comment, setComment] = useState(transaction.comment);
-  const [note, setNote] = useState(transaction.note || '');
+  const [note, setNote] = useState(transaction.note);
   const [title, setTitle] = useState(transaction.title || '');
-  const [accountId, setAccountId] = useState(() =>
-    accounts.find(a => a.id === transaction.accountId)?.id ?? ''
-  );
+  const [accountId, setAccountId] = useState(initialAccount);
 
   const isIncome = transaction.type === 'income';
   const isPeter = transaction.memberId === 'peter';
   const meta = getCategoryMeta(categories, transaction.category);
   const {linkedReceiptId, original} = transaction;
   const removingOnlyComment = !!original.comment && comment === '' && title === original.title &&
-    note === original.note && amount === String(original.amount_cents / 100) && accountId === (original.accountId ?? '');
+    note === transaction.note && amount === initialAmount && accountId === initialAccount;
   const save = (event: React.FormEvent) => {
     event.preventDefault();
     if (linkedReceiptId) return;
@@ -118,7 +118,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
             </span>
           </div>
 
-          {transaction.comment && <div className="border-t border-ledger-surface-muted pt-2.5">
+          {!linkedReceiptId && transaction.comment && <div className="border-t border-ledger-surface-muted pt-2.5">
             <div className="flex items-center justify-between text-[#537391]">
               <span>{names.peter} 的留言</span>
               <button type="button" className="py-1" onClick={() => setComment(comment ? '' : transaction.comment)}>

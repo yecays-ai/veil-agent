@@ -8,7 +8,6 @@ from pathlib import Path
 
 from veil.autonomy.wake_record import read_activity
 from veil.chat import bubbles, followups, message_actions, reply_text
-from veil.chat import reply_cadence as chat_cadence
 from veil.chat import tool_schemas as chat_tools
 from veil.chat.message_actions import RecallRejected
 from veil.chat.turn import turn_approval
@@ -256,9 +255,9 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
     if name == 'pocket':
         from veil.life.wallet import invoke
         return invoke(chat, args, f'{request_id}:{tool_call_id}' if request_id and tool_call_id else None)
+    if name in ('reply_later', 'stay_silent'):
+        return followups.invoke(chat, name, args)
     simple = {
-        'reply_later': lambda: followups.reply_later(chat, args),
-        'stay_silent': lambda: chat_cadence.stay_silent(chat),
         'card_action': lambda: virtual_cards.card_action(chat, args),
         'nudge': lambda: execute_message_interact(chat, args),
         'expand_capability': lambda: chat_tools.expand_capability(chat, args),

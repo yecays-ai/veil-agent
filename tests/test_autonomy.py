@@ -205,7 +205,7 @@ daily_budget_cny = "2"
 
         from veil.chat import followups
         reminder = dict(minutes=10, note='check board', ref='garden:board')
-        self.assertEqual(followups.reply_later(self.chat, json.dumps(reminder))[1], '成功')
+        self.assertEqual(followups.invoke(self.chat, 'reply_later', reminder)[1], '成功')
 
         def next_turn_arrives(messages, **kwargs):
             self.assertIn('garden:board', str(messages))

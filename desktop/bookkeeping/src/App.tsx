@@ -174,7 +174,7 @@ export default function App() {
   const settingsProps = {
     bookName, homeHeadline, monthStartDay, categories, wallets,
     accountCount: accounts.length, onOpenWallet: openWallet,
-    allowComments: snapshot.prefs.allowComments ?? true,
+    allowComments: snapshot.prefs.allowComments,
     onChangeComments: (allowComments: boolean) => mutate('save_prefs', {allowComments}),
     onChangeBookName: (bookName: string) => mutate('save_prefs', {bookName}),
     onChangeHomeHeadline: (homeHeadline: string) => mutate('save_prefs', {homeHeadline}),

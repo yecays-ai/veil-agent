@@ -68,7 +68,7 @@ AUTONOMY_SET_WAKE_RHYTHM = _fn(
            'interval_minutes': _p('integer', description='Only for custom: average minutes between natural wakes.', minimum=1),
            'reason': _p('string', description='One short sentence on why, for your future self.', maxLength=300)}, req=('mode',))
 SEND_MESSAGE = _fn('bubble_up', props={'text': _p('string'), 'done': _p('boolean', description='True ends the turn.')}, req=())
-STAY_SILENT = _fn('stay_silent')
+STAY_SILENT = _fn('stay_silent', props={'id': _p('string')})
 REPLY_LATER = _fn('reply_later', props={
     'minutes': _p('integer', minimum=1), 'at': _p('string', maxLength=64),
     'note': _p('string', minLength=1, maxLength=300), 'cancel': _p('boolean'),
