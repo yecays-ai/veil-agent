@@ -65,6 +65,10 @@ export function installMobileTransport(): MobileTransport | null {
     const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(120000, timeoutMs)));
     const polling = target.pathname === "/api/events";
     const post = body !== undefined;
+    const { action, paused } = (body ?? {}) as { action?: string; paused?: boolean };
+    if (target.pathname === "/api/mobile/activity" && action === "metrics_settings" && paused) {
+      body = { ...body as object, session: activitySession };
+    }
     try {
       const response = await fetch(target.pathname + target.search, {
         method: post ? "POST" : "GET",
@@ -86,7 +90,6 @@ export function installMobileTransport(): MobileTransport | null {
       const data = await response.json().catch(() => ({}));
       if (response.ok && polling && Number.isFinite(data.started_at)) startedAt = data.started_at;
       if (response.ok && target.pathname === "/api/mobile/activity") {
-        const { action, paused } = (body ?? {}) as { action?: string; paused?: boolean };
         if (action === "pair" || action === "clear" || (action === "metrics_settings" && paused === false)) {
           activitySession = crypto.randomUUID();
           reportedView = "";

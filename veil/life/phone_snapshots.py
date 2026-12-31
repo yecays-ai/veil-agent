@@ -17,9 +17,11 @@ def duration(seconds):
     return (f'{hours} 小时' if hours else '') + (f'{minutes} 分' if minutes else '')
 
 
-def timeline_events(directory, events, today):
-    daily = [(at, '日记录', (name, day)) for at, name, day in metrics.recent_snapshots(directory, today)]
-    return sorted(events + daily, key=lambda row: row[0])
+def recent(db, today):
+    settings = metrics.prefs(db)
+    for kind in ('sleep', 'steps', 'heart'):
+        for row in metrics.records(db, kind, today - 6 * metrics.DAY, today, settings, received=True):
+            yield row['received'], '日记录', (metrics.NAMES[kind], row['day'])
 
 
 def _sleep_detail(row):
@@ -65,11 +67,12 @@ def _daily_detail(name, row):
     return f'{name} {row.get("count", "—")}' + ('（待核对）' if row.get('unverified') else '')
 
 
-def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
-    today = datetime.fromtimestamp(now).date()
+def history(db, settings, events, topic, day, today, offset, limit, *, mobile=False):
     if day in ('today', 'yesterday'):
         day = str(today - timedelta(days=day == 'yesterday'))
-    index = day in ('', 'recent')
+    index = not mobile and day in ('', 'recent')
+    if not index and metrics.day_of(day) > today:
+        raise ValueError('快照日期不正确')
     custom = False
     lines = []
     alternatives = []
@@ -97,34 +100,29 @@ def history(directory, events, topic, day, now, offset, limit, *, mobile=False):
             target.append(f'{moment:%Y-%m-%d %H:%M:%S} 快照 {detail}')
     # Exact custom names like “天气” still take precedence over the combined snapshot.
     lines = sorted(lines + alternatives, reverse=True) if topic == '位置' and not custom else lines or alternatives
-    more = offset + limit < len(lines)
-    lines = lines[offset : offset + limit]
     topics = ('心率', '步数') if topic == '心率步数' else (topic,)
-    if topics[0] in metrics.TOPICS:
-        with metrics.database(directory) as db:
-            settings = metrics.prefs(db)
-            for name in topics:
-                metric = metrics.TOPICS[name]
-                end = metrics.sleep_end(db, today) if index and metric == 'sleep' else today
-                start, end = (end - 6 * metrics.DAY, end) if index else (day, day)
-                detail = not index and not mobile and metric == 'sleep' and day >= str(today - 6 * metrics.DAY)
-                rows = list(metrics.records(db, metric, start, end, settings, detail=detail))
-                more |= offset + limit < len(rows)
-                for row in rows[offset : offset + limit]:
-                    if index:
-                        row.pop('apps', None)
-                    if mobile:
-                        lines.append(_daily_detail(name, row) + ('' if row['complete'] else '（未结算）'))
-                    else:
-                        lines.append(f'{name} 日记录 ' + json.dumps(row, ensure_ascii=False))
+    for name in topics:
+        metric = metrics.TOPICS.get(name)
+        if not metric:
+            continue
+        end = metrics.sleep_end(db, today) if index and metric == 'sleep' else today
+        start, end = (end - 6 * metrics.DAY, end) if index else (day, day)
+        detail = not index and not mobile and metric == 'sleep' and day >= str(today - 6 * metrics.DAY)
+        for row in metrics.records(db, metric, start, end, settings, detail=detail):
+            if index:
+                row.pop('apps', None)
+            if mobile:
+                lines.append(_daily_detail(name, row) + ('' if row['complete'] else '（未结算）'))
+            else:
+                lines.append(f'{name} 日记录 ' + json.dumps(row, ensure_ascii=False))
     header = f'{topic} · 最近7个自然日，按日期展开详情（day=YYYY-MM-DD）' if index else f'{topic} · {day} 的上报记录'
     if index and (custom or (not lines and topic not in metrics.TOPICS and topic not in _WEATHER_QUERIES)):
         header = f'{topic} · 自定义记录仅含今天和昨天，快照最多7天（day=YYYY-MM-DD）'
-    if more:
+    if offset + limit < len(lines):
         header += f' · 下一页 offset={offset + limit}'
     if not lines and not offset and topic in _WEATHER_QUERIES:
         return header, '这段时间没有收到位置天气快照，需要手机单独上报。'
-    return header, '\n'.join(lines) or '没有符合条件的上报记录。'
+    return header, '\n'.join(lines[offset : offset + limit]) or '没有符合条件的上报记录。'
 
 
 def phone_query_summary(args):
@@ -132,13 +130,11 @@ def phone_query_summary(args):
         return 'check_phone'
     if args.get('view') == 'live':
         return '实时心率'
-    topic = args.get('topic')
-    if isinstance(topic, str):
-        topic = topic.strip()
-        if topic in _WEATHER_QUERIES:
-            return '位置与天气'
-        if topic in metrics.TOPICS:
-            return metrics.NAMES[metrics.TOPICS[topic]]
-        if topic == '心率步数':
-            return '心率与步数'
+    topic = str(args.get('topic', '')).strip()
+    if topic in _WEATHER_QUERIES:
+        return '位置与天气'
+    if topic in metrics.TOPICS:
+        return metrics.NAMES[metrics.TOPICS[topic]]
+    if topic == '心率步数':
+        return '心率与步数'
     return '使用统计' if args.get('view') == 'stats' else 'check_phone'

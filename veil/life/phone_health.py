@@ -3,6 +3,7 @@
 import re
 from collections import Counter
 from datetime import datetime, timedelta
+from itertools import pairwise
 
 TEXT_SOURCE = '快捷指令文本'
 STAMP = r'\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}'
@@ -61,8 +62,7 @@ def sleep_totals(intervals, samples=(), *, wake_day=None):
         item = _period_totals(group, samples)
         if 'incomplete' in item:
             return item
-        if not wake_day or item['end'][:10] == str(wake_day):
-            options.append(item)
+        options.append(item)
     if not options:
         return {} if wake_day else {'incomplete': '未记录有效睡眠阶段'}
     result = options[0] if len(options) == 1 else dict(incomplete='多段睡眠，请确认主睡眠', choices=options)
@@ -79,7 +79,7 @@ def sleep_totals(intervals, samples=(), *, wake_day=None):
 def _period_totals(edges, samples):
     active, seconds = Counter(), Counter()
     previous = None
-    asleep, waking = [], []
+    asleep = []
     for at, stage, change in sorted(edges):
         if previous is not None and at > previous and active:
             labels = set(active) - {'Asleep'} or {'Asleep'}
@@ -87,11 +87,8 @@ def _period_totals(edges, samples):
                 return {'incomplete': '睡眠阶段冲突'}
             label = labels.pop()
             seconds[label] += (at - previous).total_seconds()
-            runs = waking if label == 'Awake' else asleep
-            if runs and runs[-1][1] == previous:
-                runs[-1] = (runs[-1][0], at)
-            else:
-                runs.append((previous, at))
+            if label != 'Awake':
+                asleep.append((previous, at))
         active[stage] += change
         if not active[stage]:
             del active[stage]
@@ -109,7 +106,7 @@ def _period_totals(edges, samples):
         awake=seconds['Awake'],
     )
     # Only awake runs bracketed by recorded sleep count as night awakenings.
-    middle = [(end - start).total_seconds() for start, end in waking if first < start and end < last]
+    middle = [(right - left).total_seconds() for (_, left), (right, _) in pairwise(asleep) if right > left]
     if middle or seconds.keys() & {'Core', 'Deep', 'REM'}:
         info.update(awakenings=len(middle), night_awake=sum(middle), longest_awake=max(middle, default=0))
     values = [v for at, v in samples if any(left <= at < right for left, right in asleep)]
@@ -140,13 +137,6 @@ def text_sleep(content, samples=(), *, wake_day=None):
         return {'incomplete': '睡眠阶段时间无效'}
 
 
-def shortcut_sleep(content, samples=()):
-    info = text_sleep(content, samples)
-    if 'end' not in info and 'choices' not in info:
-        return None
-    return info.get('choices', [info])[-1]['end'][:10], info
-
-
 def day_header(content):
     fields = content.split('；')
     source = next((v.partition('：')[2].strip() for v in fields if v.startswith('日结来源：')), '')
@@ -164,15 +154,8 @@ def day_header(content):
     return source, observed, '；'.join(v for v in fields if not v.startswith(('日结来源：', '采集时间：')))
 
 
-def snapshot_measurements(label, content, at, sleep=None):
+def snapshot_measurements(content, at):
     observed = datetime.fromtimestamp(at).astimezone()
-    if label == '睡眠':
-        if parsed := sleep or shortcut_sleep(content):
-            day, body = parsed
-            if any(instant(seg[1]).timestamp() > at + 60 for seg in body['segments']):
-                raise ValueError('睡眠时间不能晚于采集时间')
-            yield 'sleep', day, TEXT_SOURCE, observed.isoformat(), 'choices' not in body, body
-        return
     source = TEXT_SOURCE
     if '日结来源：' in content:
         source, observed, content = day_header(content)
@@ -216,49 +199,31 @@ def snapshot_measurements(label, content, at, sleep=None):
         yield 'heart', str(measured.date()), source, measured.isoformat(), False, body
 
 
-def snapshot_lines(lines, event_names):
-    """Normalize Shortcut text. A raw sample is never a fallback detail."""
-    sections = []
-    for line in lines:
-        line = line.strip()
-        if line.startswith('快照 '):
-            sections.append([line])
-        elif line:
-            if not sections or line.partition(' ')[0] in event_names or re.match(r'\d{4}-\d\d-\d\dT.*\|', line):
-                raise ValueError('请将快照和普通活动分批上报')
-            sections[-1].append(line)
-    for section in sections:
-        title, *rest = section
-        sleep = None
-        if title.split()[:2] == ['快照', '睡眠']:
-            marker = next((i for i, item in enumerate(rest) if item.startswith('睡眠心率样本')), None)
-            if marker is not None:
-                samples = []
-                for item in [rest[marker].removeprefix('睡眠心率样本').strip(' ：:'), *rest[marker + 1 :]]:
-                    if item:
-                        match = SAMPLE.fullmatch(item)
-                        if not match:
-                            raise ValueError('睡眠心率样本格式错误')
-                        samples.append(
-                            (
-                                datetime.strptime(match[1], DATE).astimezone(),
-                                number(float(match[2]), ceiling=1000, allow_zero=False),
-                            )
-                        )
-                rest = rest[:marker]
-                sleep = shortcut_sleep('；'.join([title, *rest]), samples)
-                hr = sleep[1].get('sleep_hr') if sleep else None
-                rest.append(
-                    (
-                        f'睡眠心率：{hr["min"]:g}–{hr["max"]:g} 次/分（{hr["count"]} 个睡着时样本）'
-                        if hr
-                        else '睡眠心率：暂无可匹配的样本'
-                    )
-                )
-        result = title + ' ' + '；'.join(rest)
-        if '睡眠心率样本' in result or re.search(r'\d{1,2}:\d\d\s*\|', result):
-            raise ValueError('样本必须单独列在睡眠心率样本之后')
-        yield result.strip(), sleep
+def snapshot(label, content, at):
+    """Remove raw pulse samples before handing a snapshot to either store."""
+    if label != '睡眠':
+        return label, list(snapshot_measurements(content, at)), content
+    content, marker, raw = content.partition('睡眠心率样本')
+    samples = []
+    for item in filter(None, raw.strip(' ：:；').split('；')):
+        match = SAMPLE.fullmatch(item)
+        if not match:
+            raise ValueError('睡眠心率样本格式错误')
+        bpm = number(float(match[2]), ceiling=1000, allow_zero=False)
+        samples.append((datetime.strptime(match[1], DATE).astimezone(), bpm))
+    body = text_sleep(content, samples)
+    items = []
+    if body.get('segments'):
+        if any(instant(seg[1]).timestamp() > at + 60 for seg in body['segments']):
+            raise ValueError('睡眠时间不能晚于采集时间')
+        day = body.get('choices', [body])[-1]['end'][:10]
+        observed = datetime.fromtimestamp(at).astimezone().isoformat()
+        items.append(('sleep', day, TEXT_SOURCE, observed, 'choices' not in body, body))
+    if marker:
+        hr = body.get('sleep_hr')
+        detail = f'{hr["min"]:g}–{hr["max"]:g} 次/分（{hr["count"]} 个睡着时样本）' if hr else '暂无可匹配的样本'
+        content = content.rstrip('；') + '；睡眠心率：' + detail
+    return label, items, content
 
 
 def select_period(body, start, end=None):
@@ -293,9 +258,9 @@ def merge_sleep(previous, old_segments, current, segments):
         )
         # Only a same-span coarse replay can be discarded without seeing the original stages.
         same_span = all(current[k] == previous[k] for k in ('start', 'end'))
-        if same_span and previous.get('night_awake') and len(current['stages']) == 1:
-            if current['stages'].keys() <= previous['stages'].keys():
-                return None
+        coarse = len(current['stages']) == 1 and current['stages'].keys() <= previous.get('stages', {}).keys()
+        if same_span and previous.get('night_awake') and coarse:
+            return None
         if clipped and segments and old_segments and all(
             any(k == stage and instant(left) <= instant(a) and instant(b) <= instant(right)
                 for left, right, k in old_segments)

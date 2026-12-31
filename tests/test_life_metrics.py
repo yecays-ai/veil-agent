@@ -57,7 +57,7 @@ class MetricsGatewayTests(unittest.TestCase):
 
     def dismiss_current(self):
         pending = self.rule()['due_items'][0]
-        return self.admin('care', op='followup', followup_status='dismiss', version=pending['version'])
+        return self.admin('care', op='followup', followup_status='dismiss', care_id=pending['id'])
 
     def daily(self, metric, day, value, *, source='apple_health', complete=True):
         unit = {'steps': 'count', 'heart': 'bpm'}[metric]
@@ -86,6 +86,9 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertNotIn('步数', detail)
         self.assertIn('最近心率：72', self.history('心率'))
         self.assertNotIn('57–88', self.history('心率'))
+        self.admin('metrics_delete', metric='heart')
+        self.assertNotIn('57–88', self.history('睡眠', 'today'))
+        self.assertIn('虚构睡眠段 28', self.history('睡眠', 'today'))
         self.report(400, event='快照 睡眠 ' + 'x' * 4097)
         self.report(event='快照 睡眠 updated')
         self.assertNotIn('虚构睡眠段', self.history('睡眠', 'today'))
@@ -140,7 +143,7 @@ class MetricsGatewayTests(unittest.TestCase):
         event = f'{(self.now - timedelta(minutes=5)).isoformat()}|位置 32,120'
         self.report(event=event)
         for action in ('clear', 'disable'):
-            with patch('veil.phone_activity._save', side_effect=OSError('fixture')):
+            with patch('veil.life.life_metrics.save', side_effect=OSError('fixture')):
                 self.admin(action, 500)
             self.assertEqual(self.metrics('steps')['current']['total'], 0)
             self.assertIn('32.000000', self.history('位置'))
@@ -197,6 +200,7 @@ class MetricsGatewayTests(unittest.TestCase):
     def test_heart_merges_in_either_order_and_pause_is_visible_to_peter(self):
         self.admin('metrics_settings', enabled=['heart'])
         row = self.daily('heart', '2026-11-29', dict(min=51, max=83))
+        self.report(400, metrics=dict(row, value=dict(min=83, max=51)))
         self.report(400, metrics=dict(row, value=dict(min=51, latest=79)))
         self.report(400, metrics=dict(row, value=dict(min=51, max=83, latest=99)))
         for hour in (10, 9):
@@ -269,10 +273,13 @@ class MetricsGatewayTests(unittest.TestCase):
             self.assertNotIn('commitment due', life_care.wake_hint(self.root, self.now))
         item = self.admin('care', op='followup', followup_status='active')['due_items'][0]
         self.admin('care', op='followup', followup_status='paused')
+        self.admin('care', op='followup', followup_status='active')
+        self.admin('care', 400, op='followup', followup_status='dismiss', care_id=item['id'])
+        self.admin('care', op='followup', followup_status='paused')
         self.now += timedelta(minutes=1)
         self.report(metrics=night(self.now, 480))
         self.assertNotIn('due_items', self.rule())
-        self.admin('care', 400, op='followup', followup_status='dismiss', version=item['version'])
+        self.admin('care', 400, op='followup', followup_status='dismiss', care_id=item['id'])
         self.admin('metrics_settings', enabled=[])
         self.assertFalse(life_care.wake_hint(self.root, self.now))
         self.assertEqual(self.metrics('sleep')['current']['mean_seconds'], 28800)
@@ -292,7 +299,7 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertIn('review', hint)
         old = self.rule()['due_items'][0]
         self.report(metrics=night(self.now, 480))
-        for change in [dict(followup_status='completed'), dict(followup_status='dismiss', version=old['version'])]:
+        for change in [dict(followup_status='completed'), dict(followup_status='dismiss', care_id=old['id'])]:
             self.admin('care', 400, op='followup', **change)
         self.assertEqual(self.rule()['due_items'][0]['reason'], 'review')
 
@@ -695,10 +702,7 @@ class MetricsGatewayTests(unittest.TestCase):
         first = self.rule()['due_items'][0]
         self.now += timedelta(days=3650)
         self.report(metrics=[night(start + timedelta(days=i), 300) for i in range(1, 101)])
-        with life_metrics.database(self.root, write=True) as db:
-            _, items, _, rows = life_care.evaluate(db, self.now)
-            self.assertEqual(items, [first])
-            self.assertFalse(rows)
+        self.assertEqual(self.rule()['due_items'], [first])
         self.report(metrics=night(start + timedelta(days=30), 480, observed_at=self.now.isoformat()))
         self.assertNotIn('due_items', self.rule())
 
@@ -1220,8 +1224,13 @@ class MetricsGatewayTests(unittest.TestCase):
     def test_pause_and_partial_delete_do_not_join_or_block_other_metrics(self):
         self.admin('metrics_settings', enabled=['steps', 'heart', 'usage'], apps=True)
         self.report(event='打开 阅读')
+        self.admin('pwa_view', session='abandoned', view='chat', at=self.now.timestamp())
         self.now += timedelta(minutes=5)
-        self.admin('metrics_settings', paused=True)
+        self.admin('pwa_view', session='active-page', view='app', at=self.now.timestamp())
+        self.now += timedelta(seconds=10)
+        self.admin('metrics_settings', paused=True, session='active-page')
+        stats = self.admin('stats')['stats']
+        self.assertEqual((stats['chat_seconds'], stats['veil_seconds']), (0, 10))
         self.now += timedelta(hours=3)
         self.admin('metrics_settings', paused=False)
         self.now += timedelta(minutes=5)
@@ -1434,7 +1443,7 @@ class CareFlowTests(unittest.TestCase):
         rows = [r for r in self.chat.store.read(self.chat.path) if r.get('care_refs')]
         self.assertEqual(len(rows), 1, rule)
         self.assertEqual(rule['last']['message_id'], rows[0]['message_id'])
-        self.assertEqual(len(set(rows[0]['care_ids'])), 2)
+        self.assertEqual(len(set(rows[0]['care_refs'])), 2)
         self.assertCountEqual(rule['last']['reasons'], ['short_sleep', 'review'])
         ack = dict(action='followup', followup_status='completed', care_id=rows[0]['message_id'])
         self.assertIn('acknowledged', life_care.manage(self.root, ack, self.now)['last'])

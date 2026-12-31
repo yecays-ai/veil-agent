@@ -10,7 +10,7 @@ const endpoint = "/api/mobile/activity";
 type Info = {
   settings: { enabled: Metric[]; paused: boolean; apps: boolean; care: boolean; from?: Partial<Record<Metric,string>> };
   rule?: { cancelled?: boolean; paused?: boolean; enabled: boolean; nights?: number; goal_minutes?: number; time?: string; streak?: number;
-    due_items?: {reason:string; waiting?:boolean; version:string; day:string}[]; short_due?: string; review?: string; notified?:boolean; last?: {at:string;message_id:string; revised?:boolean; acknowledged?: string } };
+    due_items?: {reason:string; waiting?:boolean; id:string; day:string}[]; short_due?: string; review?: string; notified?:boolean; last?: {at:string;message_id:string; revised?:boolean; acknowledged?: string } };
 };
 type Values = { mean_seconds?:number; mean?:number; seconds?:number; count?:number; min?:number; max?:number; latest?:number|string; recorded_seconds?:number };
 type Summary = Values & { last_sample?:{bpm:number;day:string;measured_at?:string|null}; awakening_nights?:number; mean_awakenings?:number; mean_awake_seconds?:number; start:string; end:string; valid:number; days:number; missing:string[]; missing_count:number; mean_bedtime?:string; goal_nights?:number; below?:number };
@@ -95,12 +95,12 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
           e.preventDefault();
           const when = new Date(String(new FormData(e.currentTarget).get("at")));
           const version = ((e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value;
-          change("care",{op:"followup",followup_status:version?"snoozed":"scheduled",version:version || undefined,
+          change("care",{op:"followup",followup_status:version?"snoozed":"scheduled",care_id:version,
             snoozed_until:when.toISOString()},version?"本次提醒已延期":"复查时间已保存");
         }}>
           <label>复查日期和时间<input {...field} required name="at" type="datetime-local"/></label>
           <button disabled={busy || !rule.enabled} className={button+" w-full" + " bg-accent text-accent-ink"}>约时间</button>
-          {rule.due_items?.map(item => <button key={item.version} value={item.version} disabled={busy}
+          {rule.due_items?.map(item => <button key={item.id} value={item.id} disabled={busy}
             className={button+" w-full veil-card-strong"}>延期{item.reason==="review"?"本次复查":"本次睡眠不足提醒"}</button>)}
         </form>
       </details>
@@ -118,10 +118,10 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
       <div className="flex flex-wrap gap-2">
         {rule.due_items?.map(item => {
           const label = item.reason === "review" ? "本次复查" : "本次睡眠不足提醒";
-          return <button key={item.version} className={button+" veil-card-strong"} disabled={busy}
+          return <button key={item.id} className={button+" veil-card-strong"} disabled={busy}
             onClick={()=>{
               if (window.confirm("跳过"+item.day+" 的"+label+"？"+(item.waiting?"新数据到达后也不再复查。":"")))
-                change("care",{op:"followup",followup_status:"dismiss",version:item.version},"已跳过"+label);
+                change("care",{op:"followup",followup_status:"dismiss",care_id:item.id},"已跳过"+label);
             }}>{item.waiting?"等待睡眠数据 · ":""}跳过{label}</button>;
         })}
         {([[rule.paused?"active":"paused",rule.paused?"恢复约定":"暂停约定"],["cancelled","停止提醒"]]).map(([state,title])=>
