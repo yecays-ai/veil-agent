@@ -645,8 +645,8 @@ class WaitWhileLanTypesTests(ChatTestCase):
 
         hub2 = self.hub()
         hub2.input_coordinator.enqueue(ChatInput('stuck', None, None, 'id-3', persisted=False))
-        hub2.input_coordinator.set_composing(True)
         with patch('veil.server.input_coordinator.TYPING_MAX_WAIT_SECONDS', 0.15):
+            hub2.input_coordinator.set_composing(True)
             hub2.input_fn()
         self.assertFalse(hub2.is_user_composing())
 
