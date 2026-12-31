@@ -156,6 +156,24 @@ asyncio.run(run())
                                          mcp_visibility=(chat.tool_groups, chat.turn.expanded_groups))
         self.assertEqual({s['function']['name'] for s in children}, {*chosen, 'expand_capability'})
 
+    def test_live_catalog_refreshes_without_restarting_worker(self):
+        config = self.config(permission='direct')
+        config['services'][0]['args'] = [str(FIXTURE), '--change-catalog']
+        self.manager.save(config)
+        self.await_status('connected')
+        worker = self.manager._link('echo').worker
+        self.assertIn('echo', self.manager.view()['services'][0]['tools'])
+        self.assertEqual(self.manager.invoke('mcp__echo__change_catalog', {}, None)[:2], ('changed', '成功'))
+        deadline = time.monotonic() + 5
+        while 'new_tool' not in self.manager.view()['services'][0]['tools'] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        names = {s['function']['name'] for s in self.manager.schemas()}
+        self.assertIn('mcp__echo__new_tool', names)
+        self.assertNotIn('mcp__echo__echo', names)
+        self.assertIs(self.manager._link('echo').worker, worker)
+        self.assertEqual(self.manager.invoke('mcp__echo__new_tool', {}, None)[:2], ('new tool', '成功'))
+        self.assertEqual(self.manager.invoke('mcp__echo__echo', {'text': 'old'}, None)[1], '被拒绝')
+
     def test_discovery_call_and_switches(self):
         self.manager.save(self.config())
         self.await_status('connected')

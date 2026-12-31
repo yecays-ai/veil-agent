@@ -163,11 +163,19 @@ class StdioWorker:
                 env = {**(env or {}), '__PYVENV_LAUNCHER__': sys.executable}
             self.stderr_tail = _StderrTail()
             params = StdioServerParameters(command=cmd, args=args, cwd=self.service['cwd'], env=env)
-            async with stdio_client(params, errlog=self.stderr_tail.sink) as (read, write), ClientSession(read, write) as session:
-                async with asyncio.timeout(self.start_timeout or START_TIMEOUT):
-                    init = await session.initialize()
-                    self.observer_url = _local_observer_url(
-                        getattr(init, 'instructions', None) if self.service.get('managed') == 'nowhere' else None)
+            refresh_pending = False
+
+            async def on_message(message):
+                nonlocal refresh_pending
+                if (isinstance(message, types.ServerNotification)
+                        and isinstance(message.root, types.ToolListChangedNotification) and not refresh_pending):
+                    refresh_pending = True
+                    self.jobs.put_nowait(None)
+
+            async with stdio_client(params, errlog=self.stderr_tail.sink) as (read, write), ClientSession(
+                read, write, message_handler=on_message
+            ) as session:
+                async def refresh_tools():
                     page = await session.list_tools()
                     tools = list(page.tools)
                     cursors = set()
@@ -178,13 +186,19 @@ class StdioWorker:
                         page = await session.list_tools(params=types.PaginatedRequestParams(cursor=cursor))
                         tools.extend(page.tools)
                     self.tools = tools
+
+                async with asyncio.timeout(self.start_timeout or START_TIMEOUT):
+                    init = await session.initialize()
+                    self.observer_url = _local_observer_url(
+                        getattr(init, 'instructions', None) if self.service.get('managed') == 'nowhere' else None)
+                    await refresh_tools()
                 self.ready.set_result(True)
                 if self.closing.is_set():
                     return
                 missed_pings = 0
                 while True:
                     try:
-                        name, args, reply = await asyncio.wait_for(self.jobs.get(), timeout=2)
+                        job = await asyncio.wait_for(self.jobs.get(), timeout=2)
                     except TimeoutError:
                         try:
                             async with asyncio.timeout(5):
@@ -195,6 +209,12 @@ class StdioWorker:
                             if missed_pings >= 3:
                                 raise RuntimeError('MCP 服务连续三次未回应连接探测。') from None
                         continue
+                    if job is None:
+                        refresh_pending = False
+                        async with asyncio.timeout(self.call_timeout or CALL_TIMEOUT):
+                            await refresh_tools()
+                        continue
+                    name, args, reply = job
                     if self.closing.is_set() or not reply.set_running_or_notify_cancel():
                         continue
                     try:

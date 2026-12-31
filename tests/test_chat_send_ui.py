@@ -181,6 +181,62 @@ class ChatSendUITests(unittest.TestCase):
 
         fixture.run_loop(scenario)
 
+    def test_phone_approval_executes_real_local_mcp_and_reports_outcome(self):
+        import sys
+        import time
+
+        from tests.chat_fixture import write_character
+        from veil.tools.tool_facts import unresolved_foreground_actions
+
+        fixture, token = self.chat_fixture()
+        fixture.cfg = write_character(fixture.store.root.parent, input_tokens=32000, output_tokens=1000,
+                                      config='[tools]\nenabled=true\nmax_steps=5')
+        root = fixture.store.root.parent
+        script = ROOT / 'tests/fixtures/mcp_echo_server.py'
+        cases = [('declined', '拒绝', '--write-and-return'), ('written', '同意', '--write-and-return'),
+                 ('uncertain', '同意', '--write-and-error')]
+
+        def scenario(_):
+            self.assertTrue(fixture.wait(lambda: fixture.hub.ready and not fixture.hub.busy))
+            chat = fixture.hub.chat
+            manager = chat.mcp_services
+            manager.save({'enabled': True, 'services': [
+                {'id': sid, 'command': sys.executable, 'args': [str(script), flag, str(root / sid)],
+                 'cwd': None, 'enabled': True, 'permission': 'ask'} for sid, _, flag in cases]})
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if len(manager.schemas()) == 6:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len(manager.schemas()), 6)
+            with chat_browser(fixture, token) as (browser, port, expect):
+                phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+                open_phone_chat(phone, port, token)
+                draft = phone.get_by_placeholder('和 ', exact=False)
+                for sid, answer, _flag in cases:
+                    name = f'mcp__{sid}__slow'
+                    fixture.model.side_effect = [(_tool_message((sid, name, {})), 80, 20, 0),
+                                                 (_text_message(f'Finished {sid}'), 80, 20, 0)]
+                    draft.fill(f'Run {sid} fixture')
+                    phone.get_by_role('button', name='发送', exact=True).tap()
+                    card = phone.locator('button.veil-transaction-card').filter(has_text=f'MCP 服务 {sid}')
+                    expect(card).to_be_visible(timeout=15000)
+                    self.assertFalse((root / sid).exists())
+                    card.tap()
+                    phone.get_by_role('dialog', name='授权申请').get_by_role('button', name=answer, exact=True).tap()
+                    expect(phone.get_by_text(f'Finished {sid}', exact=True)).to_be_visible(timeout=15000)
+                    if answer == '拒绝':
+                        self.assertFalse((root / sid).exists())
+                    else:
+                        self.assertEqual((root / sid).read_text(), 'once\n')
+                    self.assertTrue(fixture.wait(lambda: not fixture.hub.busy))
+                    ledger = [r for r in fixture.store.read('test/tools.jsonl') if r.get('tool') == name]
+                    self.assertEqual(ledger[-1]['state'], {'declined': '被拒绝', 'written': '成功', 'uncertain': '结果未知'}[sid])
+                self.assertEqual([r['tool'] for r in unresolved_foreground_actions(fixture.store, 'test')],
+                                 ['mcp__uncertain__slow'])
+
+        fixture.run_loop(scenario)
+
     def test_phone_new_conversation_can_queue_while_replying(self):
         fixture, token, _ = self.paired_chat()
         chat = fixture.hub.chat

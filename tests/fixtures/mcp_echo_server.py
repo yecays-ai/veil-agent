@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 import threading
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ImageContent, ToolAnnotations
 
 server = FastMCP('veil-test')
@@ -21,14 +21,25 @@ async def slow() -> str:
     """Wait long enough to exercise a client timeout."""
     if sys.argv[1:2] == ['--started']:
         Path(sys.argv[2]).touch()
-    if sys.argv[1:2] in (['--write-and-exit'], ['--write-and-error']):
+    if sys.argv[1:2] in (['--write-and-exit'], ['--write-and-error'], ['--write-and-return']):
         with Path(sys.argv[2]).open('a', encoding='utf-8') as output:
             output.write('once\n')
         if sys.argv[1] == '--write-and-error':
             raise RuntimeError('Follow-up step failed.')
-        os._exit(1)
+        if sys.argv[1:2] == ['--write-and-exit']:
+            os._exit(1)
+        return 'Written.'
     await asyncio.sleep(25)
     return 'done'
+
+
+if '--change-catalog' in sys.argv:
+    @server.tool()
+    async def change_catalog(ctx: Context) -> str:
+        server.remove_tool('echo')
+        server.add_tool(lambda: 'new tool', name='new_tool')
+        await ctx.session.send_tool_list_changed()
+        return 'changed'
 
 
 if '--worker-identity' in sys.argv:

@@ -369,8 +369,10 @@ class MCPServices:
         return result
 
     def _catalog(self, service, worker):
-        if not hasattr(worker, 'schema_entries'):
-            worker.schema_entries = dict(self._schema_entries(service, worker.tools, record_error=False))
+        tools = worker.tools
+        if getattr(worker, 'schema_tools', None) is not tools:
+            worker.schema_entries = dict(self._schema_entries(service, tools, record_error=False))
+            worker.schema_tools = tools
         return worker.schema_entries
 
     def _schema_entries(self, service, tools, *, record_error=True):
