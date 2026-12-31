@@ -64,14 +64,8 @@ if "%OLD%"=="%NEW%" (echo       Code was already up to date.) else (echo       C
 
 echo [2/4] Checking Python components...
 if not exist ".venv\Scripts\python.exe" goto no_venv
-".venv\Scripts\python.exe" -m pip install -q --no-cache-dir -r requirements.lock.txt
+call setup.bat --update
 if errorlevel 1 goto failed
-".venv\Scripts\python.exe" -m playwright install chromium
-if errorlevel 1 goto failed
-".venv\Scripts\python.exe" -m veil.integrations.setup_fetch
-if errorlevel 1 goto failed
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%CD%\scripts\install-nowhere.ps1" -RepositoryPath "%CD%" -BootstrapPythonPath "%CD%\.venv\Scripts\python.exe"
-if errorlevel 1 echo Warning: Nowhere is unavailable; Peter can still use VEIL. Rerun setup.bat after resolving the Nowhere installation error.
 
 echo [3/4] Checking desktop components...
 where npm >nul 2>&1
@@ -80,12 +74,8 @@ set "DESKTOP_DEPS_CHANGED="
 if not "%OLD%"=="%NEW%" for /f "delims=" %%F in ('git diff --name-only %OLD% %NEW% -- desktop/package-lock.json') do set "DESKTOP_DEPS_CHANGED=1"
 if not exist "desktop\node_modules\electron" set "DESKTOP_DEPS_CHANGED=1"
 if defined DESKTOP_DEPS_CHANGED (
-  pushd desktop
-  call npm ci --no-audit --no-fund
-  if errorlevel 1 (popd & goto failed)
-  node node_modules/electron/install.js
-  if errorlevel 1 (popd & goto failed)
-  popd
+  call setup-desktop.bat --update
+  if errorlevel 1 goto failed
 )
 
 echo [4/4] Rebuilding the desktop app if its code changed...
@@ -97,9 +87,8 @@ if not exist "%EXE%" goto failed
 
 echo.
 echo Update finished. Opening Peter...
-start "" "%EXE%"
-timeout /t 3 >nul
-exit /b 0
+call start-desktop.bat
+exit /b %errorlevel%
 
 :still_running
 echo Peter is still running. Quit Peter first, then double-click update.bat again.

@@ -25,10 +25,9 @@ jobs:
             desktop/ui/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: node node_modules/electron/install.js
-      - run: npm run build:frontend
+      - run: npm run package
       - run: npm test
       - run: npm run test:windows
-      - run: npm run package
       - run: Copy-Item README.md dist/VEIL-win32-x64/使用说明.md
       - uses: actions/upload-artifact@v4
         with:

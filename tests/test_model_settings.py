@@ -537,6 +537,22 @@ class ModelSettingsTests(unittest.TestCase):
         finally:
             chat.host_turn.owner_host_turn = False
 
+    def test_edit_during_load_cannot_be_overwritten_by_a_stale_save(self):
+        settings = load_character(self.root, 'test').models
+        settings.use('peter', 'builtin:fake')
+        edited = b'{"use":{"peter":"builtin:other"}}'
+        clean = settings._clean
+
+        def edit_while_loading(raw):
+            settings.path.write_bytes(edited)
+            return clean(raw)
+
+        with patch.object(settings, '_clean', edit_while_loading):
+            settings.reload()
+        with self.assertRaises(SettingsConflict):
+            settings.save({'presets': {}})
+        self.assertEqual(settings.path.read_bytes(), edited)
+
     def test_corrupt_existing_config_never_falls_back_or_changes_file(self):
         path = self.root / 'data' / 'test' / 'models.json'
         path.parent.mkdir(parents=True)

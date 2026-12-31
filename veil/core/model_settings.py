@@ -277,8 +277,14 @@ class ModelSettings:
         return self.path.read_bytes() if self.path.exists() else None
 
     def _load(self):
-        self.data = self._clean(self._read())
-        self._source_bytes = self._current_bytes()
+        try:
+            source = self._current_bytes()
+            raw = {} if source is None else json.loads(source.decode('utf-8'))
+        except (OSError, ValueError):
+            raise SettingsError('模型配置 models.json 无法读取或解析；原文件已保留，请修复后重启。') from None
+        if not isinstance(raw, dict):
+            raise SettingsError('模型配置 models.json 顶层必须是对象；原文件已保留。')
+        self.data, self._source_bytes = self._clean(raw), source
 
     def configuration_revision(self):
         return hashlib.sha256(self._source_bytes or b'').hexdigest()
@@ -296,7 +302,6 @@ class ModelSettings:
                 self._recover()
             self._load()
             self.revision += 1
-        return self.public()
 
     def _env_values(self):
         try:
@@ -340,17 +345,6 @@ class ModelSettings:
         except (OSError, ValueError, KeyError, TypeError):
             self.blocked = True
             raise SettingsError('模型设置上次保存未完成且无法自动恢复；已停止模型请求，请检查磁盘权限并保留配置文件。') from None
-
-    def _read(self):
-        try:
-            val = json.loads(self.path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError, UnicodeError):
-            raise SettingsError('模型配置 models.json 无法读取或解析；原文件已保留，请修复后重启。') from None
-        if not isinstance(val, dict):
-            raise SettingsError('模型配置 models.json 顶层必须是对象；原文件已保留。')
-        return val
 
     def _clean(self, raw):
         for field, kind in (('endpoints', list), ('models', list), ('use', dict), ('limits', dict)):
@@ -748,7 +742,7 @@ class ModelSettings:
             notice = ''
             if choice is None:
                 notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
-            elif not self._key_available(choice[2]):
+            elif not self._key_available(choice[2], env):
                 notice = PLAN_LOGIN if choice[2]['protocol'] == PLAN_PROTOCOL else '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。'
             return {'revision': self.configuration_revision(), 'endpoints': endpoints, 'models': models, 'use': use,
                     'use_explicit': {r: r in self.data['use'] for r in ROLES}, 'migration_notice': notice,
@@ -875,9 +869,7 @@ class ModelSettings:
                 raise SettingsError('这个模型已经不在列表里了。')
             else:
                 use[role] = model_id
-            data = {**self.data, 'use': use}
-            self._write(data)
-            self._publish(data)
+            self._save_files({**self.data, 'use': use}, {}, [])
             choice = None if clear else self.startup_choice(role)
             return choice or (None, None, None)
 

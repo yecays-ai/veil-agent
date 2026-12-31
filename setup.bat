@@ -27,14 +27,15 @@ if errorlevel 1 echo Warning: Nowhere is unavailable; the rest of VEIL setup wil
 if errorlevel 1 goto failed
 ".venv\Scripts\python.exe" -m veil.integrations.setup_fetch
 if errorlevel 1 goto failed
+if /i "%~1"=="--update" exit /b 0
 echo Installed. Follow README.md to add your local persona and .env, then open start.bat.
 pause
 exit /b 0
 :no_python
 echo Python 3.11 or 3.12 is required. See README.md; install Python on your preferred drive.
-pause
+if /i not "%~1"=="--update" pause
 exit /b 1
 :failed
 echo Setup failed. Your local persona and chat data have not been replaced.
-pause
+if /i not "%~1"=="--update" pause
 exit /b 1
