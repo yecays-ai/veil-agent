@@ -108,7 +108,11 @@ class LongTaskStore:
     def pause_guard(self, chat, starting, goal_id=None):
         def suspended():
             bg = chat.bg
-            key = bg.effective_goal if bg else goal_id
+            # Explicit updates validate the target and user pause under the write lock.
+            # A stale ID needs a tool refusal so the model can choose a current goal.
+            if bg and bg.write_goal:
+                return False
+            key = bg.goal_id if bg else goal_id
             if key:
                 task = self.read(key)
                 return not task or task.get('pause_revision') is not None or (

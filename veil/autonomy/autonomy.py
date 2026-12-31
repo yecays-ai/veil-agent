@@ -759,8 +759,6 @@ class AutonomyController:
             raise
         finally:
             try:
-                if ids and not (bg and bg.turn and bg.turn.actual_model):
-                    self._transition_alarms(ids, 'missed', 'wake stopped before model dispatch')
                 self._finish_wake(record, bg, answer, interrupted=interrupted, budget_exhausted=budget_exhausted)
                 if grant and not self.chat.budget.wake_paid_dispatched(self.chat.cfg.id, started_at):
                     pending_approvals.release_unsent_budget_grant(started_at)
@@ -770,6 +768,8 @@ class AutonomyController:
             if not self.rows or self.rows[-1].get('started_at') != started_at:
                 self._append(record)
             self.active_path.unlink(missing_ok=True)
+            if ids and not (bg and bg.turn and bg.turn.actual_model):
+                self._transition_alarms(ids, 'missed', 'wake stopped before model dispatch')
 
     def _finish_wake(self, record, bg, answer, *, interrupted=False, budget_exhausted=False):
         started_at = record['started_at']

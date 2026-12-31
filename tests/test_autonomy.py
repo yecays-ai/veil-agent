@@ -2111,6 +2111,19 @@ daily_budget_cny = "2"
         self.assertEqual(tasks.read()['status'], 'paused')
         self.assertIn('Watch the moon', self.chat.thoughts.invoke(dict(action='list'))[0], self.controller.rows[-1])
 
+    def test_stale_update_returns_feedback_and_allows_reselection(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        self.activity.set(True)
+        self.model.side_effect = [
+            (_tool_message(('old', 'quest_update', dict(action='update', task_id='stale', next_step='Read'))), 20, 5, 0),
+            (_tool_message(('list', 'quest_check', dict(action='current'))), 20, 5, 0),
+            (_text_message('Done'), 20, 5, 0)]
+        runner = AutonomyController(chat, self.hub)
+        runner.run()
+        self.assertIn('does not exist', self.model.call_args_list[1].args[0][-1]['content'])
+        self.assertEqual([row['state'] for row in runner.rows[-1]['tools']], ['被拒绝', '成功'])
+
     def test_pausing_a_during_an_explicit_update_of_b_keeps_b_running(self):
         from veil.life.life_records import desktop_records, edit_desktop_record
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
