@@ -68,6 +68,7 @@ from veil.tools.tool_activity import (
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
 PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
+OMITTED_SUCCESS = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
 _UNTRUSTED_END = re.compile(
     r'</(untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|host_output|web_history|tool_history|subagent)'
@@ -761,7 +762,7 @@ class TurnContext:
         if execution.state == '待确认':
             msg['content'] = 'The tool requested confirmation. Its response was omitted.'
         elif execution.state == '成功':
-            msg['content'] = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
+            msg['content'] = OMITTED_SUCCESS
         else:
             msg['content'] = OMITTED_RESULT
         if hint:

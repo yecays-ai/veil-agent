@@ -1175,6 +1175,37 @@ max_result_bytes = 200
         self.assertEqual(forwarded[1], 'hash')
         self.assertEqual([r.get('result_state') for r in chat.turn.tool_summaries], ['已截断', None, None])
 
+    def test_three_large_pages_keep_independent_continuations_in_a_tight_window(self):
+        from veil.tools.host_files import read_text_page
+
+        self.cfg.tools.update(max_steps=3, max_result_bytes=30000)
+        calls = []
+        for i in range(3):
+            path = self.root / f'large{i}.txt'
+            path.write_text(str(i) * 30000, encoding='utf-8')
+            calls.append(self.tool_call('read_notes', json.dumps({'path': path.name}), str(i)))
+        seen = []
+
+        def respond(messages, **kwargs):
+            seen.append([m for m in messages if m['role'] == 'tool'])
+            reply = self.message(calls) if len(seen) == 1 else self.message(content='Done.')
+            return reply, int(request_byte_size(messages, kwargs.get('tools')) * .4), 20, 0
+
+        tools = stub_tools('read_notes')
+        tools.invoke.side_effect = lambda name, args, *a, **kw: (
+            read_text_page(self.root / args['path'], args, 28000), '成功', args['path'])
+        chat = Chat(self.cfg, self.store, self.budget, respond, tools=tools, output=lambda _: None)
+        self.assertEqual(chat.send('read it'), 'Done.')
+        self.assertEqual(tools.invoke.call_count, 3)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual([m['tool_call_id'] for m in seen[1]], ['0', '1', '2'])
+        for i, receipt in enumerate(seen[1]):
+            text = receipt['content']
+            version, offset = text.split('version=')[1].rstrip(']').split('; continue with offset=')
+            self.assertEqual(int(offset), len(text.split('\n')[0]))
+            page = read_text_page(self.root / f'large{i}.txt', {'version': version, 'offset': int(offset)}, 500)
+            self.assertTrue(page.startswith(str(i)))
+
     def test_closing_instruction_does_not_shorten_the_just_fitted_receipt_again(self):
         self.cfg.tools.update(max_steps=2, max_result_bytes=30000)
         first = self.message([self.tool_call('read_notes', '{"path":"large.txt"}', 'read')])

@@ -18,7 +18,7 @@ from veil.chat import processing, reply_text
 from veil.chat import tool_schemas as chat_tools
 from veil.chat.attachment_utils import voice_recording
 from veil.chat.request_context import (
-    OMITTED_RESULT,
+    OMITTED_SUCCESS,
     TurnContext,
     accept_steer,
     assistant_tool_turn,
@@ -612,7 +612,7 @@ class ToolTurn:
             base = self.context.dream_base
             self.context.history_start, self.context.history_count = base, len(self.messages) - base
         self.messages.append(assistant_record)
-        placeholders = [{'role': 'tool', 'tool_call_id': c.id, 'content': OMITTED_RESULT} for c in message.tool_calls]
+        placeholders = [{'role': 'tool', 'tool_call_id': c.id, 'content': OMITTED_SUCCESS} for c in message.tool_calls]
         # Leave room for every remaining receipt and the closing instruction while fitting real results.
         self.context.pending_receipts = placeholders.copy()
         if not self.turn.autonomy and next_offered is None:
