@@ -214,8 +214,11 @@ class StdioWorker:
                         async with asyncio.timeout(self.call_timeout or CALL_TIMEOUT):
                             await refresh_tools()
                         continue
-                    name, args, reply = job
+                    name, args, reply, expected_tool = job
                     if self.closing.is_set() or not reply.set_running_or_notify_cancel():
+                        continue
+                    if expected_tool is not None and expected_tool not in self.tools:
+                        reply.set_exception(RequestNotSent('只读工具目录已改变；调用未发出。'))
                         continue
                     try:
                         async with asyncio.timeout(self.call_timeout or CALL_TIMEOUT):
@@ -277,12 +280,12 @@ class StdioWorker:
             result.fact_status = 'confirmation_required'
         return result
 
-    def call(self, name, args, should_stop=None):
+    def call(self, name, args, should_stop=None, *, expected_tool=None):
         if self.closing.is_set() or not self.loop or (should_stop and should_stop()):
             raise RequestNotSent('MCP 调用未发出。')
         reply = Future()
         try:
-            self.loop.call_soon_threadsafe(self.jobs.put_nowait, (name, args, reply))
+            self.loop.call_soon_threadsafe(self.jobs.put_nowait, (name, args, reply, expected_tool))
         except RuntimeError as exc:
             raise RequestNotSent('MCP 服务已断开，调用未发出。') from exc
         deadline = time.monotonic() + (self.call_timeout or CALL_TIMEOUT) + 3

@@ -66,7 +66,7 @@ class FakeDesktop(BaseHTTPRequestHandler):
             elif self.path == '/api/mcp':
                 value = {'enabled': True, 'revision': 7, 'services': [
                     {'id': 'fixture', 'enabled': True, 'permission': 'ask',
-                     'status': 'connected', 'tools': ['fixture_tool'],
+                     'status': 'connected', 'tools': ['fixture_tool'], 'trusted_reads': {'fixture_tool': 'a' * 40},
                      'command': 'fixture_program', 'args': ['private_fixture'], 'cwd': None}
                 ]}
                 if self.server.observer:
@@ -974,15 +974,18 @@ class MobileLanTest(TestCase):
             self.assertEqual(row['tools'], ['fixture_tool'])
             self.assertNotIn(b'private_fixture', raw)
             self.assertNotIn('command', row)
+            self.assertNotIn('trusted_reads', row)
             switch = {'id': 'fixture', 'enabled': False, 'permission': 'ask'}
             payload = {'enabled': True, 'revision': 7, 'services': [switch]}
             self.assertEqual(self.request(port, path, payload)[0], 200)
             forwarded = calls[-1][2]['services'][0]
             self.assertEqual(forwarded['args'], ['private_fixture'])
+            self.assertEqual(forwarded['trusted_reads'], {'fixture_tool': 'a' * 40})
             self.assertFalse(forwarded['enabled'])
             self.assertEqual(self.request(port, path, {**payload, 'revision': 6})[0], 409)
             for row in ({**switch, 'command': 'not_an_installed_program'},
                         {**switch, 'permission': 'direct'}, {**switch, 'direct_grant': True},
+                        {**switch, 'trusted_reads': {'fixture_tool': 'b' * 40}},
                         {**switch, 'id': 'new'}):
                 self.assertEqual(self.request(port, path, {**payload, 'services': [row]})[0], 400)
                 self.assertEqual(calls[-1][0], 'GET')

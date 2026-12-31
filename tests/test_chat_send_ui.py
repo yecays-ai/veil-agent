@@ -205,10 +205,10 @@ class ChatSendUITests(unittest.TestCase):
                  'cwd': None, 'enabled': True, 'permission': 'ask'} for sid, _, flag in cases]})
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
-                if len(manager.schemas()) == 6:
+                if len(manager.schemas()) == 7:
                     break
                 time.sleep(0.05)
-            self.assertEqual(len(manager.schemas()), 6)
+            self.assertEqual(len(manager.schemas()), 7)
             with chat_browser(fixture, token) as (browser, port, expect):
                 phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
                 open_phone_chat(phone, port, token)
@@ -236,6 +236,40 @@ class ChatSendUITests(unittest.TestCase):
                                  ['mcp__uncertain__slow'])
 
         fixture.run_loop(scenario)
+
+    def test_desktop_owner_trusts_and_revokes_exact_mcp_read(self):
+        import sys
+
+        fixture, token, request = self.paired_chat()
+        chat = fixture.hub.chat
+        fixture._attach_chat(chat)
+        manager = chat.mcp_services
+        manager.save({'enabled': True, 'services': [{
+            'id': 'echo', 'command': sys.executable,
+            'args': [str(ROOT / 'tests/fixtures/mcp_echo_server.py')],
+            'enabled': True, 'permission': 'ask',
+        }]})
+        self.assertTrue(fixture.wait(lambda: bool(manager.schemas()), seconds=15))
+        name = 'mcp__echo__echo'
+        with chat_browser(fixture, token) as (browser, _port, expect):
+            page = desktop_page(browser, request, suffix='?view=mcp&detached=1')
+            grant = page.get_by_role('button', name='确认为可信只读 echo', exact=True)
+            expect(grant).to_be_visible(timeout=15000)
+            page.on('dialog', lambda dialog: dialog.accept())
+            grant.click()
+            revoke = page.get_by_role('button', name='撤销可信只读 echo', exact=True)
+            expect(revoke).to_be_visible(timeout=15000)
+            self.assertTrue(fixture.wait(lambda: manager.permission_for(name) == 'allow', seconds=15))
+            self.assertFalse(manager.needs_checkpoint(name))
+            for _ in range(2):
+                self.assertEqual(manager.invoke(name, {'text': 'hello'}, lambda _: self.fail('Unexpected approval'))[0], 'hello')
+            self.assertTrue(manager.needs_checkpoint('mcp__echo__slow'))
+            revoke.click()
+            self.assertTrue(fixture.wait(lambda: not manager.view()['services'][0].get('trusted_reads'), seconds=15))
+            self.assertTrue(fixture.wait(lambda: bool(manager.schemas()), seconds=15))
+            page.reload()
+            expect(grant).to_be_visible(timeout=15000)
+            self.assertEqual(manager.permission_for(name), 'ask')
 
     def test_phone_new_conversation_can_queue_while_replying(self):
         fixture, token, _ = self.paired_chat()

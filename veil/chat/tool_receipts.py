@@ -239,7 +239,7 @@ class ToolAttempt:
         try:
             execution = tool_dispatch._execute_tool_call(
                 chat, self.call, journal.turn.request_id, self.tag, journal.turn.autonomy, offered, messages=messages,
-                private_browser=self.private_browser, arguments=self.args,
+                private_browser=self.private_browser, arguments=self.args, expected_read_only=self.effect is False,
             )
         except BaseException as exc:
             state = '结果未知' if self.side_effect else '出错'

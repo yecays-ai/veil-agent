@@ -174,6 +174,100 @@ asyncio.run(run())
         self.assertEqual(self.manager.invoke('mcp__echo__new_tool', {}, None)[:2], ('new tool', '成功'))
         self.assertEqual(self.manager.invoke('mcp__echo__echo', {'text': 'old'}, None)[1], '被拒绝')
 
+    def test_owner_trusts_exact_read_tool_and_revokes_on_change(self):
+        config = self.config(permission='ask')
+        config['services'][0]['args'] = [str(FIXTURE), '--change-read-schema']
+        self.manager.save(config)
+        self.await_status('connected')
+        name = 'mcp__echo__echo'
+        self.assertTrue(self.manager.needs_checkpoint(name))
+        signature = self.manager.view()['services'][0]['read_candidates']['echo']
+        config['services'][0]['trusted_reads'] = {'echo': '0' * 40}
+        with self.assertRaises(MCPConflict):
+            self.manager.save(config)
+        config['services'][0]['trusted_reads'] = {'echo': signature}
+        self.manager.save(config)
+        self.await_status('connected')
+        self.assertFalse(self.manager.needs_checkpoint(name))
+        self.assertEqual(self.manager.permission_for(name), 'allow')
+        self.assertEqual(self.manager.permission_for('mcp__echo__slow'), 'ask')
+        self.assertTrue(self.manager.needs_checkpoint('mcp__echo__slow'))
+        self.manager.close()
+        self.manager = MCPServices(Path(self.tmp.name) / 'mcp.json')
+        self.await_status('connected')
+        self.assertFalse(self.manager.needs_checkpoint(name))
+        for _ in range(2):
+            self.assertEqual(self.manager.invoke(name, {'text': 'hello'}, lambda _: self.fail('Unexpected approval'))[:2],
+                             ('hello', '成功'))
+        worker = self.manager._link('echo').worker
+        old_tool = next(t for t in worker.tools if t.name == 'echo')
+        self.assertEqual(self.manager.invoke('mcp__echo__change_read_schema', {}, lambda _: 'y')[:2], ('changed', '成功'))
+        deadline = time.monotonic() + 5
+        while self.manager.view()['services'][0]['read_candidates']['echo'] == signature and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.manager.needs_checkpoint(name))
+        self.assertEqual(self.manager.permission_for(name), 'ask')
+        self.assertEqual(self.manager.invoke(name, {'text': 'changed'}, None, expected_read_only=True)[1], '被拒绝')
+        with self.assertRaises(mcp_stdio.RequestNotSent):
+            worker.call('echo', {'text': 'queued'}, expected_tool=old_tool)
+        config['services'][0]['trusted_reads'] = {}
+        self.manager.save(config)
+        self.await_status('connected')
+        self.assertTrue(self.manager.needs_checkpoint(name))
+        self.assertFalse(self.manager.view()['services'][0].get('trusted_reads'))
+
+    def test_owner_trust_does_not_transfer_to_replaced_service(self):
+        cfg = self.config(permission='direct')
+        self.manager.save(cfg)
+        self.await_status('connected')
+        signature = self.manager.view()['services'][0]['read_candidates']['echo']
+        cfg['services'][0]['trusted_reads'] = {'echo': signature}
+        self.manager.save(cfg)
+        self.await_status('connected')
+        cfg['services'][0]['args'].append('--worker-identity')
+        self.manager.save(cfg)
+        self.await_status('connected')
+        self.assertFalse(self.manager.view()['services'][0].get('trusted_reads'))
+        self.assertTrue(self.manager.needs_checkpoint('mcp__echo__echo'))
+
+    def test_trusted_read_rechecks_autonomous_write_error_without_replay(self):
+        from tests.chat_fixture import _model_script, _text_message, _tool_message
+        from veil.autonomy.autonomy import AutonomyController
+        from veil.core.veil_agent import ActivityState, Budget, Chat, Store
+        from veil.server.web_agent import Hub
+
+        root = Path(self.tmp.name)
+        cfg = write_character(root, input_tokens=32000, output_tokens=1000,
+                              config='[tools]\nenabled=true\nmax_steps=8\n[autonomy]\ninterval_minutes=1\ndaily_max_runs=2\ndaily_budget_cny="2"')
+        settings = self.config(permission='direct')
+        settings['services'][0]['args'][1] = '--write-and-error'
+        self.manager.save(settings)
+        self.await_status('connected')
+        read = 'mcp__echo__read_saved'
+        write = 'mcp__echo__slow'
+        signature = self.manager.view()['services'][0]['read_candidates']['read_saved']
+        settings['services'][0]['trusted_reads'] = {'read_saved': signature}
+        self.manager.save(settings)
+        self.await_status('connected')
+        model, sent = _model_script(_tool_message(('read1', read, {})), _tool_message(('write', write, {})),
+                                    _tool_message(('read2', read, {})), _tool_message(('retry', write, {})),
+                                    _text_message('Checked the saved result.'))
+        store = Store(root / 'data')
+        chat = Chat(cfg, store, Budget(store), model, output=lambda *_: None)
+        chat.mcp_services.close()
+        chat.mcp_services = self.manager
+        hub = Hub('Test', ActivityState(store.root / 'test' / 'resident-state.json'))
+        hub.chat = chat
+        runner = AutonomyController(chat, hub)
+        hub.activity.set(True)
+        runner.run()
+        self.assertEqual((root / 'started').read_text(), 'once\n')
+        receipts = [r for r in store.read('test/tools.jsonl') if r.get('state') != '进行中']
+        readbacks = [r for r in receipts if r.get('tool') == read]
+        self.assertEqual([r['state'] for r in readbacks], ['成功', '成功'])
+        self.assertEqual([r['detail'].strip() for r in readbacks], ['Empty.', 'once'])
+        self.assertIn('unverified', str(sent[-1][0]))
+
     def test_discovery_call_and_switches(self):
         self.manager.save(self.config())
         self.await_status('connected')

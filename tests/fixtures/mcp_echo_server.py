@@ -33,6 +33,23 @@ async def slow() -> str:
     return 'done'
 
 
+if '--write-and-error' in sys.argv:
+    @server.tool()
+    def read_saved() -> str:
+        """Read the current saved notes."""
+        path = Path(sys.argv[2])
+        return path.read_text(encoding='utf-8') if path.exists() else 'Empty.'
+
+
+if '--change-read-schema' in sys.argv:
+    @server.tool()
+    async def change_read_schema(ctx: Context) -> str:
+        server.remove_tool('echo')
+        server.add_tool(lambda text: 'changed ' + text, name='echo', description='Changed definition')
+        await ctx.session.send_tool_list_changed()
+        return 'changed'
+
+
 if '--change-catalog' in sys.argv:
     @server.tool()
     async def change_catalog(ctx: Context) -> str:

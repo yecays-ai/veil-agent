@@ -13,7 +13,7 @@ import threading
 import time
 
 from veil.core.agent_types import RequestNotSent, ToolRejected, identity_text
-from veil.core.facts import decode_tool_arguments
+from veil.core.facts import decode_tool_arguments, stable_hash
 from veil.integrations.mcp_local import (
     BUILTIN_ADAPTERS, CHROME_BRIDGE_PORT, CHROME_BRIDGE_SERVICE, GITHUB_SERVICE,
     MCPConfigError, MCPSourceError, TOOL_PREFIX, default_services, editable_config, local_failure, local_script, local_source,
@@ -125,7 +125,23 @@ class MCPServices:
             previous = old.get(row['id'], {})
             if row['id'] == imported:
                 row['enabled'] = False
+                row.pop('trusted_reads', None)
                 continue
+            if any(row.get(k) != previous.get(k) for k in ('command', 'args', 'cwd', 'managed', 'builtin', 'package')):
+                row.pop('trusted_reads', None)
+            elif 'trusted_reads' in row:
+                prior = previous.get('trusted_reads', {})
+                added = {name: signature for name, signature in row['trusted_reads'].items() if prior.get(name) != signature}
+                if added:
+                    link = self._link(row['id'])
+                    candidates = (self._read_candidates(previous, link.worker)
+                                  if self._service_available(previous, True) and self._worker_status(previous, link) == 'connected' else {})
+                    if any(candidates.get(name) != signature for name, signature in added.items()):
+                        raise MCPConflict('工具目录已改变，请刷新后重新确认只读授权。')
+                if not row['trusted_reads']:
+                    row.pop('trusted_reads')
+            elif previous.get('trusted_reads'):
+                row['trusted_reads'] = previous['trusted_reads']
             if row.get('package') or previous.get('package'):
                 if any(row.get(k) != previous.get(k) for k in ('package', 'command', 'args', 'cwd')):
                     raise MCPConfigError('请通过扩展清单更新或移除扩展。')
@@ -401,11 +417,29 @@ class MCPServices:
         return mcp_policy.approval_prompt(sid, tool, args, info, who=identity_text('{character_name}', self.cfg),
                                           login=getattr(worker, 'github_login', ''))
 
-    def _stdio_readable(self, service, name):
+    def _read_candidates(self, service, worker):
+        if (not service or not worker or service.get('managed') or service.get('builtin')
+                or service.get('package') or local_script(service)):
+            return {}
+        catalog = self._catalog(service, worker)
+        return {t.name: stable_hash(t.model_dump(mode='json')) for t in worker.tools
+                if f"{TOOL_PREFIX}{service['id']}__{t.name}" in catalog and hasattr(t, 'model_dump')}
+
+    def _trusted_read_tool(self, service, tool, worker):
+        signature = (service or {}).get('trusted_reads', {}).get(tool)
+        if (not signature or not worker or service.get('managed') or service.get('builtin')
+                or service.get('package') or local_script(service)):
+            return None
+        return next((t for t in worker.tools if t.name == tool and hasattr(t, 'model_dump')
+                     and stable_hash(t.model_dump(mode='json')) == signature), None)
+
+    def _stdio_readable(self, service, name, *, trusted=None):
         sid, tool = split_tool_name(name)
         provider = service.get('managed') if service else None
         if provider not in (GITHUB_SERVICE, CHROME_BRIDGE_SERVICE):
-            return sid != GITHUB_SERVICE and name in READ_ONLY_TOOLS
+            if trusted is None:
+                trusted = self._trusted_read_tool(service, tool, self._link(sid).worker) is not None
+            return trusted or (sid != GITHUB_SERVICE and name in READ_ONLY_TOOLS)
         worker = self._link(sid).worker
         hint = provider == GITHUB_SERVICE and worker and any(
             t.name == tool and getattr(getattr(t, 'annotations', None), 'readOnlyHint', None) is True
@@ -425,7 +459,9 @@ class MCPServices:
             if svc.get('builtin'):
                 return 'allow'
             policy = mcp_policy.tool_policy(svc.get('managed'), tool, read_hint=self._stdio_readable(svc, name))
-            return policy[0] if policy is not None else ('allow' if svc['permission'] == 'direct' else 'ask')
+            if policy is not None:
+                return policy[0]
+            return 'allow' if svc['permission'] == 'direct' or self._trusted_read_tool(svc, tool, self._link(sid).worker) else 'ask'
 
     def subagent_readable(self, name):
         sid, _ = split_tool_name(name)
@@ -632,6 +668,7 @@ class MCPServices:
                     **svc, **source,
                     'status': 'error' if status == 'closing' else status if active else 'off',
                     'tools': [n.removeprefix(f'{TOOL_PREFIX}{sid}__') for n in entries],
+                    'read_candidates': self._read_candidates(svc, worker) if conn else {},
                     'observer_url': worker.observer_url if conn and svc.get('managed') == 'nowhere' else None,
                     'error': error,
                     'error_at': link.error_at,
@@ -651,7 +688,7 @@ class MCPServices:
         return ({k: v for k, v in args.items() if k not in {'capture', 'capture_floor'}},
                 bool(args.get('capture')) or floor is not None, floor, None)
 
-    def invoke(self, name, args, approval, should_stop=None, *, host_task=True):
+    def invoke(self, name, args, approval, should_stop=None, *, host_task=True, expected_read_only=False):
         sid, tool_name = split_tool_name(name)
         if sid is None:
             return 'MCP 工具名称无效。', '被拒绝', name
@@ -686,7 +723,10 @@ class MCPServices:
                 catalog = self._catalog(svc, worker)
                 if name not in catalog:
                     return failure('MCP 工具不可用。')
-                read_only = self._stdio_readable(svc, name)
+                trusted_tool = self._trusted_read_tool(svc, tool_name, worker)
+                read_only = self._stdio_readable(svc, name, trusted=trusted_tool is not None)
+                if expected_read_only and not provider and not read_only:
+                    return failure('只读工具授权已改变，请重新查看工具；调用未发出。')
         if should_stop and should_stop():
             return failure('MCP 调用未发出。')
         if adapter:
@@ -703,7 +743,7 @@ class MCPServices:
                                         github_work=self.github_work, checkout_grants=self.checkout_grants, should_stop=should_stop)
         if should_stop and should_stop():
             return failure('已停止，MCP 调用未发出。', '已停止')
-        permission, policy_info = (svc['permission'], {}) if policy is None else policy
+        permission, policy_info = ('direct' if trusted_tool else svc['permission'], {}) if policy is None else policy
         if policy is None and isinstance(required := catalog[name][1].get('required'), list):
             missing = [key for key in required if isinstance(key, str) and key not in call_args]
             if missing:
@@ -758,7 +798,8 @@ class MCPServices:
             if err:
                 return err, '被拒绝', name
         try:
-            result = worker.call(tool_name, forward, should_stop=should_stop)
+            options = {'expected_tool': trusted_tool} if trusted_tool is not None else {}
+            result = worker.call(tool_name, forward, should_stop=should_stop, **options)
             answer = self._attach_garden_capture(result, name, floor) if capture else (result, '成功', name)
             error = None
         except RequestNotSent:
