@@ -77,6 +77,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
 
   const tray = useRef(false);
   const locateSeq = useRef(0);
+  const quoteRefresh = useRef(0);
   const client = useRef(crypto.randomUUID());
   const seq = useRef(0);
   const composing = useRef<boolean | undefined>(false);
@@ -112,14 +113,19 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     if (events.some((e) => e.message_id?.startsWith("approval:"))) void refreshApprovals();
     if (!events.length || events.some((e) => e.kind === "reset")) {
       ++locateSeq.current;
+      const revision = ++quoteRefresh.current;
       const selected = draft.currentQuote.current;
       if (events.length) setQuote(null);
       else if (selected) {
         const refresh = (row?: ChatMessage) => setQuote((old) =>
-          old?.selection !== selected.selection ? old : row ? { ...old, content: previewChatText(row.content) } : null);
+          revision !== quoteRefresh.current || old?.selection !== selected.selection
+            ? old : row ? { ...old, content: previewChatText(row.content) } : null);
         void fetchArchive(new URLSearchParams({ id: selected.id })).then(
           ({ items }) => refresh(items.find((row) => row.id === selected.id)),
-          (error) => error.status === 404 ? refresh() : fail(error),
+          (error) => {
+            if (revision === quoteRefresh.current && draft.currentQuote.current?.selection === selected.selection)
+              error.status === 404 ? refresh() : fail(error);
+          },
         );
       }
       setArchiveContext(null);
@@ -127,6 +133,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
       return;
     }
     for (const e of events.filter(changesQuote)) {
+      if (draft.currentQuote.current?.id === e.message_id) ++quoteRefresh.current;
       setQuote((old) => {
         if (!old || old.id !== e.message_id) return old;
         return e.edited ? { ...old, content: previewChatText(e.text) } : null;
@@ -145,7 +152,9 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
       if (!(event.target instanceof HTMLElement && event.target.matches("[data-chat-draft]"))) return update();
       if (event.type === "compositionstart") ime.current = true;
       if (event.type === "compositionend" || event.type === "focusout") ime.current = false;
-      syncComposing(undefined, "input");
+      const active = composerPresence();
+      if (!active && composing.current === false && (event.type === "pointerdown" || event.type === "focusin")) return;
+      syncComposing(active, "input");
     };
     const timer = setInterval(() => {
       if (composing.current || composerPresence()) syncComposing(undefined, "renew");

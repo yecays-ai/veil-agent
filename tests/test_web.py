@@ -755,6 +755,36 @@ class WebTests(unittest.TestCase):
         self.assertIsNone(page()['items'][0]['quote_text'])
         self.assertFalse(self.call('/api/chat/together')[1]['lit_today'])
 
+    def test_slow_archive_does_not_replace_newer_revision(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from veil.server.chat_timeline import archive_search
+        chat = self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.store.append(chat.path, dict(role='user', message_id='first', content='one'))
+        entered, release = threading.Event(), threading.Event()
+        project = interaction.project_message_states
+
+        def pause_once(*args, **kwargs):
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(4))
+            return project(*args, **kwargs)
+
+        def page():
+            return archive_search(chat, {'kind': ['all']})[1]
+
+        with patch.object(interaction, 'project_message_states', side_effect=pause_once), ThreadPoolExecutor(1) as pool:
+            slow = pool.submit(page)
+            try:
+                self.assertTrue(entered.wait(4))
+                self.store.append(chat.path, dict(role='user', message_id='second', content='two'))
+                newest = page()
+            finally:
+                release.set()
+            stale = slow.result(timeout=4)
+            self.assertEqual([r['id'] for r in stale['items']], ['first'])
+            self.assertEqual([r['id'] for r in newest['items']], ['second', 'first'])
+            self.assertEqual(page()['revision'], newest['revision'])
+
     def test_chat_archive_search_and_together_use_surviving_chat(self):
         from urllib.parse import urlencode
 

@@ -459,6 +459,7 @@ def _archive_view(chat, voice_revision):
                len(receipts.interactions), voice_revision, chat.turn.regeneration_replaced_ids)
         if ledger.get('archive_key') == key:
             return ledger['archive']
+        ledger['archive_build_key'] = key
         source = ledger['rows'] + tail
         events = receipts.interactions.copy()
 
@@ -494,9 +495,11 @@ def _archive_view(chat, voice_revision):
 
     view = rows, positions, states, hearts, select, uuid.uuid4().hex
     with chat.store.mutex:
-        if ledger.get('archive_key') != key:
+        if ledger.get('archive_key') == key:
+            return ledger['archive']
+        if ledger.get('archive_build_key') == key:
             ledger['archive_key'], ledger['archive'] = key, view
-        return ledger['archive']
+        return view
 
 
 def archive_search(chat, query, attachment_info=None, *, voice_revision=0):

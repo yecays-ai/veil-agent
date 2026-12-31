@@ -210,14 +210,61 @@ class ChatTests(unittest.TestCase):
             _tool_message(('bad', 'dig_back', {'message_id': ref, 'offset': 1})),
             _tool_message(('open', 'dig_back', {'message_id': ref})),
             _text_message('Understood.'))
-        chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 4}), self.store, self.budget, model)
+        shown = []
+        chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 4}), self.store, self.budget, model,
+                    output=shown.append)
         chat.send('Read it')
+        self.assertTrue(any(getattr(message, 'trace', None) == 'tool' for message in shown))
         self.assertIn('invalid offset', str(requests[1][0]))
         self.assertNotIn(secret, str(requests[1][0]))
         self.assertIn(secret, str(requests[2][0]))
         self.assertEqual([e['message_id'] for e in interaction.read_interactions(chat) if e['kind'] == 'whisper_opened'],
                          ['whisper-1'])
         self.assertEqual(next(r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'user'), card)
+
+    def test_media_whisper_results_only_credit_visible_body(self):
+        from veil.chat.chat_search import query_chat_history
+        from veil.core.facts import wrap_untrusted_tool_data
+
+        content = '[悄悄话]' + json.dumps({'secret': 'private note', 'hint': 'paper'})
+        for mid, media in (
+            ('voice-letter', {'kind': 'voice', 'mime': 'audio/wav', 'id': 'voice', 'transcript': 'hello'}),
+            ('photo-letter', {'kind': 'image', 'mime': 'image/png', 'id': 'photo'}),
+        ):
+            self.store.append(self.chat.path, dict(role='user', message_id=mid, content=content, media=media))
+        with patch.object(self.chat.message_media, 'content', return_value=[
+            {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AA=='}}]):
+            for mid in ('voice-letter', 'photo-letter'):
+                result, state = query_chat_history(self.chat, {'message_id': mid}, wrap_untrusted_tool_data)
+                self.assertEqual(state, '成功')
+                self.assertIn('private note', result)
+                self.assertEqual(result.whisper_id, mid)
+                with patch.object(self.chat, 'cfg', replace(self.cfg, tools={'max_result_bytes': 25})):
+                    clipped, _ = query_chat_history(self.chat, {'message_id': mid}, wrap_untrusted_tool_data)
+                    self.assertNotIn('private note', clipped)
+                    self.assertIsNone(getattr(clipped, 'whisper_id', None))
+
+        model, requests = _model_script(
+            _tool_message(('voice', 'dig_back', {'message_id': 'chat:voice-letter'})),
+            _tool_message(('photo', 'dig_back', {'message_id': 'chat:photo-letter'})),
+            _text_message('Read both.'))
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 24000},
+                      tools={'enabled': True, 'max_steps': 4})
+        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 24000}}})
+        chat = Chat(cfg, self.store, self.budget, model, output=lambda _: None)
+        real_content = chat.message_media.content
+
+        def fixture_image(text, media=None, **kwargs):
+            if isinstance(media, dict) and media.get('id') == 'photo':
+                return [{'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AA=='}}]
+            return real_content(text, media, **kwargs)
+
+        with patch.object(chat.message_media, 'content', side_effect=fixture_image):
+            chat.send('Read both')
+        self.assertIn('private note', str(requests[1][0]))
+        self.assertIn('private note', str(requests[2][0]))
+        self.assertEqual([e['message_id'] for e in interaction.read_interactions(chat)
+                          if e['kind'] == 'whisper_opened'], ['voice-letter', 'photo-letter'])
 
     def test_whisper_continuations_do_not_announce_a_second_open(self):
         from veil.chat.chat_search import query_chat_history

@@ -475,7 +475,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
       const preview = e.kind === "media_pending";
       // Order local drafts by admission. A media commit replaces its preview in place.
       if (old?.pending && (preview || !old.media)) rows.delete(id);
-      msg.timelineId = preview ? undefined : e.id;
+      msg.timelineId = e.id;
       msg.pending = preview && !e.media?.delivery_error;
       msg.pendingVoice = preview && e.media?.kind === "voice";
       msg.requestId = e.request_id;
