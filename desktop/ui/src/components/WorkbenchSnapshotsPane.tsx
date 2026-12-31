@@ -3,7 +3,7 @@ import { ContextOverview, type LiveContext } from "./ContextOverview";
 import { RequestStepDetails, type RequestDetail } from "./RequestStepDetails";
 import { WorkbenchRow, workbenchSplitClass, type WorkbenchPaneStatus } from "./WorkbenchInstructionsPane";
 import { api } from "../liveChat";
-import { VEIL_ACCENT_STYLE, formatShortTime, useAsyncTask } from "./uiPrimitives";
+import { VEIL_ACCENT_STYLE, formatShortTime, useLiveRead } from "./uiPrimitives";
 
 type RequestSummary = {
   request_id: string;
@@ -30,22 +30,14 @@ export function WorkbenchSnapshotsPane(props: {
   const [selectedRequest, setSelectedRequest] = useState("");
   const [request, setRequest] = useState<RequestDetail | null>(null);
   const [step, setStep] = useState(0);
-  const task = useAsyncTask();
-  const loadVersion = useRef(0);
   const requestVersion = useRef(0);
   const current = request?.steps?.[step];
 
-  useEffect(() => {
-    if (!active) return;
-    void task.runLatest(
-      loadVersion,
-      () => api<{ items: RequestSummary[] }>("/api/request-snapshots?limit=12"),
-      ({ items }) => setSnapshots(items || []),
-    );
-    return () => {
-      ++loadVersion.current;
-    };
-  }, [active, props.refreshTick]);
+  const task = useLiveRead(
+    () => api<{ items: RequestSummary[] }>("/api/request-snapshots?limit=12"),
+    ({ items }) => setSnapshots(items || []),
+    [props.refreshTick], active,
+  );
 
   useEffect(() => {
     props.onStatus({ count: snapshots.length || undefined, updatedAt: snapshots[0]?.created_at, busy: task.busy });

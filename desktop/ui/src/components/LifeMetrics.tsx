@@ -1,7 +1,7 @@
 import { Bell, CalendarClock, ChevronDown, MoonStar } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../liveChat";
-import { HairlineSwitch, useAsyncTask, VEIL_ACCENT_STYLE, VEIL_INPUT } from "./uiPrimitives";
+import { HairlineSwitch, useLiveRead, VEIL_ACCENT_STYLE, VEIL_INPUT } from "./uiPrimitives";
 
 const labels = { sleep: "睡眠", steps: "步数", heart: "心率", usage: "使用情况" };
 type Metric = keyof typeof labels;
@@ -170,27 +170,20 @@ export default function LifeMetrics({ revision, section, onConnect }: Props) {
   const [refresh, setRefresh] = useState(0);
   const [segments,setSegments]=useState<{day:string;list?:Day["segments"]}>();
   const [notice, setNotice] = useState("");
-  const {runLatest, run, busy, error} = useAsyncTask();
-  const version = useRef(0);
   const custom = period === "custom";
   useEffect(() => { setResult(undefined); }, [metric,period,from,to,offset]);
   useEffect(() => { setSegments(undefined); }, [metric,period,from,to,offset,revision,refresh]);
-  useEffect(() => {
-    const load = () => {
-      if (document.hidden) return;
-      const query = section!=="stats" || (custom && !(from && to)) ? {action:"metrics_info", settings_only:section!=="care"} : {
-        action:"metrics_query", topic:metric, offset, limit:7,
-        ...(custom ? {date_from:from, date_to:to} : {period}),
-      };
-      void runLatest(version, () => api<Report | Info>(endpoint,query), data => {
-        setInfo(data);
-        setResult("current" in data ? data : undefined);
-      });
-    };
-    load();
-    document.addEventListener("visibilitychange",load);
-    return () => { ++version.current; document.removeEventListener("visibilitychange",load); };
-  },[revision,refresh,metric,period,from,to,offset,section]);
+  const { run, busy, error, version } = useLiveRead(
+    () => api<Report | Info>(endpoint, section !== "stats" || (custom && !(from && to))
+      ? { action: "metrics_info", settings_only: section !== "care" }
+      : { action: "metrics_query", topic: metric, offset, limit: 7,
+          ...(custom ? { date_from: from, date_to: to } : { period }) }),
+    data => {
+      setInfo(data);
+      setResult("current" in data ? data : undefined);
+    },
+    [revision, refresh, metric, period, from, to, offset, section],
+  );
 
   function change(action:string, fields:Record<string,unknown>, text="已保存") {
     if (busy) return;

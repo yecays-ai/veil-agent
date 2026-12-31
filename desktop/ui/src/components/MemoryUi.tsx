@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { api, copyText } from "../liveChat";
-import { errorMessage, UnderlineTabs, useDismiss, VEIL_ACCENT_STYLE, VEIL_MUTED, VEIL_PANEL_STYLE } from "./uiPrimitives";
+import { errorMessage, useLatestRequest, UnderlineTabs, useDismiss, VEIL_ACCENT_STYLE, VEIL_MUTED, VEIL_PANEL_STYLE } from "./uiPrimitives";
 
 export const pill = "rounded-full px-3 py-1.5 text-[12px] cursor-pointer";
 export const surface = { ...VEIL_PANEL_STYLE, color: "var(--veil-ink)" };
@@ -84,31 +84,9 @@ export function useMemoryDraftGuard(busy: boolean, dirty: boolean, prompt: strin
   }, [busy, dirty, prompt]);
 }
 
-export function useLatestSeq() {
-  const ref = useRef(0);
-  useEffect(() => () => { ref.current++; }, []);
-  return ref;
-}
-
 export function useMemoryRequest<T>(receive: (data: T) => void, setError: (message: string) => void) {
-  const sequence = useLatestSeq();
-  const [loading, setLoading] = useState(false);
-  const cancel = () => { sequence.current++; setLoading(false); };
-
-  async function load(url: string) {
-    const id = ++sequence.current;
-    setLoading(true);
-    setError("");
-    try {
-      const data = await api<T>(url);
-      if (id === sequence.current) receive(data);
-    } catch (e) {
-      if (id === sequence.current) setError(errorText(e));
-    } finally {
-      if (id === sequence.current) setLoading(false);
-    }
-  }
-  return { sequence, loading, load, cancel };
+  const request = useLatestRequest(receive, setError, errorText);
+  return { ...request, load: (url: string) => request.load(() => api<T>(url)) };
 }
 
 export function useMemoryRead<T>(url: string | null, receive: (data: T) => void, setError: (message: string) => void) {

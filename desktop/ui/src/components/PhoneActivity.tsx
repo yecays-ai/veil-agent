@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronLeft, Footprints, RefreshCw } from "lucide-react";
 import LifeMetrics from "./LifeMetrics";
 import { MobileActivityTimeline } from "./MobileActivityTimeline";
 import { ModalShell } from "./OverlayShells";
-import { HairlineSwitch, UnderlineTabs, useAsyncTask } from "./uiPrimitives";
+import { HairlineSwitch, UnderlineTabs, useLiveRead } from "./uiPrimitives";
 import { api, copyText } from "../liveChat";
 
 type Row = { day?:string; title: string; time: string; detail: string; kind: string };
@@ -22,8 +22,11 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
   const [index, setIndex] = useState<{day:string;topic:string}[]>();
   const [snapshot, setSnapshot] = useState<{title:string;detail:string}>();
   const [note, setNote] = useState("");
-  const { busy, error, run, runLatest } = useAsyncTask();
-  const version = useRef(0);
+  const { busy, error, run, runLatest, version } = useLiveRead(
+    () => api<Activity>(endpoint, view === "timeline" ? undefined : { action: "list", settings_only: true }),
+    setState,
+    [revision, view],
+  );
   const url = location.origin + "/api/mobile/report";
 
   function update(action = "list") {
@@ -63,19 +66,6 @@ export default function PhoneActivity({ userName, onBack, revision }: Props) {
       setNote(name + "已复制");
     });
   }
-
-  useEffect(() => {
-    const read = () => {
-      if (document.hidden) return;
-      void runLatest(version, () => api<Activity>(endpoint, view === "timeline" ? undefined : {action:"list",settings_only:true}), setState);
-    };
-    read();
-    document.addEventListener("visibilitychange", read);
-    return () => {
-      ++version.current;
-      document.removeEventListener("visibilitychange", read);
-    };
-  }, [revision, view]);
 
   useEffect(() => {
     if (!settings || !state?.wifi || busy) return;
