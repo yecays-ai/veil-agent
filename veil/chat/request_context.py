@@ -106,7 +106,7 @@ def _clip_tool_text(text, end, notice):
     return prefix + notice
 
 
-def shorten_tool_results(messages, hints=None, protected=None):
+def shorten_tool_results(messages, hints=None, protected=None, *, preview=600):
     """Shorten oldest results one at a time so callers can stop as soon as the request fits."""
     for msg in messages:
         content = msg.get('content')
@@ -115,7 +115,9 @@ def shorten_tool_results(messages, hints=None, protected=None):
         # Always cut from the original page to keep its ID boundaries.
         hint, source = (hints or {}).get(id(msg), ('', content))
         notice = '\n[这条较早的工具结果已缩短。' + (' ' + hint if hint else '') + ']'
-        shortened = _clip_tool_text(source, 600, notice)
+        if not preview and not (hint or getattr(source, 'file_page', None)):
+            continue
+        shortened = _clip_tool_text(source, preview, notice)
         if len(shortened) >= len(content):
             continue
         msg['content'] = shortened
@@ -759,14 +761,16 @@ class TurnContext:
                 return '已截断'
         if self.truncate_tool_result(msg, execution, name, next_offered, private_browser=private_browser):
             return '已截断'
-        if execution.state == '待确认':
-            msg['content'] = 'The tool requested confirmation. Its response was omitted.'
-        elif execution.state == '成功':
+        if execution.state == '成功' and not hint:
             msg['content'] = OMITTED_SUCCESS
         else:
-            msg['content'] = OMITTED_RESULT
-        if hint:
-            msg['content'] += ' ' + hint
+            msg['content'] = f'[{execution.state}，结果已省略] {hint}'.rstrip()
+        # A job reference can exceed the placeholder. Release older previews, keeping their cursors.
+        if self.request_size(next_offered) > self.limit:
+            for prior in shorten_tool_results(self.messages, self.retained_tool_results, msg, preview=0):
+                self.journal.record_truncation(prior)
+                if self.request_size(next_offered) <= self.limit:
+                    break
         return '结果过长'
 
 

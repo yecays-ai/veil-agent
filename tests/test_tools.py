@@ -1176,6 +1176,12 @@ max_result_bytes = 200
         self.assertEqual([r.get('result_state') for r in chat.turn.tool_summaries], ['已截断', None, None])
 
     def test_three_large_pages_keep_independent_continuations_in_a_tight_window(self):
+        self._check_tight_batch(mixed=False)
+
+    def test_directory_hint_fits_alongside_large_pages(self):
+        self._check_tight_batch(mixed=True)
+
+    def _check_tight_batch(self, *, mixed):
         from veil.tools.host_files import read_text_page
 
         self.cfg.tools.update(max_steps=3, max_result_bytes=30000)
@@ -1184,6 +1190,8 @@ max_result_bytes = 200
             path = self.root / f'large{i}.txt'
             path.write_text(str(i) * 30000, encoding='utf-8')
             calls.append(self.tool_call('read_notes', json.dumps({'path': path.name}), str(i)))
+        if mixed:
+            calls[-1] = self.tool_call('quest_check', '{"action":"current"}', '2')
         seen = []
 
         def respond(messages, **kwargs):
@@ -1196,10 +1204,12 @@ max_result_bytes = 200
             read_text_page(self.root / args['path'], args, 28000), '成功', args['path'])
         chat = Chat(self.cfg, self.store, self.budget, respond, tools=tools, output=lambda _: None)
         self.assertEqual(chat.send('read it'), 'Done.')
-        self.assertEqual(tools.invoke.call_count, 3)
+        self.assertEqual(tools.invoke.call_count, 2 if mixed else 3)
         self.assertEqual(len(seen), 2)
         self.assertEqual([m['tool_call_id'] for m in seen[1]], ['0', '1', '2'])
-        for i, receipt in enumerate(seen[1]):
+        if mixed:
+            self.assertIn('Reread the same directory', seen[1][-1]['content'])
+        for i, receipt in enumerate(seen[1][:tools.invoke.call_count]):
             text = receipt['content']
             version, offset = text.split('version=')[1].rstrip(']').split('; continue with offset=')
             self.assertEqual(int(offset), len(text.split('\n')[0]))
