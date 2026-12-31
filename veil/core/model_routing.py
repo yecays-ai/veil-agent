@@ -406,8 +406,9 @@ class ModelRouter:
 
     def _prepare_candidate(self, base_cfg, budget, model, candidate, role, messages, tools, *, autonomy=False, budget_preflight=False,
                            select_only=False, precomputed_tokens=None, ignore_cooldown=False,
-                           media_dir=None, transcribe=None, hold=None):
-        cfg, mid = self._candidate_cfg(base_cfg, candidate, role, tools, autonomy=autonomy), candidate['id']
+                           media_dir=None, transcribe=None, hold=None, resolved_cfg=None):
+        cfg = resolved_cfg or self._candidate_cfg(base_cfg, candidate, role, tools, autonomy=autonomy)
+        mid = candidate['id']
         budget.require_verified()
         if cfg.models is not None:
             if not cfg.models.is_authorized(mid, role=role):
@@ -507,12 +508,13 @@ class ModelRouter:
                 if len(attempted) >= MAX_TOTAL_ATTEMPTS:
                     break
                 cid = cand['id']
-                route_key = billing_route_key(cand['provider'])
+                resolved = self._candidate_cfg(chat.cfg, cand, role, tools, autonomy=chat.turn.autonomy)
+                route_key = billing_route_key(resolved.provider)
                 same = route_key == previous_route if previous_route else cand['is_default']
                 if closing and not same:
                     continue
                 try:
-                    reason, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, cand, role, messages, tools, autonomy=chat.turn.autonomy,
+                    reason, prep = self._prepare_candidate(chat.cfg, chat.budget, chat.model, cand, role, messages, tools, resolved_cfg=resolved,
                                                            precomputed_tokens=precomputed_tokens if same else None,
                                                            ignore_cooldown=not autonomy and cand is ordered[0],
                                                            media_dir=self.store.root / chat.cfg.id / 'media', transcribe=getattr(chat, 'voice_info', None))
@@ -552,7 +554,7 @@ class ModelRouter:
                 chat.budget.mark_dispatched(attempt_res)
                 attempted.append(route)
                 previous_model = chat.turn.actual_model
-                chat.turn.actual_model = _model_info(cand)
+                chat.turn.actual_model = _model_info({**cand, 'provider': p})
                 opts = (dict(tools=tools, message_output=True, detail=True, max_tokens=cand_cfg.max_output_tokens)
                         if tool_turn else ({'detail': True} if chat.turn.regeneration_parent_message_id else {}))
                 sent = True
