@@ -5,6 +5,7 @@ import sqlite3
 import time
 
 from veil.brain.memory_tool_protocol import turn_provenance
+from veil.core.facts import long_task_rows
 from veil.brain.storage.brain_events import STAGE_EVIDENCE, chat_revisions
 from veil.brain.storage.brain_read import connect_readonly, user_stage_citations
 from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SOURCE_REF, sha256_hex
@@ -299,7 +300,8 @@ class LearnedEvidence:
             kind, _, key = ref.partition(':')
             if kind == 'long_task':
                 path = self.root / 'long-task.json'
-                task = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-                if task.get('task_id') != key or (completing and task.get('status') != 'completed'):
+                tasks = long_task_rows(json.loads(path.read_text(encoding='utf-8'))) if path.exists() else []
+                task = next((row for row in tasks if row.get('task_id') == key), None)
+                if not task or (completing and task.get('status') != 'completed'):
                     raise UserError('Check the task ID and completion state. Nothing was changed.')
         return versions

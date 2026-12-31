@@ -69,7 +69,7 @@ class ThoughtIndexTests(unittest.TestCase):
         self.assertIn('No thoughts', self.index.invoke({'action': 'list'})[0])
         history = self.index.invoke({'action': 'list_closed'})[0]
         self.assertIn('horoscope', history)
-        self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': history.split()[1]})[1], '成功')
+        self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': json.loads(history)['thoughts'][0]['id']})[1], '成功')
         self.assertEqual(self.saved()[0]['state'], 'passing')
         self.assertEqual(self.index.invoke({'action': 'done', 'thought_id': thought})[1], '成功')
 
@@ -81,9 +81,29 @@ class ThoughtIndexTests(unittest.TestCase):
             self.index.invoke(dict(action='touch', thought_id=key, memory_id=mid))
         self.assertEqual(self.saved()[0]['memory_ids'], links)
         self.assertIn('memory:mem-6', self.index.offer(set())[key])
-        self.assertIn(text, self.index.invoke({'action': 'list'})[0])
+        page = json.loads(self.index.invoke(dict(action='detail', thought_id=key))[0])
+        self.assertEqual((page['text'], page['memory_ids']), (text, links))
         self.assertEqual(self.index.invoke(dict(action='create', text=' '))[1], '被拒绝')
         self.assertEqual(self.index.invoke(dict(action='touch', thought_id='missing'))[1], '被拒绝')
+
+    def test_directory_search_and_read_long_idea_without_exposing_hidden_sources(self):
+        for i in range(28):
+            self.note('Moon ' + str(i))
+        seed_legacy_idea(self.index, 'Secret Moon', source_request='withdrawn')
+        text = 'Moon ' + '星' * 4000
+        self.note(text)
+        def read(**args):
+            raw, state, _ = self.index.invoke(args, sources=set())
+            self.assertEqual(state, '成功', raw)
+            return json.loads(raw)
+        first = read(action='list', query='moon')
+        second = read(action='list', offset=first['next_offset'], version=first['version'], query='moon')
+        self.assertEqual(len(first['thoughts'] + second['thoughts']), 29)
+        self.assertNotIn('Secret Moon', str(first) + str(second))
+        key = first['thoughts'][0]['id']
+        part = read(action='detail', thought_id=key)
+        rest = read(action='detail', thought_id=key, version=part['version'], offset=part['next_offset'])
+        self.assertEqual(part['text'] + rest['text'], text)
 
     def test_both_contexts_can_see_open_ideas_immediately_and_days_later(self):
         ids = {self.note('blue'), self.note('green'), self.note('red', keep=True)}

@@ -4,7 +4,7 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
-from veil.autonomy.long_tasks import wake_actions
+from veil.autonomy.wake_record import wake_actions
 from veil.core.agent_types import RequestFailed, TooLong, UserError
 from veil.core.model_routing import (
     RATE_LIMIT_COOLDOWN_BASE_SECONDS,
@@ -208,10 +208,10 @@ class PausedTasks:
             waiting = [item for item in self._records(state) if item['status'] == 'waiting' and item.get('autonomy')]
             if not waiting:
                 return None
-            goal = chat.long_tasks.read()
+            goals = chat.long_tasks.read_all()
             task, changed = None, False
             for item in waiting:
-                status = self._goal_status(item, goal)
+                status = self._goal_status(item, goals.get(item.get('task_id')))
                 if status in ('completed', 'replaced'):
                     item.update(status='cancelled', cancel_reason='goal_' + status, updated_at=now_dt.isoformat())
                     changed = True
@@ -219,9 +219,12 @@ class PausedTasks:
                     task = item
             if changed:
                 self._save(state)
-            if task is None or (chat.autonomy_controller and not chat.autonomy_controller.wake_allowed()):
+            if task is None:
                 return None
-            if callable(getattr(chat, 'activity_enabled', None)) and not chat.activity_enabled():
+            if chat.autonomy_controller:
+                if not chat.autonomy_controller.wake_allowed():
+                    return None
+            elif not chat.activity_enabled():
                 return None
             if chat.user_stop.is_set():
                 task['status'] = 'cancelled'
@@ -271,10 +274,11 @@ class PausedTasks:
             self.cancel_paused_task('manual_retry_required', task_id=task_id)
             return
 
-        starting_task = chat.long_tasks.read()
+        starting_task = chat.long_tasks.read(task['task_id']) if task.get('task_id') else None
 
         def suspended():
-            return chat.long_tasks.user_paused(starting_task)
+            key = chat.bg.goal_id if chat.bg else task.get('task_id')
+            return bool(key and chat.long_tasks.user_paused({}, key))
 
         runner = runner or chat.autonomy_controller
         status = self._goal_status(task, starting_task)
@@ -321,10 +325,12 @@ class PausedTasks:
         else:
             scope = chat.background_turn(run_id, on_message=output, run_budget=run_budget, should_yield=suspended)
         with scope as bg:
+            bg.goal_id = task.get('task_id') or None
+            bg.wake_reason = task.get('wake_reason')
             try:
                 with chat.budget.granted(grant):
                     if runner:
-                        answer = runner.send_wake(task.get('wake_reason'), **send)
+                        answer = runner.send_wake(**send)
                     else:
                         text = task.get('input_text') or task.get('goal') or 'continue'
                         answer = chat.send(text, autonomy=True, **send)
@@ -345,12 +351,13 @@ class PausedTasks:
         actions = wake_actions(self.store, self.character_id, wake_id) if wake_id else []
         return json.dumps({
             'resume_request_id': task.get('request_id') or '',
+            'task_id': task.get('task_id') or None,
             'goal': task.get('goal') or '',
             'spent_cny': task.get('cost_cny') or '0',
             'pending_cny': task.get('pending_cny') or '0',
             'prior_tools': actions[-4:],
             'prior_tool_count': len(actions),
-            'receipts': 'quest_check(action=detail, wake=true)',
+            'receipts': 'my_log(view=current)',
             'previous_failure': task.get('failure_reason') or '',
         }, ensure_ascii=False, separators=(',', ':'))
 
@@ -363,9 +370,9 @@ def record_paused_task(chat, exc, *, request_id, text):
     # A glance is about the current moment. A delayed replay is a different action.
     if chat.bg and chat.bg.is_glance:
         return None
-    task = chat.long_tasks.read()
-    task_id = task['task_id'] if isinstance(task, dict) and task.get('status') == 'active' else ''
-    goal = task['goal'] if task_id else ''
+    task_id = chat.bg.goal_id if chat.bg else None
+    task = chat.long_tasks.read(task_id) if task_id else None
+    goal = task['goal'] if task else ''
     return tasks.save_paused_task(
         chat, request_id=request_id, goal=goal,
         input_text=text,

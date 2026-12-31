@@ -133,7 +133,7 @@ class WakeContext(NamedTuple):
     memory_query: str
 
 
-def _recall_query(history, wake_reason, task, prev, clues):
+def _recall_query(history, wake_reason, tasks, prev, clues):
     def snippet(row, limit):
         return character_chat_text(row['content'], row.get('message_id')).strip()[:limit]
 
@@ -143,8 +143,8 @@ def _recall_query(history, wake_reason, task, prev, clues):
     lines = []
     if wake_reason:
         lines.append('Wake reason: ' + _short_context_value(wake_reason, 100))
-    if task and task['status'] != 'completed':
-        lines.append(f"Long task ({task['status']}): {task['title'][:80]}")
+    task_lines = [f"Long task ({task['status']}): {task['title'][:80]}" for task in reversed(tasks)]
+    lines.extend(task_lines[:1])
     if not any(r['role'] == 'user' for r in tail):
         prior_user = next((r for r in reversed(history) if r['role'] == 'user'), None)
         if prior_user:
@@ -156,6 +156,7 @@ def _recall_query(history, wake_reason, task, prev, clues):
         lines.append('Previous wake focus: ' + _short_context_value(focus, 80))
     if step := prev.get('next_step'):
         lines.append('Previous wake next step: ' + _short_context_value(step, 80))
+    lines.extend(task_lines[1:])
     return '\n'.join(lines)[:800] or 'Recent chat: (none)'
 
 
@@ -209,10 +210,15 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     earlier_text = _earlier_activities(rows_to_show[:-1], include_paths=threads_enabled)
     auto_day, auto_pending = controller.chat.budget.category_totals(controller.chat.cfg.id, stamp.isoformat())
     remaining = max(controller.daily_budget - auto_day - auto_pending, 0)
-    task = controller.chat.long_tasks.read()
+    tasks = [task for task in controller.chat.long_tasks.read_all().values() if task['status'] != 'completed']
     task_text = ''
-    if task and task['status'] != 'completed':
-        task_text = ('\nCurrent long-task state: ' + controller.chat.long_tasks.status_text(task) + '\n')
+    if len(tasks) == 1:
+        task_text = '\nCurrent long-task state: ' + controller.chat.long_tasks.status_text(tasks[0]) + '\n'
+    elif tasks:
+        directory = [{k: task[k] for k in ('task_id', 'title', 'status')} for task in reversed(tasks)]
+        task_text = 'Long tasks (quest_check current/detail): ' + json.dumps(directory, ensure_ascii=False) + '\n'
+        if len(task_text.encode()) > max_context_bytes // 4:
+            task_text = f'{len(tasks)} unfinished goals. See quest_check(action=current), then detail by task_id.\n'
     files = controller.chat.files
     lab = getattr(files, 'lab', None)
     workspace = getattr(files, 'workspace', None)
@@ -250,5 +256,5 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
             break
         size += len(replacement.encode('utf-8')) - len(sections[section].encode('utf-8'))
         sections[section] = replacement
-    query = _recall_query(controller.chat.model_history_events, wake_reason, task, recent[-1] if recent else {}, clues)
+    query = _recall_query(controller.chat.model_history_events, wake_reason, tasks, recent[-1] if recent else {}, clues)
     return WakeContext(''.join(sections.values()), query)

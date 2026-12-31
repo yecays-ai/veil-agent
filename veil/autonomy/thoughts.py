@@ -5,19 +5,25 @@ import uuid
 from datetime import datetime, timedelta
 
 from veil.core.agent_types import UserError
+from veil.core.facts import stable_hash
 from veil.paths import atomic_write_bytes
+from veil.tools.job_control import detail_page, directory_page
 
 CLOSED_FORGOTTEN_AFTER = timedelta(days=30)
 STATES = ('passing', 'kept', 'done', 'dropped')
 
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
-    'description': 'Private ideas. Touch edits or reopens. List open or recently closed ideas.',
+    'description': 'Private ideas. Touch edits or reopens. Search open or recently closed ideas with query. Continue with next_offset and version. Detail by thought_id returns full text and links.',
     'parameters': {'type': 'object', 'properties': {
-        'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list', 'list_closed']},
+        'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list', 'list_closed', 'detail']},
         'text': {'type': 'string'},
         'keep': {'type': 'boolean'},
         'thought_id': {'type': 'string'},
+        'query': {'type': 'string'},
+        'offset': {'type': 'integer', 'minimum': 0},
+        'limit': {'type': 'integer', 'minimum': 1},
+        'version': {'type': 'string'},
         'memory_id': {'type': 'string', 'description': 'Source memory ID.'},
     }, 'required': ['action'], 'additionalProperties': False}}}
 
@@ -81,10 +87,25 @@ class ThoughtIndex:
             thoughts = self._settle(stamp)
             active = [item for item in thoughts if self._visible(item, sources)]
             if action in ('list', 'list_closed'):
-                lines = [f"- {i['id']} [{i['state']}, {i['last_touched']}] {i['text']}"
-                         + (f" (memory {', '.join(i['memory_ids'])})" if i['memory_ids'] else '')
-                         for i in active if (i['state'] in ('done', 'dropped')) == (action == 'list_closed')]
-                return '\n'.join(lines) or 'No thoughts here.', '成功', 'thought list'
+                query = args.get('query', '')
+                if not isinstance(query, str):
+                    return 'Use a text query.', '被拒绝', 'thought'
+                matches = {i['id']: i for i in reversed(active)
+                           if (i['state'] in ('done', 'dropped')) == (action == 'list_closed')
+                           and query.casefold() in i['text'].casefold()}
+                if not matches:
+                    return 'No thoughts here.', '成功', 'thought list'
+                def preview(key):
+                    item = matches[key]
+                    return {**item, 'text': item['text'][:160] + ('…' if len(item['text']) > 160 else '')}
+                return directory_page(args, 'thoughts', list(matches), preview, ('id', 'state', 'last_touched', 'text'))
+            if action == 'detail':
+                item = next((i for i in active if i['id'] == args.get('thought_id')), None)
+                if not item:
+                    return 'Choose a visible thought ID.', '被拒绝', 'thought'
+                version = stable_hash(item)
+                return detail_page(args, item['id'], item['text'], version, 'thought_id', 'thought',
+                                   {'state': item['state'], 'memory_ids': item['memory_ids']})
             text = args.get('text')
             if text is not None:
                 if not isinstance(text, str) or not text.strip():

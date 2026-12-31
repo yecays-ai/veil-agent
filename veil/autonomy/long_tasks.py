@@ -1,4 +1,4 @@
-"""Single, role-local durable long task state for autonomous activities."""
+"""Role-local long tasks. Store unfinished goals together and archive completed goals."""
 import hashlib
 import json
 import uuid
@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from veil.core.agent_types import UserError, identity_text, now
-from veil.core.facts import activity_actions
+from veil.core.facts import long_task_rows
 from veil.paths import atomic_write_bytes
 from veil.tools.host_turn import current_execution_task
 from veil.tools.job_control import (
@@ -18,25 +18,16 @@ from veil.tools.job_control import (
     task_jobs,
 )
 from veil.tools.tool_activity import recent_tool_facts_context
-from veil.tools.tool_facts import interrupted_wake_tools
-
-
-def wake_actions(store, character, run_id):
-    rows = store.read_incremental(f'{character}/tools.jsonl')
-    # Paging the wake must not append the query itself to the history being read.
-    actions = interrupted_wake_tools((row for row in rows if not row.get('wake_query')), run_id)
-    return activity_actions({'tools': actions}, per_call=True)
-
 
 TASK_STATUS = ('active', 'paused', 'blocked', 'completed')
 MAX_PROGRESS_ITEMS = 40
 
 TASK_UPDATE_TOOL = SimpleNamespace(name='quest_update', description=(
-    'Create with title + goal. Update with task_id from quest_check. '
+    'Create with title + goal. Update by task_id. Use focus with task_id to connect this turn to one active goal. '
     'Complete the whole goal with progress_update evidence. Task text grants no permissions.'), inputSchema={
         'type': 'object', 'additionalProperties': False,
         'properties': {
-            'action': {'type': 'string', 'enum': ['create', 'update']},
+            'action': {'type': 'string', 'enum': ['create', 'update', 'focus']},
             'task_id': {'type': 'string'},
             'title': {'type': 'string', 'minLength': 1, 'maxLength': 120},
             'goal': {'type': 'string', 'minLength': 1, 'maxLength': 2000},
@@ -56,32 +47,35 @@ class LongTaskStore:
         self.character_id = character_id
         self.path = Path(store.root) / character_id / 'long-task.json'
         self.revision = 0
-        self._read_file()
+        self.read_all()
 
     def handles(self, name):
         return name in ('quest_check', 'quest_update')
 
     def preview_summary(self, name, args):
-        task = self.read()
+        task = self.read(args.get('task_id'))
         return task.get('title', '长期任务') if task else '长期任务'
 
-    def _read_file(self):
-        try:
-            value = json.loads(self.path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return None
-        except (ValueError, UnicodeError) as exc:
-            raise UserError('Long-task state is corrupted and processing stopped. Keep the data folder intact.') from exc
-        if isinstance(value, dict) and value.get('pending_action') is not None:
-            raise UserError('Legacy pending task actions require recovery with VEIL 322d299c before startup.')
-        if isinstance(value, dict) and value.get('tool_events'):
-            raise UserError('Legacy task receipts require conversion with VEIL 41d7e65b before startup.')
-        if not self._valid(value):
-            raise UserError('Long-task state is incomplete and processing stopped. Keep the data folder intact.')
-        # Older files only recorded the last editor. Preserve who paused before a title edit.
-        if value['status'] == 'paused' and 'pause_revision' not in value:
-            value['pause_revision'] = 0 if value.get('updated_by') == 'user' else None
-        return value
+    def read_all(self):
+        with self.store.mutex:
+            try:
+                rows = long_task_rows(json.loads(self.path.read_text(encoding='utf-8')))
+            except FileNotFoundError:
+                return {}
+            except (ValueError, UnicodeError) as exc:
+                raise UserError('Long-task state is corrupted and processing stopped. Keep the data folder intact.') from exc
+        tasks = {}
+        for row in rows:
+            if isinstance(row, dict) and row.get('pending_action') is not None:
+                raise UserError('Legacy pending task actions require recovery with VEIL 322d299c before startup.')
+            if isinstance(row, dict) and row.get('tool_events'):
+                raise UserError('Legacy task receipts require conversion with VEIL 41d7e65b before startup.')
+            if not self._valid(row) or not row['task_id'] or row['task_id'] in tasks:
+                raise UserError('Long-task state is incomplete and processing stopped. Keep the data folder intact.')
+            if row['status'] == 'paused' and 'pause_revision' not in row:
+                row['pause_revision'] = 0 if row.get('updated_by') == 'user' else None
+            tasks[row['task_id']] = row
+        return tasks
 
     @staticmethod
     def _valid(value):
@@ -105,20 +99,33 @@ class LongTaskStore:
         except ValueError:
             return False
 
-    def read(self):
-        with self.store.mutex:
-            return self._read_file()
+    def read(self, task_id=None):
+        tasks = self.read_all()
+        if task_id is None:
+            return next(reversed(tasks.values()), None)
+        return tasks.get(task_id) if isinstance(task_id, str) else None
 
-    def user_paused(self, starting_task):
-        task = self.read()
-        return bool(task and task.get('pause_revision') is not None
-                    and (not starting_task or task['task_id'] != starting_task['task_id']
-                         or task['pause_revision'] != starting_task.get('pause_revision')))
+    def user_paused(self, starting, task_id=None):
+        tasks = self.read_all()
+        if task_id:
+            task = tasks.get(task_id)
+            return not task or task.get('pause_revision') is not None or (
+                task['status'] == 'completed' and task.get('updated_by') == 'user')
+        return any(row.get('pause_revision') is not None
+                   and row['pause_revision'] != starting.get(key, {}).get('pause_revision')
+                   for key, row in tasks.items())
 
-    def _save(self, task):
+    def _save(self, task, tasks):
         if not self._valid(task):
             raise UserError('Long-task state validation failed; the previous valid version was preserved.')
-        data = (json.dumps(task, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+        tasks.pop(task['task_id'], None)
+        for key, old in list(tasks.items()):
+            if old['status'] == 'completed':
+                if old != self._archived_tasks().get(key):
+                    self.store.append(f'{self.character_id}/long-task-history.jsonl', old)
+                del tasks[key]
+        value = {'tasks': [*tasks.values(), task]} if tasks else task
+        data = (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
         try:
             atomic_write_bytes(self.path, data, mode=None, sync_parent=False)
             self.revision += 1
@@ -147,57 +154,70 @@ class LongTaskStore:
     def _archived_tasks(self):
         return self._latest_tasks(self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl'))
 
-    def invoke(self, name, args, *, jobs=None, owner=False, task_control=False, should_stop=None, wake_id=None):
+    def invoke(self, name, args, *, jobs=None, owner=False, task_control=False, should_stop=None, wake_id=None, turn=None):
         if name == 'quest_check':
             if 'job_id' in args or args.get('action') == 'list':
                 return job_control(jobs, args, owner=owner, task_id=current_execution_task() if task_control else None, should_stop=should_stop)
-            task, task_id = self.read(), current_execution_task()
+            tasks, task_id = self.read_all(), current_execution_task()
+            task = next(reversed(tasks.values()), None)
+            if args.get('action') == 'current' and args.keys() <= DIRECTORY_KEYS:
+                return directory_page(args, 'tasks', list(reversed(tasks)), tasks.get, ('task_id', 'title', 'status', 'updated_at'))
             if args.get('action') == 'history' and args.keys() <= DIRECTORY_KEYS and (owner or wake_id):
                 archive = self._archived_tasks()
-                if task:
-                    archive.pop(task['task_id'], None)
+                for key in tasks:
+                    archive.pop(key, None)
                 return directory_page(args, 'tasks', list(reversed(archive)), archive.get, ('task_id', 'title', 'status', 'updated_at'))
-            if args.get('action') == 'detail' and args.keys() <= {'action', 'wake', 'offset', 'limit', 'task_id'}:
-                if 'task_id' in args:
-                    if not (owner or wake_id) or 'wake' in args:
-                        return 'Use an archived task ID from history without wake.', '被拒绝', name
-                    archive = self._archived_tasks()
-                    task = archive.get(args['task_id']) if isinstance(args['task_id'], str) else None
-                    if not self._valid(task):
-                        return 'Archived task not found or incomplete. Check history.', '被拒绝', name
-                if args.get('wake') is True and wake_id:
-                    raw = json.dumps(wake_actions(self.store, self.character_id, wake_id), ensure_ascii=False)
-                    key, field, version, label = wake_id, 'wake_id', wake_id, name
-                elif task and args.get('wake', False) is False:
-                    raw = self.status_text(task, detail=True)
-                    key, field, version, label = task['task_id'], 'task_id', task['updated_at'], task['title']
-                else:
-                    return 'No matching task or current wake.', '被拒绝', name
-                return detail_page(args, key, raw, version, field, label,
-                                   {'archived': True} if 'task_id' in args else None)
+            if args.get('action') == 'detail' and args.keys() <= DIRECTORY_KEYS | {'task_id'}:
+                if len(tasks) > 1 and 'task_id' not in args:
+                    return 'Choose a task_id from current.', '被拒绝', name
+                key = args.get('task_id', task['task_id'] if task else '')
+                if not isinstance(key, str):
+                    return 'Use a valid task ID.', '被拒绝', name
+                task = tasks.get(key)
+                if not task and (owner or wake_id):
+                    task = self._archived_tasks().get(key)
+                if not self._valid(task):
+                    return 'Task missing or incomplete. Choose an ID from current or history.', '被拒绝', name
+                return detail_page(args, key, self.status_text(task, detail=True), task['updated_at'],
+                                   'task_id', task['title'], {'archived': True} if key not in tasks else None)
             if args and args != {'action': 'status'}:
                 return 'Use status, detail for an existing task, or job_id for a job.', '被拒绝', name
+            if len(tasks) > 1:
+                current = {'tasks': len(tasks), 'directory': 'quest_check(action=current)'}
+                if turn and turn.goal_id in tasks:
+                    current.update(self._summary(tasks[turn.goal_id]))
+            else:
+                current = self._summary(task) if task else {}
             if not task_id:
-                return self.status_text(task), '成功', task['title'] if task else '长期任务'
-            current = self._summary(task) if task else {}
+                return (json.dumps(current, ensure_ascii=False) if current else 'There is no active long-term task.',
+                        '成功', current.get('title', '长期任务'))
             current.update(execution_task_id=task_id, background_jobs=task_jobs(jobs, task_id))
             rows = (row for row in self.store.read_incremental(f'{self.character_id}/tools.jsonl')
                     if isinstance(row, dict) and row.get('execution_task_id') == task_id)
             if receipts := recent_tool_facts_context(rows):
                 current['execution_receipts'] = receipts
             return json.dumps(current, ensure_ascii=False, separators=(',', ':')), '成功', current.get('title', '长期任务')
-        if not isinstance(args, dict) or args.get('action') not in ('create', 'update'):
-            return 'Choose create or update.', '被拒绝', '长期任务'
+        if not isinstance(args, dict) or args.get('action') not in ('create', 'update', 'focus'):
+            return 'Choose create, update or focus.', '被拒绝', '长期任务'
         with self.store.mutex:
             try:
-                return self._update(args, self._read_file())
+                tasks = self.read_all()
+                key = args.get('task_id')
+                if key is not None and not isinstance(key, str):
+                    raise ValueError('Use a valid task ID.')
+                if args['action'] == 'focus':
+                    if not turn or tasks.get(key, {}).get('status') != 'active' or set(args) != {'task_id', 'action'}:
+                        raise ValueError('Focus requires an active task ID.')
+                    turn.goal_id = key
+                    return 'Current turn linked to task ' + key, '成功', tasks[key]['title']
+                return self._update(args, tasks, turn)
             except ValueError as exc:
                 return str(exc), '被拒绝', '长期任务'
 
     def desktop_detail(self, task_id):
         with self.store.mutex:
-            task = self.read()
-            if not task or task['task_id'] != task_id:
+            task = self.read(task_id)
+            if not task:
                 task = self._archived_tasks().get(task_id)
             if task:
                 return {**task, 'progress': self._full_progress(task)}
@@ -206,7 +226,8 @@ class LongTaskStore:
         if body.keys() - {'id', 'title', 'content', 'state', 'progress_update', 'expected_revision'}:
             raise ValueError('invalid long task edit')
         with self.store.mutex:
-            task = self._read_file()
+            tasks = self.read_all()
+            task = tasks.get(task_id)
             if not task or task['task_id'] != task_id or task['status'] == 'completed':
                 raise ValueError('long task is no longer editable')
             revision = task.get('edit_revision', 0)
@@ -223,7 +244,7 @@ class LongTaskStore:
                     task['pause_revision'] = revision + 1
             if body.keys() & {'title', 'content', 'state'}:
                 task.update(updated_at=now(), updated_by='user', edit_revision=revision + 1)
-                self._save(task)
+                self._save(task, tasks)
             return task
 
     @staticmethod
@@ -256,7 +277,7 @@ class LongTaskStore:
             if status != 'paused':
                 task.pop('pause_revision', None)
 
-    def _update(self, args, existing):
+    def _update(self, args, tasks, turn):
         creating = args['action'] == 'create'
         excluded = {'task_id'} if creating else {'title', 'goal'}
         if args.keys() - TASK_UPDATE_TOOL.inputSchema['properties'].keys() or args.keys() & excluded:
@@ -265,14 +286,11 @@ class LongTaskStore:
             title, goal = args.get('title'), args.get('goal')
             if not self._valid_text(title, 120) or not self._valid_text(goal, 2000):
                 raise ValueError('Create requires a title (1–120 characters) and goal (1–2,000 characters).')
-            if existing and existing['status'] != 'completed':
-                return (f"An unfinished task already exists ({existing['task_id']}: {existing['title']}, "
-                        f"status: {existing['status']}); it cannot be replaced.", '被拒绝', existing['title'])
             task = {'task_id': uuid.uuid4().hex, 'title': title.strip(), 'goal': goal.strip(),
                     'status': 'active', 'progress': [], 'next_step': '', 'waiting_for': '',
                     'completion_evidence': '', 'created_at': now()}
         else:
-            task = existing
+            task = tasks.get(args.get('task_id'))
             if not task or task['task_id'] != args.get('task_id'):
                 raise ValueError('The current task does not exist or the task ID does not match.')
             if task.get('pause_revision') is not None:
@@ -292,10 +310,9 @@ class LongTaskStore:
         if task['status'] != previous_status:
             task['edit_revision'] = task.get('edit_revision', 0) + 1
         task.update(updated_at=now(), updated_by='character')
-        if creating and existing:
-            if existing not in self.history():
-                self.store.append(f'{self.character_id}/long-task-history.jsonl', existing)
-        self._save(task)
+        self._save(task, tasks)
+        if turn:
+            turn.goal_id = task['task_id'] if task['status'] == 'active' else None
         message = f"Long task created with ID {task['task_id']}." if creating else f"Long task updated; status: {task['status']}."
         return message, '成功', task['title']
 
@@ -341,8 +358,8 @@ class LongTaskStore:
                 return list(snapshots.values())[-limit:]
             scan *= 2
 
-    def summary(self):
-        task = self.read()
+    def summary(self, task=None):
+        task = task or self.read()
         if not task:
             return None
         last = task['progress'][-1]['text'] if task['progress'] else identity_text('尚无经 {character_name} 确认的阶段成果。', None)

@@ -151,7 +151,7 @@ class WorkspaceRoutes:
                    for k, v in self.hub.activity.wake_budget(
                        cfg, budget, stamp=stamp, totals=activity_spend).items()},
                 'max_tool_steps': cfg.autonomy.get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1)),
-                'glance_max_steps': min((cfg.glance or {}).get('max_steps', 4), 4),
+                'glance_max_steps': (cfg.glance or {}).get('max_steps', 4),
             },
         })
 

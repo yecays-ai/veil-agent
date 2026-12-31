@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
-from veil.core.facts import activity_actions, project_activity_rows
+from veil.core.facts import activity_actions, long_task_rows, project_activity_rows
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.tools.tool_facts import tool_fact_rows, tool_fact_status
 from veil.autonomy import phone_push
@@ -191,9 +191,14 @@ def _report_modules(root, role, hub, history, health, now):
         _module('consolidation', 'paused' if enabled is False else 'unknown',
                 '自动整理已关闭' if enabled is False else '自动整理已启用' if enabled is True else '未读取到有效开关'),
     ]
-    if isinstance(task := _json(base / 'long-task.json', None), dict) and task.get('status'):
-        modules.append(_module('long_task', 'idle' if task['status'] == 'completed' else 'attention',
-                               _text(task['status']), reason=_text(task.get('title'))[:80]))
+    if document := _json(base / 'long-task.json', None):
+        try:
+            tasks = long_task_rows(document)
+            for task in tasks:
+                modules.append(_module('long_task', 'idle' if task['status'] == 'completed' else 'attention',
+                                       _text(task['status']), reason=_text(task.get('title'))[:80]))
+        except (KeyError, ValueError):
+            modules.append(_module('long_task', 'attention', '长期任务记录无法读取'))
     return modules
 
 

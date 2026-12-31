@@ -34,15 +34,10 @@ from veil.tools import approvals
 from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed
 
 MAX_CONTEXT_BYTES = 32 * 1024
-MAX_ALARM_DAYS = 7
 MAX_ALARM_REASON_CHARS = 300
 ALARM_STATES = {'pending', 'consumed', 'missed', 'cancelled'}
 ALARM_HISTORY_LIMIT = 10
-MAX_PENDING_ALARMS = 12
-RHYTHM_MODES = ('normal', 'quieter', 'silent', 'custom')
-QUIETER_FACTOR = 2.5
-MIN_RHYTHM_MINUTES, MAX_RHYTHM_MINUTES = 15, 72 * 60
-MIN_CUSTOM_INTERVAL, MAX_CUSTOM_INTERVAL = 30, 360
+RHYTHM_MODES = ('normal', 'silent', 'custom')
 MIN_NATURAL_GAP = 20
 
 
@@ -273,15 +268,11 @@ class AutonomyController:
         current = datetime.now().astimezone()
         if scheduled < (earliest := current + self.min_alarm_gap):
             return f'The wake time cannot be earlier than {earliest.isoformat()}. No alarm was saved.', '被拒绝', 'set_my_alarm'
-        if scheduled > current + timedelta(days=MAX_ALARM_DAYS):
-            return f'The scheduled time cannot be more than {MAX_ALARM_DAYS} days from now.', '被拒绝', 'set_my_alarm'
         if self.quiet_enabled() and self._quiet_bounds(scheduled):
             return (identity_text(f'{scheduled.isoformat()} is inside the night quiet hours ({self.quiet_text()}) {{user_name}} set; '
                                   'no autonomous wake happens then. Choose a time outside them.', getattr(self.chat, 'cfg', None)), '被拒绝', 'set_my_alarm')
         try:
             alarms = self._read_alarms()
-            if sum(a['state'] == 'pending' for a in alarms) >= MAX_PENDING_ALARMS:
-                return f'You already have {MAX_PENDING_ALARMS} scheduled wakes waiting. Cancel one first.', '被拒绝', 'set_my_alarm'
             alarm = {'alarm_id': uuid.uuid4().hex[:8], 'at': scheduled.isoformat(), 'reason': reason, 'state': 'pending', 'set_at': current.isoformat()}
             self._save_alarms(alarms + [alarm])
         except OSError:
@@ -299,11 +290,14 @@ class AutonomyController:
             return {'mode': 'normal'}
         try:
             mode = data['mode']
+            if mode == 'quieter':  # Read existing temporary settings as an equivalent interval.
+                mode = data['mode'] = 'custom'
+                data['interval_minutes'] = max(1, round(self.interval.total_seconds() / 60 * 2.5))
             until = datetime.fromisoformat(data['until']).astimezone()
             set_at = datetime.fromisoformat(data['set_at']).astimezone()
             if mode not in RHYTHM_MODES or mode == 'normal' or not isinstance(data.get('reason'), str):
                 raise ValueError(mode)
-            if mode == 'custom' and (type(data['interval_minutes']) is not int or not MIN_CUSTOM_INTERVAL <= data['interval_minutes'] <= MAX_CUSTOM_INTERVAL):
+            if mode == 'custom' and (type(data['interval_minutes']) is not int or data['interval_minutes'] < 1):
                 raise ValueError(data['interval_minutes'])
         except (KeyError, TypeError, ValueError) as exc:
             raise UserError('Wake rhythm setting is invalid. Keep the data folder intact.') from exc
@@ -328,15 +322,23 @@ class AutonomyController:
                 return 'The rhythm could not be changed safely; the previous setting stays.', '出错', 'adjust_my_clock'
             return 'Your natural wake rhythm is back to normal now.', '成功', 'rhythm normal'
         minutes, reason = args.get('minutes'), args.get('reason', '')
-        if type(minutes) is not int or not MIN_RHYTHM_MINUTES <= minutes <= MAX_RHYTHM_MINUTES:
-            return f'minutes must be a whole number from {MIN_RHYTHM_MINUTES} to {MAX_RHYTHM_MINUTES}; the setting ends by itself after that.', '被拒绝', 'adjust_my_clock'
+        if type(minutes) is not int or minutes < 1:
+            return 'Use a positive whole number of minutes.', '被拒绝', 'adjust_my_clock'
         if not isinstance(reason, str) or not ' '.join(reason.split()) or len(reason) > MAX_ALARM_REASON_CHARS:
             return f'The reason must contain 1 to {MAX_ALARM_REASON_CHARS} characters.', '被拒绝', 'adjust_my_clock'
-        record = {'mode': mode, 'until': (current + timedelta(minutes=minutes)).isoformat(), 'set_at': current.isoformat(), 'reason': ' '.join(reason.split())}
+        try:
+            until = current + timedelta(minutes=minutes)
+        except OverflowError:
+            return 'Choose a duration within the calendar range.', '被拒绝', 'adjust_my_clock'
+        record = {'mode': mode, 'until': until.isoformat(), 'set_at': current.isoformat(), 'reason': ' '.join(reason.split())}
         if mode == 'custom':
             interval = args.get('interval_minutes')
-            if type(interval) is not int or not MIN_CUSTOM_INTERVAL <= interval <= MAX_CUSTOM_INTERVAL:
-                return f'custom needs interval_minutes from {MIN_CUSTOM_INTERVAL} to {MAX_CUSTOM_INTERVAL}.', '被拒绝', 'adjust_my_clock'
+            if type(interval) is not int or interval < 1:
+                return 'Choose a positive interval in whole minutes.', '被拒绝', 'adjust_my_clock'
+            try:
+                current + timedelta(minutes=interval)
+            except OverflowError:
+                return 'Choose an interval within the calendar range.', '被拒绝', 'adjust_my_clock'
             record['interval_minutes'] = interval
         try:
             self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-rhythm.json', record)
@@ -347,7 +349,7 @@ class AutonomyController:
 
     def _mean_interval(self, rhythm):
         base = self.interval.total_seconds() / 60
-        return {'silent': None, 'quieter': base * QUIETER_FACTOR, 'custom': float(rhythm.get('interval_minutes', base))}.get(rhythm['mode'], base)
+        return {'silent': None, 'custom': float(rhythm.get('interval_minutes', base))}.get(rhythm['mode'], base)
 
     def rhythm_text(self):
         rhythm = self._read_rhythm()
@@ -355,9 +357,7 @@ class AutonomyController:
             return f'normal (natural wakes about every {round(self._mean_interval(rhythm))} minutes on average).'
         left = max(int((rhythm['until'] - datetime.now().astimezone()).total_seconds() // 60), 0)
         mode = rhythm['mode']
-        if mode == 'quieter':
-            what = f'quieter (about every {round(self._mean_interval(rhythm))} minutes)'
-        elif mode == 'silent':
+        if mode == 'silent':
             what = 'no natural wakes'
         else:
             what = f'custom, about every {rhythm["interval_minutes"]} minutes'
@@ -373,6 +373,8 @@ class AutonomyController:
         except (TypeError, ValueError) as exc:
             raise UserError('自主活动开关状态损坏，已停止；请保留 data 文件夹。') from exc
         for row in reversed(self.rows):
+            if row.get('wake_source') == 'garden':
+                continue
             try:
                 when = datetime.fromisoformat(row['started_at'])
             except (TypeError, ValueError) as exc:
@@ -385,9 +387,11 @@ class AutonomyController:
             reference = max(reference, rhythm['since'])
         if (mean := self._mean_interval(rhythm)) is None:
             return None
-        next_at = reference + timedelta(minutes=self._natural_wait(reference, mean))
-        if rhythm['mode'] != 'normal' and next_at >= rhythm['until']:
-            next_at = rhythm['until'] + timedelta(minutes=self._natural_wait(rhythm['until'], self._mean_interval({'mode': 'normal'})))
+        wait = timedelta(minutes=self._natural_wait(reference, mean))
+        if rhythm['mode'] != 'normal' and wait >= rhythm['until'] - reference:
+            reference = rhythm['until']
+            wait = timedelta(minutes=self._natural_wait(reference, self._mean_interval({'mode': 'normal'})))
+        next_at = reference + wait
         return self.started_at + timedelta(minutes=self._natural_wait(self.started_at, mean)) if next_at < self.started_at else next_at
 
     def next_wake(self):
@@ -504,15 +508,28 @@ class AutonomyController:
             parts.append(prompts.fill(prompts.text('autonomy.wake_quiet'), {'hours': self.quiet_text()}))
         parts.append(prompts.fill(prompts.text('autonomy.wake_rhythm'), {'rhythm': self.rhythm_text()}))
         if pending := self._pending_alarms():
-            parts.append(prompts.fill(prompts.text('autonomy.wake_scheduled'), {'alarms': '; '.join(
-                f'{a["alarm_id"]} at {self._local_time(a["at"]).strftime("%Y-%m-%d %H:%M")} {json.dumps(a["reason"], ensure_ascii=False)}' for a in pending)}))
+            shown = []
+            for alarm in pending:
+                when = self._local_time(alarm['at']).strftime('%Y-%m-%d %H:%M')
+                line = f'{alarm["alarm_id"]} at {when} {json.dumps(alarm["reason"], ensure_ascii=False)}'
+                if len('; '.join([*shown, line]).encode()) > MAX_CONTEXT_BYTES // 8:
+                    shown.append(f'{len(pending)} pending in total. See my_log(view=alarms).')
+                    break
+                shown.append(line)
+            parts.append(prompts.fill(prompts.text('autonomy.wake_scheduled'), {'alarms': '; '.join(shown)}))
         return ' '.join(parts)
 
     def _today(self, stamp=None):
         return stamp.date().isoformat() if stamp else self.chat.budget.clock()[:10]
 
     def _eligible_count(self, day=None):
-        return self.activity.wake_count(self.rows, day or self._today())
+        day = day or self._today()
+        used = self.activity.wake_count(self.rows, day)
+        # A fresh wake occupies its slot before its final receipt is appended. Resumes already have a row.
+        bg = self.chat.bg
+        if self.active and bg and not bg.is_glance and bg.wake_source != 'garden' and bg.run_id.startswith(day):
+            used += 1
+        return used
 
     def _wake_blocked(self, current, due_alarms, *, garden=False):
         limit = self.daily_max_runs
@@ -613,9 +630,8 @@ class AutonomyController:
             approval=self._capture_approval, **kwargs,
         )
 
-    def send_wake(self, wake_reason, **send):
-        self.chat.bg.wake_reason = wake_reason
-        context = self._context(wake_reason)
+    def send_wake(self, **send):
+        context = self._context(self.chat.bg.wake_reason)
         answer = self.chat.send(context.text, autonomy=True, memory_query=context.memory_query, **send)
         self._mark_missed_reported()
         return answer
@@ -672,10 +688,16 @@ class AutonomyController:
         delivery, grant, bg = ExitStack(), Decimal(0), None
         interrupted, budget_exhausted, answer = False, False, None
         try:
-            starting_task = self.chat.long_tasks.read()
+            starting = {} if garden else self.chat.long_tasks.read_all()
 
-            bg = delivery.enter_context(self.wake_turn(
-                started_at, lambda: self.chat.long_tasks.user_paused(starting_task)))
+            def suspended():
+                current = self.chat.bg
+                if not current.goal_id and (garden or not current.writing):
+                    return False
+                return self.chat.long_tasks.user_paused(starting, current.goal_id)
+
+            bg = delivery.enter_context(self.wake_turn(started_at, suspended))
+            bg.wake_reason = wake_reason
             active = {'started_at': started_at}
             if garden:
                 active['wake_source'] = 'garden'
@@ -693,7 +715,7 @@ class AutonomyController:
             if interrupted:
                 answer = ''
             else:
-                answer = self.send_wake(wake_reason)
+                answer = self.send_wake()
         except BudgetExceeded as exc:
             budget_exhausted = True
             record.update(result='搁置', result_reason=str(exc), decision='后台预算不足，本次没有继续调用。')
@@ -753,10 +775,10 @@ def _activity_history(chat, rows):
 
 def activity_command(chat, controller=None):
     rows = controller.rows if controller else chat.store.read_incremental(f'{chat.cfg.id}/autonomy.jsonl')
-    task = chat.long_tasks.summary()
-    task_line = '' if task is None else (
+    task_line = ''.join(
         f"长期任务：{task['title']}（{task['status']}）\n最近进度/结果：{task['progress']}\n"
-        f"下一步：{task['next_step']}\n等待确认：{task['waiting_for'] or '无'}\n")
+        f"下一步：{task['next_step']}\n等待确认：{task['waiting_for'] or '无'}\n"
+        for task in map(chat.long_tasks.summary, chat.long_tasks.read_all().values()))
     if not rows:
         return task_line + ('还没有自主活动记录。' if not task_line else '')
     lines = []

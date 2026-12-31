@@ -21,6 +21,7 @@ class TurnState:
     read_message_id: str | None = None
     reply_route: Any = None
     reply_origin: str | None = None
+    goal_id: str | None = None
     reply_current: Callable[[], bool] | None = None
     persisted: bool = False
     delivery_rejected: bool = False
@@ -162,6 +163,8 @@ class BackgroundContext:
     glance_steps: Any = None
     run_budget: Any = None
     wake_reason: str | list | dict | None = None
+    goal_id: str | None = None
+    writing: bool = False
     turn: Any = None
     stopped: bool = False
 

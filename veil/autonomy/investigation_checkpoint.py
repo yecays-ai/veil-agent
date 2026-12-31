@@ -174,7 +174,7 @@ class InvestigationCheckpoint:
         return None
 
     def record(self, goal, request_id, name, arguments, state, summary, result, resuming=False,
-               side_effect=None, *, call_id=None):
+               side_effect=None, *, call_id=None, goal_id=None):
         if not goal or name in {'stay_silent', 'reply_later', 'card_action', 'unsend',
                                 'quest_check', 'quest_update'}:
             return
@@ -188,6 +188,8 @@ class InvestigationCheckpoint:
                         'status': 'active', 'reason': '', 'evidence': [], 'updated_at': now()}
                 if isinstance(previous_work, dict):
                     task['work'] = previous_work
+            if goal_id:
+                task['long_task_id'] = goal_id
             from veil.tools.tool_facts import safe_tool_activity_detail
             if side_effect is None:
                 side_effect = requires_replay_guard(name, arguments, None)
@@ -276,18 +278,14 @@ class InvestigationCheckpoint:
 
     def capture_work(self):
         """Project unfinished side-effect work and active long task without overwriting it on read-only turns."""
-        try:
-            long_task = self.long_tasks.read() if self.long_tasks is not None else None
-        except UserError:
-            long_task = None
-        active_task = (long_task if long_task and long_task.get('status') != 'completed' else None)
-        completed_id = (str(long_task.get('task_id') or '')
-                        if long_task and not active_task else '')
-
         with self.store.mutex:
             stored = self._read()
             if stored is None:
                 return None
+            key = stored.get('long_task_id')
+            long_task = self.long_tasks.read(key) if key and self.long_tasks else None
+            active_task = long_task if long_task and long_task['status'] != 'completed' else None
+            completed_id = key if key and not active_task else None
             confirmed, unconfirmed, failed = self._work_evidence(stored)
             current = stored.get('work') if isinstance(stored.get('work'), dict) else None
             goal, source = stored['goal'].strip(), 'request' if stored['goal'].strip() else ''

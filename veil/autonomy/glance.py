@@ -213,7 +213,9 @@ class GlanceController:
             img = getattr(observed, 'image_data_uri', None)
             captured = isinstance(img, str) and img.startswith('data:image/')
             row['visual_status'] = 'not_sent' if captured else ('not_applicable' if (metadata or {}).get('application') == 'desktop' else 'unavailable')
-            context = '\n'.join((identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg), str(observed), prompts.text('autonomy.glance.note')))
+            context = '\n'.join((f'Glance tool limit: {self.max_steps}.',
+                                 identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg),
+                                 str(observed), prompts.text('autonomy.glance.note')))
             send_kwargs = {'autonomy': True, 'extra_context': context, **({'transient_images': [img]} if captured else {})}
             if self.should_yield():
                 row.update(result='被打断', result_reason='观察结束后已离开或停止，未发送模型请求。')

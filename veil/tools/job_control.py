@@ -20,6 +20,8 @@ def job_label(value):
 
 def detail_page(args, key, raw, version, id_field, label, metadata=None):
     offset, limit = args.get('offset', 0), args.get('limit')
+    if args.get('version', version) != version:
+        return 'Record changed. Restart at offset 0.', '被拒绝', label
     if type(offset) is not int or not 0 <= offset <= len(raw):
         return 'Invalid detail offset.', '被拒绝', label
     if limit is not None and (type(limit) is not int or limit < 1):
@@ -52,7 +54,7 @@ def directory_page(args, kind, ids, lookup, fields):
 def job_status_tool(jobs=None, *, owner=False, subagent=False, task_control=False, wake_id=None):
     host = subagent or getattr(jobs, 'host_jobs', None) is not None
     subs = getattr(jobs, 'subagents', None)
-    actions = ['status'] if subagent else ['status', 'detail']
+    actions = ['status'] if subagent else ['status', 'current', 'detail']
     props = {'action': {'type': 'string', 'enum': actions}, 'offset': {'type': 'integer', 'minimum': 0}}
     schema = {'type': 'object', 'properties': props, 'additionalProperties': False}
     if subagent:
@@ -62,19 +64,16 @@ def job_status_tool(jobs=None, *, owner=False, subagent=False, task_control=Fals
     else:
         description = 'Task or subagent receipts. Continue with next_offset as offset.'
         props['limit'] = {'type': 'integer', 'minimum': 1, 'description': 'Detail characters or up to 24 entries.'}
+        props['task_id'] = {'type': 'string', 'description': 'Use current or history IDs for detail.'}
         if owner or wake_id:
             actions.append('history')
-            props['task_id'] = {'type': 'string', 'description': 'Use history IDs for detail.'}
-        if wake_id:
-            props['wake'] = {'type': 'boolean', 'description': 'With detail, read current autonomous wake receipts.'}
         if subs:
             props['wait_seconds'] = {'type': 'integer', 'minimum': 0, 'maximum': 30, 'description': 'Subagent status only.'}
         if (owner and (host or subs)) or (task_control and subs):
             actions.extend(('stop', 'list'))
             if not owner:
                 description += ' List and stop only subagents of this task.'
-        if 'history' in actions or 'list' in actions:
-            props['version'] = {'type': 'string', 'description': 'Optional: check that the directory is unchanged.'}
+        props['version'] = {'type': 'string', 'description': 'Optional: check that the directory is unchanged.'}
     if host or subs:
         props['job_id'] = {'type': 'string', 'description': 'For a specific job.'}
     if host:
@@ -115,7 +114,7 @@ def retained_output_hint(raw):
     if re.fullmatch(r'sub-[0-9a-f]{16}', job):
         return f"Reread with quest_check(action=detail, job_id={job}, offset={output.get('offset', 0)}) and a smaller limit."
     if 'text' in output and 'next_offset' in output:
-        target = ', wake=true' if 'wake_id' in output else (f", task_id={output['task_id']}" if output.get('archived') else '')
+        target = f", task_id={output['task_id']}" if output.get('task_id') else ''
         return f"Reread with quest_check(action=detail{target}, offset={output.get('offset', 0)}) and a smaller limit."
     if 'task_id' in output and 'progress' in output:
         return 'Read the current task with quest_check(action=detail) and a smaller limit.'

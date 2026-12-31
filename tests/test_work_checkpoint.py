@@ -12,8 +12,8 @@ class FakeLongTasks:
     def __init__(self, task=None):
         self.task = task
 
-    def read(self):
-        return self.task
+    def read(self, key):
+        return self.task if self.task and self.task['task_id'] == key else None
 
 
 def evidence(tool='scribble', path='lab/a.html', state='成功', read_only=False, when=None):
@@ -29,10 +29,12 @@ class WorkCheckpointTests(unittest.TestCase):
         self.long_tasks = FakeLongTasks()
         self.checkpoint = InvestigationCheckpoint(self.store, 'test', self.long_tasks)
 
-    def make(self, rows, goal='build the page'):
+    def make(self, rows, goal='build the page', goal_id=None):
         existing = self.checkpoint.read() or {}
         payload = {'id': existing.get('id', 'i1'), 'goal': goal, 'request_id': 'r1', 'status': 'completed',
                    'reason': '', 'updated_at': now(), 'evidence': rows}
+        if goal_id:
+            payload['long_task_id'] = goal_id
         if 'work' in existing:
             payload['work'] = existing['work']
         self.checkpoint._save(payload)
@@ -62,10 +64,16 @@ class WorkCheckpointTests(unittest.TestCase):
         self.assertEqual(kept['id'], first['id'])
         self.assertEqual(kept['goal'], 'build the page')
 
+    def test_unrelated_goal_never_replaces_the_actual_request(self):
+        self.long_tasks.task = {'task_id': 'other', 'title': 'Packing', 'status': 'active'}
+        self.make([evidence()])
+        work = self.checkpoint.capture_work()
+        self.assertEqual((work['goal'], work['long_task_id']), ('build the page', ''))
+
     def test_goal_comes_from_the_long_task_and_brings_its_next_step(self):
         self.long_tasks.task = {'task_id': 't1', 'title': 'Six-day hunt', 'goal': 'finish', 'status': 'active',
                                 'next_step': 'check the third clue', 'updated_at': now()}
-        self.make([evidence()])
+        self.make([evidence()], goal_id='t1')
         saved = self.checkpoint.capture_work()
         self.assertEqual(saved['goal'], 'Six-day hunt')
         self.assertEqual(saved['goal_source'], 'long_task')
@@ -82,7 +90,7 @@ class WorkCheckpointTests(unittest.TestCase):
     def test_a_completed_long_task_closes_the_checkpoint(self):
         self.long_tasks.task = {'task_id': 't1', 'title': 'Done thing', 'goal': 'x', 'status': 'active',
                                 'next_step': '', 'updated_at': now()}
-        self.make([evidence()])
+        self.make([evidence()], goal_id='t1')
         self.checkpoint.capture_work()
         self.long_tasks.task['status'] = 'completed'
         saved = self.checkpoint.capture_work()

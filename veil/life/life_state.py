@@ -202,11 +202,12 @@ def _task_lines(task, history, rows):
             details = ', '.join(str(value) for value in (status, day) if value)
             held.append(title + (f' [{details}]' if details else ''))
 
-    if isinstance(task, dict) and isinstance(task.get('title'), str):
-        add(task, 'long task', task.get('status'), task.get('updated_at'))
+    current = task if isinstance(task, list) else [task] if task else []
+    for goal in reversed(current):
+        add(goal, 'long task', goal.get('status'), goal.get('updated_at'))
     for old in reversed(list(history)):
         if isinstance(old, dict) and isinstance(old.get('title'), str) and (
-                not isinstance(task, dict) or old.get('task_id') != task.get('task_id')):
+                all(old.get('task_id') != goal.get('task_id') for goal in current)):
             add(old, None, old.get('status', 'completed'), old.get('updated_at'))
     for row in rows:
         if row['kind'] == 'plan':
@@ -214,6 +215,8 @@ def _task_lines(task, history, rows):
     lines = []
     if active or task:
         lines.append('now: ' + ('; '.join(active[:1 + MAX_PLANS]) if active else 'nothing active'))
+    if len(current) > 1:
+        lines.append('All current goals: quest_check(action=current).')
     if held:
         lines.append('hold: ' + '; '.join(held[:MAX_PLANS]))
     finished.sort(key=lambda item: item[0], reverse=True)

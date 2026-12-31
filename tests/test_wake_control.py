@@ -43,6 +43,27 @@ class WakeControlTests(unittest.TestCase):
         return {'alarm_id': alarm_id, 'state': 'pending', 'reason': note,
                 'at': (datetime.now().astimezone() - timedelta(minutes=minutes_ago)).isoformat()}
 
+    def test_garden_does_not_move_the_natural_wake_or_consume_slots(self):
+        first = self.controller.next_wake()
+        for index in range(24):
+            stamp = first - timedelta(minutes=24 - index)
+            self.controller.rows.append(dict(started_at=stamp.isoformat(), wake_source='garden'))
+        self.assertEqual(self.controller.next_wake(), first)
+        self.assertEqual(self.controller._eligible_count(), 0)
+
+    def test_long_range_alarms_can_be_found_and_cancelled_beyond_the_brief(self):
+        from veil.autonomy.wake_record import read_activity
+        for i in range(28):
+            at = datetime.now().astimezone() + timedelta(days=i + 8)
+            result, state, _ = self.controller.set_my_alarm({'at': at.isoformat(), 'reason': 'Trip ' + str(i) + 'x' * 200})
+            self.assertEqual(state, '成功', result)
+        self.assertIn('my_log(view=alarms)', self.controller.wake_count_text())
+        first = json.loads(read_activity(self.chat, {'view': 'alarms'})[0])
+        last = json.loads(read_activity(self.chat, dict(view='alarms', offset=first['next_offset'], version=first['version']))[0])
+        key = last['alarms'][-1]['alarm_id']
+        self.assertEqual(self.controller.set_my_alarm(dict(at='', reason='', cancel=key))[1], '成功')
+        self.assertEqual(len(self.controller._pending_alarms()), 27)
+
     def test_natural_wake_varies_but_a_restart_gets_the_same_time(self):
         start = datetime(2026, 10, 27, 8, 0).astimezone()
         waits = [self.controller._natural_wait(start + timedelta(minutes=7 * i), 90) for i in range(400)]
@@ -55,11 +76,10 @@ class WakeControlTests(unittest.TestCase):
         start = datetime(2026, 10, 27, 8, 0).astimezone()
         quieter = [self.controller._natural_wait(start + timedelta(minutes=7 * i), 225) for i in range(200)]
         self.assertGreater(sum(quieter) / len(quieter), 150)
-        result, state, _ = self.controller.adjust_my_clock(
-            {'mode': 'quieter', 'minutes': 120, 'reason': 'I want to read quietly for a while.'})
-        self.assertEqual(state, '成功')
-        self.assertIn('quieter', self.controller.wake_count_text())
-        self.assertIn('read quietly', self.controller.wake_count_text())
+        self.controller.chat.store.replace(self.controller.chat.cfg.id + '/autonomy-rhythm.json', {
+            'mode': 'quieter', 'reason': 'Read quietly', 'set_at': start.isoformat(),
+            'until': (datetime.now().astimezone() + timedelta(hours=2)).isoformat()})
+        self.assertIn('Read quietly', self.controller.wake_count_text())
         _, state, _ = self.controller.adjust_my_clock({'mode': 'custom', 'minutes': 60, 'reason': 'x'})
         self.assertEqual(state, '被拒绝')
         _, state, _ = self.controller.adjust_my_clock(
@@ -162,7 +182,7 @@ class WakeControlTests(unittest.TestCase):
         self.assertIn('adjust_my_clock', names)
         self.assertEqual(tool_policy('adjust_my_clock'), 'allow')
         call = SimpleNamespace(function=SimpleNamespace(name='adjust_my_clock', arguments=json.dumps({
-            'mode': 'quieter', 'minutes': 60, 'reason': 'Resting.'})))
+            'mode': 'custom', 'minutes': 10080, 'interval_minutes': 720, 'reason': 'Resting.'})))
         execution = chat_dispatch._execute_tool_call(self.chat, call, 'request', 'call', False)
         self.assertEqual(execution.state, '成功')
         self.assertIn('Scheduled wakes you set still ring', execution.result)

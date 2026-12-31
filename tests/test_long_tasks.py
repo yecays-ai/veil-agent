@@ -102,12 +102,16 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(edit_desktop_record(chat, dict(view, state='active'))[0], 200)
         self.assertEqual(self.tasks.read()['status'], 'active')
 
-    def test_create_updates_and_refuses_to_replace_unfinished_task(self):
+    def test_two_unfinished_tasks_keep_independent_progress_after_restart(self):
         task_id = self.create()
         result, state, _ = self.tasks.invoke('quest_update', {
             'action': 'create', 'title': 'Replacement', 'goal': 'New goal'})
-        self.assertEqual(state, '被拒绝')
-        self.assertIn(task_id, result)
+        self.assertEqual(state, '成功', result)
+        self.tasks = LongTaskStore(self.store, 'peter')
+        current = json.loads(self.tasks.invoke('quest_check', {'action': 'current'})[0])['tasks']
+        self.assertEqual(len(current), 2)
+        second = current[0]['task_id']
+        self.tasks.edit_from_desktop(second, {'state': 'paused'})
         _, state, _ = self.tasks.invoke('quest_update', {
             'action': 'update', 'task_id': task_id, 'progress_update': 'Part one is in lab/part-one.md.',
             'next_step': 'Write part two.'})
@@ -115,6 +119,19 @@ class LongTaskTests(unittest.TestCase):
         saved = self.tasks.read()
         self.assertEqual(saved['progress'][0]['text'], 'Part one is in lab/part-one.md.')
         self.assertEqual(saved['next_step'], 'Write part two.')
+        self.assertEqual(self.tasks.read(second)['status'], 'paused')
+        self.assertEqual(self.tasks.read(second)['progress'], [])
+        from veil.life.life_records import LifeRecords, desktop_records, edit_desktop_record
+        chat = SimpleNamespace(long_tasks=self.tasks, life_records=LifeRecords(self.store, 'peter'))
+        visible = {row['title']: row for row in desktop_records(chat)['records'] if row.get('source') == 'long_task_update'}
+        self.assertEqual(set(visible), {'Replacement', 'Three-part study'})
+        other = visible['Replacement']
+        status, _ = edit_desktop_record(chat, dict(id=other['id'], expected_revision=other['revision'], state='completed'))
+        self.assertEqual(status, 200)
+        self.tasks.edit_from_desktop(task_id, {'title': 'Still working'})
+        reopened = LongTaskStore(self.store, 'peter')
+        self.assertEqual(reopened.desktop_detail(second)['status'], 'completed')
+        self.assertEqual(reopened.read(task_id)['next_step'], 'Write part two.')
 
     def test_tasks_are_separated_by_role(self):
         self.create()

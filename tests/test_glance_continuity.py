@@ -158,6 +158,22 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertEqual((record['result'], record['visual_status'], record['cost_cny']), ('被打断', 'not_sent', '0'))
         self.assertFalse(hub.autonomy_busy)
 
+    def test_glance_uses_its_configured_steps_instead_of_chat_steps(self):
+        from tests.chat_fixture import _text_message, _tool_message
+        cfg = replace(self.cfg, glance={'enabled': True, 'max_steps': 5}, tools={'enabled': True, 'max_steps': 2})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        hub = Hub('Test', ActivityState(self.store.root / 'test/resident-state.json'))
+        glance = GlanceController(chat, hub, clock=object())
+        glance._observe = Mock(return_value=({}, 'Fictional window', None))
+        glance._desktop_is_open = lambda: True
+        self.model.side_effect = [
+            *[(_tool_message((str(i), 'thought', dict(action='create', text=f'Idea {i}'))), 20, 5, 0) for i in range(5)],
+            (_text_message('Done'), 20, 5, 0)]
+        glance.run()
+        self.assertIn('Glance tool limit: 5', str(self.model.call_args_list[0].args[0]))
+        self.assertEqual(len(chat.thoughts.offer(set())), 5)
+        self.assertFalse(self.model.call_args.kwargs.get('tools'))
+
     def test_stop_during_glance_does_not_report_completion(self):
         chat = Chat(replace(self.cfg, glance={'enabled': True}), self.store, self.budget, self.model)
         hub = Hub('Test', ActivityState(self.store.root / 'test/resident-state.json'))

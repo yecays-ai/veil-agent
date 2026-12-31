@@ -1808,8 +1808,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         pages = []
 
         def endpoint(req):
-            check = next(t['function'] for t in req['tools'] if t['function']['name'] == 'quest_check')
-            self.assertIn('wake', check['parameters']['properties'])
+            check = next(t['function'] for t in req['tools'] if t['function']['name'] == 'my_log')
+            self.assertIn('current', check['parameters']['properties']['view']['enum'])
             if len(harness.calls) > 1:
                 receipt = next(m['content'] for m in reversed(req['messages']) if m.get('role') == 'tool')
                 pages.append(json.loads(next(line for line in receipt.splitlines() if line.startswith('{'))))
@@ -1817,7 +1817,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             if offset is None and sum(p['next_offset'] is None for p in pages) < 2:
                 offset = 0
             if offset is not None:
-                call = _tool_call(f'history-{len(pages)}', 'quest_check', dict(action='detail', wake=True, offset=offset))
+                call = _tool_call(f'history-{len(pages)}', 'my_log', dict(view='current', offset=offset))
                 return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
             return _ok_reply(req, 'Finished.')
 
@@ -1935,8 +1935,34 @@ class G202ModelRoutingTests(unittest.TestCase):
         wake, = store.read('test/autonomy.jsonl')
         self.assertEqual(wake['started_at'], due['autonomy_run_id'])
 
+    def test_garden_continuation_is_not_owned_by_an_unrelated_goal(self):
+        harness, recover = _offline_until_recovered('Back in the forum.')
+        _, _, _, chat, _ = self._make_chat(harness)
+        runner = self._activity_runner(chat)
+        chat.long_tasks.invoke('quest_update', dict(action='create', title='Packing', goal='Pack'))
+        with patch.object(runner, 'garden_wake_enabled', return_value=True):
+            self.assertIsNotNone(runner.queue_garden_wake('forum_notification_available'))
+            self.assertTrue(runner.claim_due())
+            runner.run()
+            self.assertFalse(chat.paused_tasks.paused_task()['task_id'])
+            chat.long_tasks.edit_from_desktop(chat.long_tasks.read()['task_id'], {'state': 'completed'})
+            recover()
+            self._advance(3600)
+            due = chat.paused_tasks.claim_due_paused_task(chat)
+            resume_claimed(chat, due, runner.hub.output, runner=runner)
+        self.assertEqual(chat.paused_tasks.paused_task()['status'], 'completed')
+        self.assertEqual(runner._eligible_count(), 0)
+
     def test_completed_goal_retires_waiting_wake_after_restart(self):
-        harness, _ = _offline_until_recovered('Should not replay')
+        def endpoint(req):
+            if len(harness.calls) == 1:
+                content = next(msg['content'] for msg in req['messages'] if 'Current long-task state: ' in str(msg))
+                goal, _ = json.JSONDecoder().raw_decode(content.split('Current long-task state: ', 1)[1])
+                call = _tool_call('focus', 'quest_update', dict(action='focus', task_id=goal['task_id']))
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[call]))
+            return httpx.Response(503, json={'error': {'message': 'offline'}})
+
+        harness = FakeProviderHarness(dict.fromkeys(['fake-primary', 'fake-backup'], endpoint))
         _, _, _, chat, _ = self._make_chat(harness)
         runner = self._activity_runner(chat)
         chat.long_tasks.invoke('quest_update', dict(action='create', title='Packing', goal='Pack'))

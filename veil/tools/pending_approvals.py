@@ -453,46 +453,6 @@ class PendingApprovals:
             approvals.write_items(self.path, data)
 
 
-def last_wake_slot(chat):
-    controller = chat.autonomy_controller
-    return bool(controller and not (chat.bg and (chat.bg.is_glance or getattr(chat.bg, 'wake_source', None) == 'garden'))
-                and controller._eligible_count() + int(chat.turn.autonomy) >= controller.daily_max_runs)
-
-
-def wake_quota_fact(chat):
-    controller = chat.autonomy_controller
-    if controller is None:
-        return ''
-    used, limit = controller._eligible_count(), controller.daily_max_runs
-    return f'Autonomous wakes today: {used}/{limit} used ({max(0, limit - used)} left).'
-
-
-def read_activity(chat, args):
-    from veil.core.facts import activity_history, daily_activity_stats
-
-    name = 'my_log'
-    if not isinstance(args, dict) or args.get('view', 'recent') not in ('recent', 'directory', 'detail', 'wakes_today', 'today_stats'):
-        return 'Choose directory, detail, recent, wakes_today or today_stats.', '被拒绝', name
-    if args.get('view') == 'wakes_today':
-        return wake_quota_fact(chat) or 'The wake count is unavailable here.', '成功', name
-    if args.get('view') == 'today_stats':
-        rows = chat.store.read_incremental(f'{chat.cfg.id}/autonomy.jsonl')
-        return json.dumps(daily_activity_stats(rows), ensure_ascii=False), '成功', name
-    view = args.get('view', 'detail' if args.get('activity_id') else 'recent')
-    try:
-        pending_only = args.get('pending_only', False)
-        if type(pending_only) is not bool or (pending_only and not chat.turn.dream):
-            raise UserError('pending_only=true is available during Dream only.')
-        fields = {k: args[k] for k in ('query', 'after', 'created_from', 'created_to', 'activity_id', 'offset', 'version', 'limit') if k in args}
-        result = activity_history(chat.store, chat.cfg, args.get('count', None if view == 'directory' else 3),
-                                  view=view, result_limit=(chat.cfg.tools or {}).get('max_result_bytes', 8192),
-                                  pending_ids=chat.turn.dream_pending.get(name, frozenset()) if pending_only else None,
-                                  include_unconfirmed=not chat.turn.dream, **fields)
-        return result, '成功', name
-    except UserError as exc:
-        return str(exc), '被拒绝', name
-
-
 def request_screen_share(chat, args):
     from veil.autonomy import phone_push
     from veil.phone_activity import ACTIVITY_FILE
@@ -524,8 +484,6 @@ def request(chat, args):
     reason = ' '.join(str(args.get('reason') or '').split())[:200]
     if kind not in ('budget', 'action', 'extra_wake', 'enable') or not summary or not reason:
         return 'Choose budget, action, extra_wake or enable, with summary and reason.', '被拒绝', 'beg_lan'
-    if (chat.turn.autonomy if hasattr(chat, 'turn') else False) and kind != 'extra_wake':
-        return 'This autonomous slot can only request one extra wake.', '被拒绝', 'beg_lan'
     activity = args.get('activity') or 'autonomy'
     if activity not in ('autonomy', 'glance', 'chat'):
         return 'activity must be autonomy, glance or chat.', '被拒绝', 'beg_lan'

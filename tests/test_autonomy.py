@@ -64,6 +64,45 @@ daily_budget_cny = "2"
         self.hub = Hub('Test', self.activity)
         self.controller = AutonomyController(self.chat, self.hub)
 
+    def test_autonomy_uses_its_own_step_budget_and_life_tools(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 1},
+                      autonomy={**self.cfg.autonomy, 'max_tool_steps': 4})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        self.activity.set(True)
+        runner = AutonomyController(chat, self.hub)
+        self.model.side_effect = [
+            (_tool_message(('calendar', 'life_record', {'action': 'list', 'kind': 'note'})), 20, 5, 0),
+            (_text_message('Done'), 20, 5, 0)]
+        runner.run()
+        offered = {s['function']['name'] for s in self.model.call_args_list[0].kwargs['tools']}
+        self.assertTrue({'life_record', 'quest_check', 'quest_update', 'pocket', 'ledger'} <= offered)
+        self.assertEqual(runner.rows[-1]['tools'][0]['state'], '成功')
+
+    def test_last_slot_is_visible_before_wake_receipt_is_saved(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        self.activity.set(True)
+        self.activity.set_budget_limits({'daily_max_runs': 1})
+        runner = AutonomyController(chat, self.hub)
+
+        def model(messages, **kwargs):
+            if self.model.call_count == 1:
+                self.assertIn('1 of 1 used', str(messages))
+                return _tool_message(('quota', 'my_log', dict(view='wakes_today'))), 20, 5, 0
+            if self.model.call_count == 2:
+                self.assertIn('1/1 used (0 left)', messages[-1]['content'])
+                at = clock.now.return_value + timedelta(minutes=20)
+                return _tool_message(('alarm', 'set_my_alarm', dict(at=at.isoformat(), reason='Back later'))), 20, 5, 0
+            self.assertIn('already used', messages[-1]['content'])
+            return _text_message('Done'), 20, 5, 0
+
+        self.model.side_effect = model
+        with patch('veil.autonomy.autonomy.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.now().astimezone().replace(hour=8)
+            runner.run()
+        self.assertEqual(self.model.call_count, 3)
+        self.assertEqual(runner._eligible_count(), 1)
+
     def test_ordinary_wake_rechecks_activity_before_dispatch(self):
         self.activity.set(True)
         self.activity.set(False)
@@ -729,7 +768,7 @@ daily_budget_cny = "2"
         life = self.chat.life_records
         with (patch.object(life, 'read', return_value=life_rows) as read,
               patch.object(life, 'daily_checks', wraps=life.daily_checks) as checks,
-              patch.object(self.chat.long_tasks, 'read', wraps=self.chat.long_tasks.read) as tasks):
+              patch.object(self.chat.long_tasks, 'read_all', wraps=self.chat.long_tasks.read_all) as tasks):
             text, q = self.controller._context('9:00 PM bedtime check')
         read.assert_called_once_with()
         checks.assert_called_once_with(life_rows)
@@ -1473,7 +1512,7 @@ daily_budget_cny = "2"
         self.assertEqual(len([row for row in chat.life_records.read() if row['title'] == create['title']]), 1)
 
 
-    def test_next_wake_rejects_too_soon_without_rewriting_and_rejects_over_seven_days(self):
+    def test_next_wake_rejects_too_soon_without_rewriting_and_allows_long_range(self):
         self.activity.set(True)
         result, state, _ = self.controller.set_my_alarm({
             'at': (datetime.now().astimezone() + timedelta(minutes=14)).isoformat(), 'reason': 'Continue research.'})
@@ -1482,8 +1521,8 @@ daily_budget_cny = "2"
         self.assertEqual(self.controller._pending_alarms(), [])
         result, state, _ = self.controller.set_my_alarm({
             'at': (datetime.now().astimezone() + timedelta(days=8)).isoformat(), 'reason': 'Continue research.'})
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('more than 7 days', result)
+        self.assertEqual(state, '成功', result)
+        self.assertEqual(len(AutonomyController(self.chat, self.hub)._pending_alarms()), 1)
         _, state, _ = self.controller.set_my_alarm({
             'at': (datetime.now().astimezone() + timedelta(minutes=16)).isoformat(),
             'reason': 'Finish what I was saying.'})
@@ -1998,7 +2037,40 @@ daily_budget_cny = "2"
         self.assertEqual(activity_actions(shown)[0]['state'], 'succeeded')
         self.assertEqual(row['tools'][0]['state'], '待确认')
 
+    def test_focused_goal_is_not_interrupted_by_pausing_a_different_goal(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        self.activity.set(True)
+        runner = AutonomyController(chat, self.hub)
+        for title in ('Pack', 'Study'):
+            chat.long_tasks.invoke('quest_update', dict(action='create', title=title, goal=title))
+        visible = {}
+
+        def model(messages, **kwargs):
+            if self.model.call_count == 1:
+                content = next(m['content'] for m in messages if 'Long tasks (' in str(m.get('content')))
+                directory, _ = json.JSONDecoder().raw_decode(content.split('quest_check current/detail): ', 1)[1])
+                visible.update({row['title']: row['task_id'] for row in directory})
+                return _tool_message(('select', 'quest_update', dict(action='focus', task_id=visible['Study']))), 20, 5, 0
+            if self.model.call_count == 2:
+                self.assertIn(visible['Study'], messages[-1]['content'])
+                chat.long_tasks.edit_from_desktop(visible['Pack'], dict(state='paused'))
+                return _tool_message(('save', 'quest_update', dict(action='update', task_id=visible['Study'],
+                                                                    progress_update='Read chapter one'))), 20, 5, 0
+            return _text_message('Done'), 20, 5, 0
+
+        self.model.side_effect = model
+        runner.run()
+        self.assertEqual(chat.long_tasks.read(visible['Pack'])['status'], 'paused')
+        self.assertEqual(chat.long_tasks.read(visible['Study'])['progress'][-1]['text'], 'Read chapter one')
+
+    def test_pausing_work_does_not_interrupt_unrelated_thought(self):
+        self._thought_during_edit(paused=False)
+
     def test_editing_paused_title_does_not_interrupt_unrelated_thought(self):
+        self._thought_during_edit(paused=True)
+
+    def _thought_during_edit(self, *, paused):
         from veil.life.life_records import desktop_records, edit_desktop_record
 
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
@@ -2006,7 +2078,8 @@ daily_budget_cny = "2"
         self.controller = AutonomyController(self.chat, self.hub)
         tasks = self.chat.long_tasks
         tasks.invoke('quest_update', dict(action='create', title='Work', goal='Pack'))
-        tasks.edit_from_desktop(tasks.read()['task_id'], {'state': 'paused'})
+        if paused:
+            tasks.edit_from_desktop(tasks.read()['task_id'], {'state': 'paused'})
         self.activity.set(True)
 
         def rename(messages, **kwargs):
@@ -2014,7 +2087,8 @@ daily_budget_cny = "2"
                 return _text_message('Done'), 20, 5, 0
             self.assertIn('thought', {t['function']['name'] for t in kwargs['tools']})
             row = next(r for r in desktop_records(self.chat)['records'] if r.get('source') == 'long_task_update')
-            status, _ = edit_desktop_record(self.chat, dict(id=row['id'], title='Renamed', expected_revision=row['revision']))
+            change = {'title': 'Renamed'} if paused else {'state': 'paused'}
+            status, _ = edit_desktop_record(self.chat, dict(id=row['id'], expected_revision=row['revision'], **change))
             self.assertEqual(status, 200)
             return _tool_message(('idea', 'thought', dict(action='create', text='Watch the moon'))), 20, 5, 0
 
@@ -2063,7 +2137,7 @@ daily_budget_cny = "2"
                     chat.long_tasks.invoke('quest_update', {**create, 'status': existing})
                     goal = chat.long_tasks.read()
                     goal['updated_at'] = (datetime.now().astimezone() - timedelta(days=4)).isoformat()
-                    chat.long_tasks._save(goal)
+                    chat.long_tasks._save(goal, {})
                     view = json.loads(chat.long_tasks.invoke('quest_check', {})[0])
                     self.assertEqual((view['status'], view['updated_at']), (existing, goal['updated_at']))
                     self.assertIn(create['title'], controller._context().memory_query)

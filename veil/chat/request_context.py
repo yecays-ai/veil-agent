@@ -808,7 +808,7 @@ def _private_context(chat, request):
 
 def _runtime_facts(chat, request, stamp, system_event, events):
     from veil.life.wallet import context_line
-    from veil.tools.pending_approvals import wake_quota_fact
+    from veil.autonomy.wake_record import wake_quota_fact
 
     cfg = request.cfg
     stable, changing = self_facts(cfg, chat.budget, request.memory, request.tool_schema)
@@ -827,7 +827,7 @@ def _runtime_facts(chat, request, stamp, system_event, events):
         tasks, life = chat.long_tasks, chat.life_records
         try:
             rows = life.read()
-            blocks.append(state_brief(tasks.read(), tasks.history(MAX_FINISHED), rows, stamp[:10],
+            blocks.append(state_brief(list(tasks.read_all().values()), tasks.history(MAX_FINISHED), rows, stamp[:10],
                                       moods=life.moods(), reference=stamp, cfg=cfg, checks=life.daily_checks(rows)))
         except (OSError, ValueError, UserError, KeyError, TypeError):
             pass

@@ -1,6 +1,18 @@
 """Summarize the outcome of a wake without hiding the reason work stopped."""
 
+import json
 from decimal import Decimal
+
+from veil import prompts
+from veil.core.agent_types import UserError
+from veil.core.facts import (
+    activity_actions,
+    activity_history,
+    daily_activity_stats,
+    stable_hash,
+    wrap_untrusted_tool_data,
+)
+from veil.tools.job_control import detail_page, directory_page
 
 
 def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exhausted):
@@ -37,3 +49,53 @@ def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exha
         record.update(result='搁置', result_reason=stop, program_stop_reason=stop)
         if not record.get('note'):
             record['decision'] = '本次因程序限制中断。'
+
+
+def wake_actions(store, character, run_id):
+    from veil.tools.tool_facts import interrupted_wake_tools
+    rows = store.read_incremental(f'{character}/tools.jsonl')
+    # Paging the wake must not append the query itself to the history being read.
+    actions = interrupted_wake_tools((row for row in rows if not row.get('wake_query')), run_id)
+    return activity_actions({'tools': actions}, per_call=True)
+
+
+def wake_quota_fact(chat):
+    controller = chat.autonomy_controller
+    if controller is None:
+        return ''
+    used, limit = controller._eligible_count(), controller.daily_max_runs
+    return f'Autonomous wakes today: {used}/{limit} used ({max(0, limit - used)} left).'
+
+
+def read_activity(chat, args):
+    name = 'my_log'
+    if isinstance(args, dict) and args.get('view') == 'alarms' and chat.autonomy_controller and not chat.turn.dream:
+        alarms = {alarm['alarm_id']: alarm for alarm in chat.autonomy_controller._pending_alarms()}
+        return directory_page(args, 'alarms', list(alarms), alarms.get, ('alarm_id', 'at', 'reason'))
+    if isinstance(args, dict) and args.get('view') == 'current':
+        if not chat.turn.autonomy or chat.turn.dream or not chat.bg or not chat.bg.run_id:
+            return 'No current wake.', '被拒绝', name
+        key = chat.bg.run_id
+        rows = wake_actions(chat.store, chat.cfg.id, key)
+        page, state, _ = detail_page(args, key, json.dumps(rows, ensure_ascii=False), stable_hash(rows), 'wake_id', name)
+        return wrap_untrusted_tool_data('host_output', prompts.text('safety.untrusted_host_output'), page), state, name
+    if not isinstance(args, dict) or args.get('view', 'recent') not in ('recent', 'directory', 'detail', 'wakes_today', 'today_stats'):
+        return 'Choose directory, detail, recent, wakes_today or today_stats.', '被拒绝', name
+    if args.get('view') == 'wakes_today':
+        return wake_quota_fact(chat) or 'The wake count is unavailable here.', '成功', name
+    if args.get('view') == 'today_stats':
+        rows = chat.store.read_incremental(f'{chat.cfg.id}/autonomy.jsonl')
+        return json.dumps(daily_activity_stats(rows), ensure_ascii=False), '成功', name
+    view = args.get('view', 'detail' if args.get('activity_id') else 'recent')
+    try:
+        pending_only = args.get('pending_only', False)
+        if type(pending_only) is not bool or (pending_only and not chat.turn.dream):
+            raise UserError('pending_only=true is available during Dream only.')
+        fields = {k: args[k] for k in ('query', 'after', 'created_from', 'created_to', 'activity_id', 'offset', 'version', 'limit') if k in args}
+        result = activity_history(chat.store, chat.cfg, args.get('count', None if view == 'directory' else 3),
+                                  view=view, result_limit=(chat.cfg.tools or {}).get('max_result_bytes', 8192),
+                                  pending_ids=chat.turn.dream_pending.get(name, frozenset()) if pending_only else None,
+                                  include_unconfirmed=not chat.turn.dream, **fields)
+        return result, '成功', name
+    except UserError as exc:
+        return str(exc), '被拒绝', name
