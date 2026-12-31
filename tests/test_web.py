@@ -817,6 +817,8 @@ class WebTests(unittest.TestCase):
             row, future = self.call('/api/life')[1]['records']
             self.assertIsNone(future['occurrence_day'])
             self.assertEqual(row['occurrence_day'], tomorrow)
+            for item in (row, future):
+                self.assertEqual(self.call('/api/life', {'find': item['id']})[1]['record'], item)
             self.assertEqual(self.call('/api/life', dict(id=row['id'], expected_revision=row['revision'],
                                                           occurrence_day=day, state='completed'))[0], 400)
             def check(date):

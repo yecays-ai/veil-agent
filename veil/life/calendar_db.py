@@ -5,8 +5,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 
-HISTORY_FIELDS = ('title', 'content', 'date', 'time', 'state')
-
+SCHEMA_VERSION = 3
 SCHEMA = """
 CREATE TABLE records(id TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE INDEX active_reminders ON records(json_extract(body,'$.date'))
@@ -50,21 +49,8 @@ def save_reminder(db, event):
 def save_undo(db, token, before, after, at):
     stamp = datetime.fromisoformat(at).timestamp()
     db.execute('DELETE FROM undo WHERE expires < ?', (stamp,))
-    # The current row already contains the preceding history except for one evicted item.
-    previous = None
-    if before:
-        previous = dict(before)
-        history = previous.pop('history', [])
-        if after.get('history', [])[:-1] != history[-49:]:
-            previous['history'] = history
-        if after.get('history'):
-            for field in HISTORY_FIELDS:
-                if after['history'][-1].get(field) == previous.get(field) and field in previous:
-                    previous.pop(field)
-        if len(history) == 50 and 'history' not in previous:
-            previous['evicted'] = history[0]
     db.execute('INSERT INTO undo VALUES (?,?,?,?,?)',
-               (token, stamp + 86400, after['id'], after['revision'], json.dumps(previous, ensure_ascii=False)))
+               (token, stamp + 86400, after['id'], after['revision'], json.dumps(before, ensure_ascii=False)))
 
 
 class CalendarDB:
@@ -75,7 +61,7 @@ class CalendarDB:
         self._active = None
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, read=False):
         with self.store.mutex:
             if self._active is not None:
                 yield self._active
@@ -83,20 +69,19 @@ class CalendarDB:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 with closing(sqlite3.connect(self.path)) as db, db:
-                    db.execute('BEGIN IMMEDIATE')
+                    ready = read and db.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION
+                    db.execute('BEGIN' if ready else 'BEGIN IMMEDIATE')
                     version = db.execute('PRAGMA user_version').fetchone()[0]
+                    if version > SCHEMA_VERSION or version < 0:
+                        raise ValueError('Unsupported calendar database version')
                     if not version:
-                        from veil.life.calendar_import import import_legacy
                         for sql in SCHEMA.strip().split(';'):
                             if sql.strip():
                                 db.execute(sql)
-                        import_legacy(self.path.parent, db)
-                    if version in (0, 1):
-                        from veil.life.calendar_import import normalize_calendar
-                        normalize_calendar(db)
-                        db.execute('PRAGMA user_version=2')
-                    elif version != 2:
-                        raise ValueError('Unsupported calendar database version')
+                    if version < SCHEMA_VERSION:
+                        from veil.life.calendar_import import migrate_calendar
+                        migrate_calendar(self.path.parent, db, version)
+                        db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
                     self._active = db
                     try:
                         yield db
@@ -111,15 +96,15 @@ class CalendarDB:
     def read(self, *, history=True):
         sql = 'SELECT body FROM records ORDER BY rowid' if history else (
             "SELECT json_remove(body, '$.history') FROM records ORDER BY rowid")
-        with self.transaction() as db:
+        with self.transaction(read=True) as db:
             return [json.loads(body) for body, in db.execute(sql)]
 
     def periods(self):
-        with self.transaction() as db:
+        with self.transaction(read=True) as db:
             return [dict(start=start, end=end) for start, end in db.execute('SELECT start,end FROM periods ORDER BY start')]
 
     def missed_reminders(self):
-        with self.transaction() as db:
+        with self.transaction(read=True) as db:
             return {(key, schedule): missed for key, schedule, missed in db.execute(
                 'SELECT id,schedule,missed FROM reminders WHERE missed IS NOT NULL')}
 
@@ -129,7 +114,7 @@ class CalendarDB:
                        (day, 'hint' if hint else 'wake', json.dumps({'failed': failed})))
 
     def daily_checks(self, *, record_id=None, since=None):
-        with self.transaction() as db:
+        with self.transaction(read=True) as db:
             started = db.execute('SELECT start FROM tracking').fetchone()
             sql = 'SELECT day,id,body FROM checks WHERE day>=?'
             params = [since or '']
@@ -142,7 +127,7 @@ class CalendarDB:
             return {'started': started and started[0], 'days': days}
 
     def moods(self):
-        with self.transaction() as db:
+        with self.transaction(read=True) as db:
             return {day: json.loads(body) for day, body in db.execute('SELECT day,body FROM moods')}
 
     def _write_mood(self, day, person, emoji, stamp):
@@ -171,15 +156,7 @@ class CalendarDB:
                 raise ValueError('record changed since automatic update')
             before = json.loads(previous)
             if before:
-                history = before.pop('history', current.get('history', [])[:-1])
-                if current.get('history'):
-                    old = current['history'][-1]
-                    for field in HISTORY_FIELDS:
-                        if field in old:
-                            before.setdefault(field, old[field])
-                if 'evicted' in before:
-                    history.insert(0, before.pop('evicted'))
-                before.update(revision=revision + 1, history=history)
+                before['revision'] = revision + 1
                 save_record(db, before)
             else:
                 db.execute('DELETE FROM records WHERE id=?', (key,))

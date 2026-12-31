@@ -1,5 +1,6 @@
 """One-time import. Source files stay untouched for recovery, never read by normal operations."""
 import json
+import logging
 from datetime import datetime
 from hashlib import sha256
 
@@ -12,6 +13,7 @@ from veil.life.calendar_db import (
     save_undo,
 )
 
+# Retired calendar-settings.json is backed up only.
 SOURCES = ('life-records.json', 'life-moods.json', 'life-daily-checks.jsonl',
            'calendar-reminders.jsonl', 'calendar-daily-reminders.jsonl', 'calendar-daily-hints.jsonl',
            'calendar-agreements.jsonl', 'life-records-deleted.jsonl', 'calendar-settings.json')
@@ -41,38 +43,60 @@ def _normalize(row):
     return row
 
 
-def normalize_calendar(db):
-    """Normalize both initial imports and v1 databases in the schema transaction."""
-    for key, body in db.execute('SELECT id,body FROM records').fetchall():
-        row = json.loads(body)
-        if row['kind'] == 'diary':
-            db.execute('CREATE TABLE IF NOT EXISTS archived_diary(id TEXT PRIMARY KEY, body TEXT NOT NULL)')
-            db.execute('INSERT INTO archived_diary VALUES (?,?)', (key, body))
-            db.execute('DELETE FROM records WHERE id=?', (key,))
-            db.execute('DELETE FROM undo WHERE id=?', (key,))
-        else:
-            row.setdefault('time', '')
-            save_record(db, _normalize(row))
-    for token, body in db.execute('SELECT token,previous FROM undo').fetchall():
-        previous = json.loads(body)
-        if previous:
-            # Undo payloads omit fields recovered from the latest history entry.
-            previous = _normalize(previous)
-            if 'evicted' in previous:
-                previous['evicted'] = identity_fields(previous['evicted'])
-            db.execute('UPDATE undo SET previous=? WHERE token=?', (json.dumps(previous), token))
-    for day, body in db.execute('SELECT day,body FROM moods').fetchall():
-        slots = json.loads(body)
-        normalized = {semantic_role(k): v for k, v in slots.items()}
-        if len(slots) != len(normalized):
-            raise ValueError('Conflicting calendar mood owners')
-        db.execute('UPDATE moods SET body=? WHERE day=?', (json.dumps(normalized), day))
-    for day, key, body in db.execute('SELECT day,id,body FROM checks').fetchall():
-        entry = identity_fields(json.loads(body))
-        db.execute('UPDATE checks SET body=? WHERE day=? AND id=?', (json.dumps(entry), day, key))
+def migrate_calendar(root, db, version):
+    if not version:
+        _import_legacy(root, db)
+    source = 'life-records.json'
+    try:
+        for key, body in db.execute('SELECT id,body FROM records').fetchall():
+            row = json.loads(body)
+            if row['kind'] == 'diary':
+                db.execute('CREATE TABLE IF NOT EXISTS archived_diary(id TEXT PRIMARY KEY, body TEXT NOT NULL)')
+                db.execute('INSERT INTO archived_diary VALUES (?,?)', (key, body))
+                db.execute('DELETE FROM records WHERE id=?', (key,))
+                db.execute('DELETE FROM undo WHERE id=?', (key,))
+            else:
+                row.setdefault('time', '')
+                save_record(db, _normalize(row))
+        source = 'calendar-agreements.jsonl'
+        for token, key, revision, body in db.execute('SELECT token,id,revision,previous FROM undo').fetchall():
+            previous = json.loads(body)
+            if not previous:
+                continue
+            if version in (1, 2):
+                # Pre-release SQLite snapshots omitted fields already in the following edit.
+                current = record(db, key)
+                if not current or current['revision'] != revision:
+                    continue  # Stale receipts cannot be applied.
+                history = current.get('history', [])
+                if history:
+                    for field in ('title', 'content', 'date', 'time', 'state'):
+                        if field in history[-1]:
+                            previous.setdefault(field, history[-1][field])
+                previous.setdefault('history', history[:-1])
+                if 'evicted' in previous:
+                    previous['history'].insert(0, previous.pop('evicted'))
+            previous.setdefault('time', '')
+            db.execute('UPDATE undo SET previous=? WHERE token=?', (json.dumps(_normalize(previous)), token))
+        source = 'life-moods.json'
+        for day, body in db.execute('SELECT day,body FROM moods').fetchall():
+            slots = json.loads(body)
+            normalized = {semantic_role(k): v for k, v in slots.items()}
+            if len(slots) != len(normalized):
+                raise ValueError('Conflicting calendar mood owners')
+            db.execute('UPDATE moods SET body=? WHERE day=?', (json.dumps(normalized), day))
+        source = 'life-daily-checks.jsonl'
+        for day, key, body in db.execute('SELECT day,id,body FROM checks').fetchall():
+            entry = identity_fields(json.loads(body))
+            db.execute('UPDATE checks SET body=? WHERE day=? AND id=?', (json.dumps(entry), day, key))
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        if version:
+            source = f'SQLite v{version}'
+        logging.error('Invalid calendar data in %s (%s)', source, type(exc).__name__)
+        raise ValueError('Invalid calendar data. Original data retained.') from exc
 
 
-def import_legacy(root, db):
+def _import_legacy(root, db):
     sources = {name: (root / name).read_bytes() for name in SOURCES if (root / name).exists()}
     if not sources:
         return
@@ -88,8 +112,12 @@ def import_legacy(root, db):
         if (backup / name).read_bytes() != data:
             raise OSError('Calendar backup verification failed')
 
+    source = 'life-records.json'
+
     def entries(name):
-        for line in sources.get(name, b'').splitlines():
+        nonlocal source
+        for number, line in enumerate(sources.get(name, b'').splitlines(), 1):
+            source = f'{name} line {number}'
             if line.strip():
                 yield json.loads(line)
 
@@ -103,7 +131,8 @@ def import_legacy(root, db):
         for period in doc.get('periods', []):
             db.execute('INSERT INTO periods VALUES (?,?)', (period['start'], period['end']))
         if 'life-moods.json' in sources:
-            for day, slot in json.loads(sources['life-moods.json'])['days'].items():
+            source = 'life-moods.json'
+            for day, slot in json.loads(sources[source])['days'].items():
                 db.execute('INSERT INTO moods VALUES (?,?)', (day, json.dumps(slot)))
         for item in entries('life-records-deleted.jsonl'):
             db.execute('INSERT INTO deleted VALUES (?)', (json.dumps(item),))
@@ -134,6 +163,7 @@ def import_legacy(root, db):
                 save_check(db, item)
         if started:
             db.execute('INSERT INTO tracking VALUES (?)', (started,))
+        source = 'life-records.json'
         for row in rows:
             if row.get('repeat') not in ('daily', 'weekly'):
                 continue
@@ -157,6 +187,8 @@ def import_legacy(root, db):
                 entry = dict(at=at, by=v.get('by'), state='completed', title=row['title'], reconstructed=True)
                 db.execute('INSERT OR IGNORE INTO checks VALUES (?,?,?)', (day, row['id'], json.dumps(entry)))
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
-        raise ValueError('Calendar import failed. Original files and backup retained.') from exc
+        message = f'Calendar import failed at {source}. Original files and backup retained.'
+        logging.error(message)
+        raise ValueError(message) from exc
     if sources != {name: (root / name).read_bytes() for name in SOURCES if (root / name).exists()}:
         raise OSError('Calendar changed during import. Stop the old writer and retry.')

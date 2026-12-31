@@ -81,14 +81,27 @@ class CalendarReceiptUndoTests(unittest.TestCase):
         restored = LifeRecords(self.store, 'peter').undo_auto(notices[-1][2])
         self.assertEqual(restored, dict(row, revision=row['revision'] + 2))
 
+    def test_trial_database_keeps_a_pending_undo_after_upgrade(self):
+        before = self.records.write(dict(kind='event', title='Original'), 'user')
+        after = self.records.write(dict(id=before['id'], title='Edited'), 'character')
+        token = 'f' * 24
+        self.receipt(before, after, token)
+        compact = {k: v for k, v in before.items() if k not in ('history', 'title', 'date', 'time', 'content', 'state')}
+        with self.records.transaction() as db:
+            db.execute('UPDATE undo SET previous=? WHERE token=?', (json.dumps(compact), token))
+            db.execute('PRAGMA user_version=2')
+        reopened = LifeRecords(self.store, 'peter')
+        self.assertEqual(reopened.undo_auto(token), dict(before, revision=after['revision'] + 1))
+
     def test_failed_import_never_publishes_partial_calendar(self):
         root = self.records.path.parent
         root.mkdir(exist_ok=True)
         (root / 'life-records.json').write_text(json.dumps({'records': [{'id': 'kept', 'kind': 'note', 'updated_at': '2026-11-25T09:00:00+08:00'}]}))
         path = root / 'life-daily-checks.jsonl'
-        path.write_text('{')
-        with self.assertRaises(ValueError):
+        path.write_text('{"started":"2026-01-01"}\n\n{')
+        with self.assertLogs(level='ERROR') as logs, self.assertRaises(ValueError):
             self.records.read()
+        self.assertIn('life-daily-checks.jsonl line 3', logs.output[0])
         path.write_text('')
         self.assertEqual([r['id'] for r in self.records.read()], ['kept'])
         self.assertEqual(len(list(root.glob('calendar-backup-*'))), 2)

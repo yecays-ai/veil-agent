@@ -31,9 +31,12 @@ from veil.life.calendar_db import (
 LIFE_TOOL = SimpleNamespace(
     name='life_record',
     description=(
-        'List or history(id) by offset/limit. Cross-turn edits need expected_revision. Delete own only. '
-        'Event time enables reminder. Daily occurrence_day: today or yesterday before 06:00. '
-        'Weekly followup occurrence_day today/yesterday, zoned snooze. Period read-only. Empty mood clears.'
+        'Use event for appointments (time enables reminders, date or date_from/date_to filters only events), '
+        'note for tasks (daily/weekly), plan for goals, deadline for countdowns without alerts. '
+        'List or history(id) with offset/limit. Read before editing or pass expected_revision. Delete only yours. '
+        'List sticky, reply(id,content) or withdraw with delete_reply(id,reply_id). Period read-only. Empty emoji clears mood. '
+        'Use occurrence_day for daily checks (today, yesterday before 06:00) and weekly followup '
+        '(today/yesterday, include timezone in snoozed_until).'
     ),
     inputSchema={
         'type': 'object',
@@ -194,7 +197,7 @@ class LifeRecords(CalendarDB):
 
     def context(self, today):
         since = (calendar_date.fromisoformat(today) - timedelta(days=1)).isoformat()
-        with self.transaction():
+        with self.transaction(read=True):
             rows = self.read(history=False)
             checks = self.daily_checks(since=since)
             try:
@@ -485,7 +488,7 @@ class LifeRecords(CalendarDB):
     def current_due_reminder(self, event):
         if not isinstance(event, dict):
             return None
-        with self.transaction() as db:
+        with self.transaction(read=True) as db:
             row = record(db, event.get('id'))
         if (not row or row.get('kind') != 'event' or row.get('state') != 'active' or not row.get('remind')
                 or row['reminder_revision'] != event.get('schedule_revision')
@@ -520,7 +523,7 @@ class LifeRecords(CalendarDB):
                 + json.dumps(targets, ensure_ascii=False) + '\n')
 
     def pending_daily(self, day, ids=None):
-        with self.transaction():
+        with self.transaction(read=True):
             rows = self.read(history=False)
             checks = self.daily_checks(since=day)
         return [
@@ -532,7 +535,7 @@ class LifeRecords(CalendarDB):
 
     def daily_reply_current(self, day, pending):
         # Called under the chat commit lock. The role may have checked its own work this turn.
-        with self.transaction():
+        with self.transaction(read=True):
             rows = {r['id']: r for r in self.read(history=False)}
             checks = self.daily_checks(since=day)['days'].get(day, {})
         for before in pending:
@@ -630,7 +633,7 @@ class LifeRecords(CalendarDB):
             raise ValueError('Use occurrence_day for weekly followup.')
         key, status = args.get('id'), args.get('followup_status')
         if status in ('completed', 'active'):
-            with self.transaction() as db:
+            with self.transaction(read=True) as db:
                 row = record(db, key)
                 if not row or row.get('repeat') != 'weekly':
                     raise ValueError('followup requires an active weekly note')
@@ -687,7 +690,7 @@ class LifeRecords(CalendarDB):
 
         current = datetime.fromisoformat(now())
         today = current.date().isoformat()
-        with self.transaction() as db:
+        with self.transaction(read=True) as db:
             if 'id' in args:
                 item = record(db, args['id'])
                 saved = [item] if item else []
@@ -766,7 +769,7 @@ class LifeRecords(CalendarDB):
                 if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 200:
                     raise ValueError('Use offset >= 0 and limit 1..200.')
                 if action == 'history':
-                    with self.transaction() as db:
+                    with self.transaction(read=True) as db:
                         row = record(db, key)
                     if not row or row['kind'] == 'sticky':
                         raise ValueError('Provide a record id.')

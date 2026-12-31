@@ -5,23 +5,27 @@ from veil.life.calendar_db import record
 from veil.life.life_records import effective, fold_completed, occurrence_day
 
 
+def _desktop_record(row, today, checks, missed):
+    row = effective(row, today, checks)
+    if row.get('repeat') in ('daily', 'weekly'):
+        row['occurrence_day'] = occurrence_day(row, today)
+        row['interval_days'] = 7 if row['repeat'] == 'weekly' else 1
+    elif row['kind'] == 'event':
+        key = row['id'], row['reminder_revision']
+        if key in missed:
+            row['reminder_missed'] = missed[key]
+    return row
+
+
 def desktop_records(chat):
     """Project shared records and long tasks for the desktop life view."""
     records = chat.life_records
-    with records.transaction():
+    with records.transaction(read=True):
         stored = records.read()
         missed, checks, moods = records.missed_reminders(), records.daily_checks(), records.moods()
         periods = records.periods()
         today = life_records.now()[:10]
-        rows = [effective(row, today, checks) for row in stored]
-        for row in rows:
-            if row.get('repeat') in ('daily', 'weekly'):
-                row['occurrence_day'] = occurrence_day(row, today)
-                row['interval_days'] = 7 if row['repeat'] == 'weekly' else 1
-            elif row['kind'] == 'event':
-                key = row['id'], row['reminder_revision']
-                if key in missed:
-                    row['reminder_missed'] = missed[key]
+        rows = [_desktop_record(row, today, checks, missed) for row in stored]
     tasks = chat.long_tasks.read_all()
     rows.extend(_desktop_active_task(task, read_only=True) for task in tasks.values())
     for old in chat.long_tasks.history():
@@ -67,11 +71,12 @@ def edit_desktop_record(chat, body):
             if key.startswith('long-task:'):
                 task = chat.long_tasks.desktop_detail(key.removeprefix('long-task:'))
                 return 200, {'found': bool(task), 'record': _desktop_active_task(task, read_only=True) if task else None}
-            with chat.life_records.transaction() as db:
+            with chat.life_records.transaction(read=True) as db:
                 row = record(db, key)
                 if row:
                     checks = chat.life_records.daily_checks(record_id=key) if row.get('repeat') in ('daily', 'weekly') else None
-                    row = effective(row, checks=checks)
+                    missed = chat.life_records.missed_reminders() if row['kind'] == 'event' else {}
+                    row = _desktop_record(row, life_records.now()[:10], checks, missed)
         except (OSError, ValueError):
             return 500, {'error': '生活记录无法安全读取。'}
         return 200, {'found': row is not None, 'record': row}
