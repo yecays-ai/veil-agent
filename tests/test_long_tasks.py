@@ -17,9 +17,7 @@ from veil.tools.tools_agent import FilesystemTools
 
 class LongTaskTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
+        self.store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data')
         self.tasks = LongTaskStore(self.store, 'peter')
 
     def create(self):

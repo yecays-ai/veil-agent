@@ -111,9 +111,7 @@ class LabPreviewServerTests(unittest.TestCase):
 
 class LabPreviewToolTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.lab = self.root / "lab"
         self.lab.mkdir()
         (self.lab / "game.html").write_text("<button>go</button>", encoding="utf-8")

@@ -11,9 +11,7 @@ from veil.core.veil_agent import Store
 
 class InvestigationCheckpointTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.store = Store(Path(self.tmp.name) / 'data')
+        self.store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data')
 
     def test_persists_real_tool_states_and_resumes_from_goal_not_a_plan(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')

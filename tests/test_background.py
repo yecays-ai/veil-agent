@@ -67,9 +67,7 @@ class SelectionTests(unittest.TestCase):
 
 class InjectionTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        root = Path(self.temp.name)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = Store(root / 'data')
         self.library = root / 'peter.background.md'
         self.library.write_text(LIBRARY, encoding='utf-8')

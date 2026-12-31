@@ -44,9 +44,7 @@ class OriginNoteTests(unittest.TestCase):
 
 class HistoryTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
+        self.store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data')
         provider = {'model': 'fake', 'max_input_tokens': 60000, 'input_cny_per_million': 2,
                     'output_cny_per_million': 8, 'cached_input_cny_per_million': 1}
         self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake')

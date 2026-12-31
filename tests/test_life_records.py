@@ -1,13 +1,12 @@
 import json
 import tempfile
-import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tests.calendar_fixture import stored_records
+from tests.calendar_fixture import stored_records, temporary_calendar
 from veil.life.life_records import LIFE_TOOL, LifeRecords, effective
 from veil.tools.tool_facts import requires_replay_guard
 
@@ -19,8 +18,7 @@ class LifeRecordsTest(unittest.TestCase):
                              action not in ('history', 'list'), action)
 
     def test_check_can_use_the_current_occurrence_without_guessing_a_date(self):
-        with tempfile.TemporaryDirectory() as folder:
-            records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
+        with temporary_calendar('fixture') as records:
             revisions = {}
             created, _, _ = records.invoke(dict(action='create', kind='note', title='Walk', repeat='daily'), revisions=revisions)
             check = dict(action='update', id=json.loads(created)['id'], state='completed')
@@ -32,8 +30,7 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual(json.loads(done)['state'], 'completed')
 
     def test_event_time_does_not_opt_into_alerts(self):
-        with tempfile.TemporaryDirectory() as folder:
-            records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
+        with temporary_calendar('fixture') as records:
             args = dict(action='create', kind='event', date='2099-03-05', time='10:00')
             self.assertIn('title', records.invoke(args)[0])
             for remind in (False, True):
@@ -45,8 +42,7 @@ class LifeRecordsTest(unittest.TestCase):
                 self.assertIs(json.loads(text)['remind'], remind)
 
     def test_import_retains_latest_valid_check_and_reopens_without_legacy_reads(self):
-        with tempfile.TemporaryDirectory() as folder:
-            records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
+        with temporary_calendar('fixture') as records:
             path = records.path.with_name('life-daily-checks.jsonl')
             path.parent.mkdir()
             entry = dict(day='2026-12-22', id='n', state='completed')
@@ -58,8 +54,7 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual(LifeRecords(records.store, 'fixture').daily_checks(), records.daily_checks())
 
     def test_completion_keeps_recorded_day_across_timezones_and_id_finds_finished_deadline(self):
-        with tempfile.TemporaryDirectory() as folder:
-            records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
+        with temporary_calendar('fixture') as records:
             with patch('veil.life.life_records.now', return_value='2027-01-01T00:05:00+14:00'):
                 row = records.write({'kind': 'note', 'title': 'New year', 'repeat': 'daily',
                                      'state': 'completed'}, 'user')
@@ -69,9 +64,7 @@ class LifeRecordsTest(unittest.TestCase):
                 self.assertEqual([r['id'] for r in listed], [deadline['id']])
 
     def test_notice_failure_is_reported_without_undoing_edit(self):
-        with tempfile.TemporaryDirectory() as folder:
-            store = SimpleNamespace(root=Path(folder), mutex=threading.RLock())
-            records = LifeRecords(store, 'fixture')
+        with temporary_calendar('fixture') as records:
             first = records.write({'kind': 'note', 'title': 'Original'}, 'user')
             with (
                 patch.object(records, 'on_lan_record_changed', side_effect=OSError('private detail')),
@@ -84,9 +77,7 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertNotIn('private detail', log.output[0])
 
     def test_same_create_operation_returns_existing_record_without_another_write(self):
-        with tempfile.TemporaryDirectory() as folder:
-            store=SimpleNamespace(root=Path(folder),mutex=threading.RLock())
-            records=LifeRecords(store,'fixture')
+        with temporary_calendar('fixture') as records:
             body={'kind':'note','title':'Same text is allowed','date':'2026-11-23'}
             first=records.write({**body,'create_id':'a'*32},'user')
             retry=records.write({**body,'create_id':'a'*32},'user')
@@ -97,11 +88,7 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual(len(stored_records(records)),2)
 
     def test_reminder_claims_once_and_skips_inactive_events(self):
-        temp_root=Path.cwd() / '.task-test-temp'
-        temp_root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
+        with temporary_calendar('peter') as records:
             with patch('veil.life.life_records.now',return_value='2026-11-23T19:00:00+08:00'):
                 event=records.write({'kind':'event','title':'Meet','date':'2026-11-23','time':'20:00',
                                      'remind':True,'remind_before':15},'Lan')
@@ -118,11 +105,7 @@ class LifeRecordsTest(unittest.TestCase):
                 records.write({'kind':'event','title':'No time','remind':True},'Lan')
 
     def test_title_edit_after_claim_uses_latest_event_and_can_complete(self):
-        temp_root=Path.cwd() / '.task-test-temp'
-        temp_root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
+        with temporary_calendar('peter') as records:
             with patch('veil.life.life_records.now',return_value='2026-11-23T19:00:00+08:00'):
                 event=records.write({'kind':'event','title':'Meet','date':'2026-11-23','time':'20:00',
                                      'remind':True,'remind_before':15},'Lan')
@@ -138,11 +121,7 @@ class LifeRecordsTest(unittest.TestCase):
                                                                   tzinfo=timezone(timedelta(hours=8)))))
 
     def test_cancel_invalidates_claim_and_reschedule_gets_new_claim(self):
-        temp_root=Path.cwd() / '.task-test-temp'
-        temp_root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
+        with temporary_calendar('peter') as records:
             with patch('veil.life.life_records.now',return_value='2026-11-23T19:00:00+08:00'):
                 event=records.write({'kind':'event','title':'Meet','date':'2026-11-23','time':'20:00',
                                      'remind':True,'remind_before':15},'Lan')
@@ -163,11 +142,7 @@ class LifeRecordsTest(unittest.TestCase):
             records.complete_due_reminder(new_due)
 
     def test_daily_reminder_uses_original_day(self):
-        temp_root=Path.cwd() / '.task-test-temp'
-        temp_root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
+        with temporary_calendar('peter') as records:
             todo=records.write({'kind':'note','title':'Diary','repeat':'daily'},'Lan')
             day=datetime.now().astimezone().replace(hour=23,minute=30,second=0,microsecond=0)
             reminder=records.claim_daily_reminder(day)
@@ -192,9 +167,7 @@ class LifeRecordsTest(unittest.TestCase):
             (23,23,29,False,False),(23,23,30,True,False),(23,23,49,True,False),
             (23,23,50,True,True),(24,5,59,True,True),(24,6,0,False,False),
         ):
-            with self.subTest(day=day,hour=hour,minute=minute), tempfile.TemporaryDirectory() as directory:
-                store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-                records=LifeRecords(store,'peter')
+            with self.subTest(day=day,hour=hour,minute=minute), temporary_calendar('peter') as records:
                 with patch('veil.life.life_records.now',return_value='2026-11-23T14:00:00+08:00'):
                     todo=records.write({'kind':'note','title':'Diary','repeat':'daily'},'Lan')
                 at=datetime(2026,11,day,hour,minute,tzinfo=tz)
@@ -230,9 +203,8 @@ class LifeRecordsTest(unittest.TestCase):
     def test_life_page_reuses_one_document_for_records_periods_and_old_ticks(self):
         from veil.life.life_desktop import desktop_records
 
-        with tempfile.TemporaryDirectory() as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
+        with temporary_calendar('peter') as records:
+            store = records.store
             with patch('veil.life.life_records.now',return_value='2026-11-23T10:00:00+08:00'):
                 todo=records.write({'kind':'note','title':'Diary','repeat':'daily'},'Lan')
             with patch('veil.life.life_records.now',return_value='2026-11-24T14:00:00+08:00'):
@@ -249,11 +221,7 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertTrue(page['daily_checks']['days']['2026-11-24'][todo['id']]['reconstructed'])
 
     def test_daily_hint_marks_the_previous_day_after_midnight(self):
-        temp_root=Path.cwd() / '.task-test-temp'
-        temp_root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
+        with temporary_calendar('peter') as records:
             with patch('veil.life.life_records.now',return_value='2026-11-20T23:30:00+08:00'):
                 todo=records.write({'kind':'note','title':'Diary','repeat':'daily'},'Lan')
             with patch('veil.life.life_records.now',return_value='2026-11-20T23:51:00+08:00'):
@@ -272,11 +240,8 @@ class LifeRecordsTest(unittest.TestCase):
                 self.assertEqual(records.pending_daily('2026-11-21'), [])
 
     def test_shared_records_persist_status_and_protect_lan_owner(self):
-        temp_root=Path.cwd() / '.task-test-temp'
-        temp_root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
+        with temporary_calendar('peter') as records:
+            store = records.store
             row=records.write({'kind':'plan','title':'Play together','content':'Someday','owner':'共同','date':'2026-11-01'},'Lan')
             changed=records.write({'id':row['id'],'state':'completed'},'Peter')
             self.assertTrue(changed['completed_at'])
@@ -300,11 +265,8 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual(stored_records(records)[1]['title'],'Lan diary')
 
     def test_daily_todo_resets_at_midnight_and_one_off_notes_fold(self):
-        temp_root=Path.cwd() / '.task-test-temp'
-        temp_root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
+        with temporary_calendar('peter') as records:
+            store = records.store
             todo=records.write({'kind':'note','title':'Write diary','repeat':'daily','owner':'Peter'},'Lan')
             done=records.write({'id':todo['id'],'state':'completed'},'Peter')
             self.assertEqual(effective(done)['state'],'completed')
@@ -343,8 +305,7 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual([r['title'] for r in json.loads(records.invoke({'action':'list'})[0])],['Visible'])
 
     def test_life_list_filters_and_peter_can_delete_only_own_plan_and_deadline(self):
-        with tempfile.TemporaryDirectory() as directory:
-            records = LifeRecords(SimpleNamespace(root=Path(directory), mutex=threading.RLock()), 'peter')
+        with temporary_calendar('peter') as records:
             plan = records.write({'kind': 'plan', 'title': 'Own plan'}, 'character')
             other = records.write({'kind': 'plan', 'title': 'Lan plan'}, 'user')
             due = records.write({'kind': 'deadline', 'title': 'Own date', 'date': '2027-01-03'}, 'character')
@@ -363,11 +324,7 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertIn('character', [item['deleted_by'] for item in deleted])
 
     def test_delete_keeps_a_copy_and_only_removes_events_and_notes(self):
-        temp_root=Path.cwd() / '.task-test-temp'
-        temp_root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
+        with temporary_calendar('peter') as records:
             note=records.write({'kind':'note','title':'Typo','owner':'共同'},'Lan')
             plan=records.write({'kind':'plan','title':'Keep','owner':'共同'},'Lan')
             records.delete(note['id'])
