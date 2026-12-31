@@ -657,7 +657,8 @@ class AutonomyController:
     def send_wake(self, **send):
         context = self._context(self.chat.bg.wake_reason)
         answer = self.chat.send(context.text, autonomy=True, memory_query=context.memory_query, **send)
-        self._mark_missed_reported()
+        if self.chat.bg.turn and self.chat.bg.turn.actual_model:
+            self._mark_missed_reported()
         return answer
 
     def _missed_alarm_text(self):

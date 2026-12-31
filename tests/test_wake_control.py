@@ -212,6 +212,23 @@ class WakeControlTests(unittest.TestCase):
         remaining = [row for row in self.controller._read_alarms() if row['state'] in ('missed', 'pending')]
         self.assertEqual({r['alarm_id'] for r in remaining}, {r['alarm_id'] for r in pending})
 
+    def test_interrupted_before_dispatch_preserves_old_and_new_missed_notes(self):
+        old = dict(self.past_alarm('old', 2, 'Earlier'), state='missed')
+        due = [self.past_alarm(str(i), 1, f'Note {i}') for i in range(20)]
+        self.controller._save_alarms([old, *due])
+        self.assertTrue(self.controller.claim_due())
+        self.chat.wait_for_composer = lambda: False
+        self.controller.run()
+        self.chat.model.assert_not_called()
+        missed = [a for a in self.controller._read_alarms() if a['state'] == 'missed' and not a.get('missed_reported')]
+        self.assertEqual({a['alarm_id'] for a in missed}, {a['alarm_id'] for a in [old, *due]})
+        self.chat.wait_for_composer = None
+        self.controller.run()
+        seen = str(self.chat.model.call_args)
+        for note in missed:
+            self.assertIn(note['reason'], seen)
+        self.assertFalse(self.controller._missed_alarm_text())
+
     def test_missed_alarms_are_reported_together_once(self):
         self.controller._save_alarms(self.controller._read_alarms() + [self.past_alarm('a1', 3, 'Check the poem.')])
         self.controller._save_alarms(self.controller._read_alarms() + [self.past_alarm('a2', 1, 'Tell Lan good morning.')])
