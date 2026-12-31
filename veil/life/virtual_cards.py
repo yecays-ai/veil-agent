@@ -53,7 +53,10 @@ GIFT_STATUS = {
     'accepted': '已收下',
     'declined': '已退回',
 }
-GIFT_ACTIONS = frozenset({'accept', 'decline'})
+CARD_TRANSITIONS = {
+    'transfer': {'receive': 'received', 'decline': 'declined'},
+    'gift': {'accept': 'accepted', 'decline': 'declined'},
+}
 
 
 def _clean(value, limit):
@@ -136,48 +139,24 @@ def build_card(kind, fields, sender):
         raise VirtualCardError('发送方无效。', 'The sender is invalid.')
     if not isinstance(fields, dict):
         raise VirtualCardError('卡片内容无效。', 'The card payload is invalid.')
-    recipient = 'character' if sender == 'user' else 'user'
+    card = {'type': kind, 'sender': sender, 'recipient': 'character' if sender == 'user' else 'user',
+            'status': 'pending'}
     if kind == 'transfer':
-        return {
-            'type': 'transfer',
-            'wallet_linked': True,
-            'amount': normalize_amount(fields.get('amount')),
-            'note': normalize_note(fields.get('note', '')),
-            'sender': sender,
-            'recipient': recipient,
-            'status': 'pending',
-        }
-    if kind == 'gift':
-        return {
-            'type': 'gift',
-            'icon': normalize_icon(fields.get('icon')),
-            'content': normalize_gift(fields.get('content')),
-            'sender': sender,
-            'recipient': recipient,
-            'status': 'pending',
-        }
-    raise VirtualCardError('卡片类型无效。', 'The card type is invalid.')
+        card.update(wallet_linked=True, amount=normalize_amount(fields.get('amount')),
+                    note=normalize_note(fields.get('note', '')))
+    elif kind == 'gift':
+        card.update(icon=normalize_icon(fields.get('icon')), content=normalize_gift(fields.get('content')))
+    else:
+        raise VirtualCardError('卡片类型无效。', 'The card type is invalid.')
+    return card
 
 
 def can_apply(card, actor, action):
-    if (not isinstance(card, dict) or semantic_role(actor) not in ('user', 'character')
-            or semantic_role(actor) != semantic_role(card.get('recipient'))):
-        return False
-    if card.get('type') == 'transfer':
-        if card.get('status') == 'pending':
-            return action in ('receive', 'decline')
-        return False
-    if card.get('type') == 'gift':
-        return card.get('status') == 'pending' and action in GIFT_ACTIONS
-    return False
-
-
-def next_status(card, action):
-    if not can_apply(card, card.get('recipient'), action):
-        raise VirtualCardError('现在不能这样处理这张卡片。', 'This card action is not available.')
-    if card['type'] == 'transfer':
-        return {'receive': 'received', 'decline': 'declined'}[action]
-    return 'accepted' if action == 'accept' else 'declined'
+    role = semantic_role(actor)
+    return (isinstance(card, dict) and card.get('status') == 'pending'
+            and role in ('user', 'character') and role == semantic_role(card.get('recipient'))
+            and isinstance(card.get('type'), str) and isinstance(action, str)
+            and action in CARD_TRANSITIONS.get(card['type'], {}))
 
 
 def card_text(card, message_id, user_name, character_name):
@@ -297,10 +276,11 @@ def act_on_virtual_card(chat, actor, message_id, action):
             if semantic_role(card.get('sender')) == semantic_role(actor) and semantic_role(card.get('recipient')) != semantic_role(actor):
                 raise VirtualCardError('这张卡片要等对方处理。', 'This card is addressed to the other person.')
             raise VirtualCardError('现在不能这样处理这张卡片。', 'This card can no longer be changed that way.')
-        if card.get('wallet_linked'):
+        updated = identity_fields(card)
+        if updated.get('wallet_linked'):
             # The stable receipt ID makes a retry after a failed chat write idempotent.
-            wallet.settle_transfer(chat, identity_fields(card), message_id, action)
-        updated = {**identity_fields(card), 'status': next_status(card, action)}
+            wallet.settle_transfer(chat, updated, message_id, action)
+        updated['status'] = CARD_TRANSITIONS[card['type']][action]
         content, is_char = card_text(updated, message_id, user_name(chat.cfg), chat.cfg.name), semantic_role(actor) == 'character'
         event = {'role': 'assistant' if is_char else 'user', 'message_id': uuid.uuid4().hex, 'time': now(),
                  'content': event_text(updated, message_id, action, actor, user_name(chat.cfg), chat.cfg.name),

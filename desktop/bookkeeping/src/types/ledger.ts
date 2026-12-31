@@ -66,27 +66,26 @@ export interface RealAccount {
   kind: 'bank' | 'wechat' | 'alipay' | 'cash';
 }
 
-export interface TransactionItem {
-  original: {amount_cents: number};
+export interface TransactionDraft {
   id: string;
   title: string;
   category: TransactionCategory;
   memberId: MemberId;
   type: TransactionType;
-  amount: number;
-  monthKey: string;
+  amount_cents: number;
   dateKey: string;
-  dateGroupLabel: string;
-  dateLabel: string;
   timeLabel: string;
   isShared: boolean;
   note: string;
-  accountId?: string;
+  accountId?: string | null;
   accountName?: string;
   linkedReceiptId?: string;
 }
 
-export type TransactionDraft = Omit<TransactionItem, 'original' | 'monthKey' | 'dateGroupLabel' | 'dateLabel' | 'accountName'>;
+export interface TransactionItem extends TransactionDraft {
+  original: TransactionDraft;
+  monthKey: string;
+}
 
 export interface ChartPoint {
   id: string;

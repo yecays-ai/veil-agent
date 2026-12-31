@@ -13,21 +13,28 @@ from veil.interaction import (
 )
 from veil.life.life_state import local_time_label
 
+SHARED_ACTIONS = ('save', 'withdraw', 'goal', 'gift', 'expense', 'owe', 'owed')
+OWNER_ACTIONS = ('reward', 'fine', 'edit', 'delete')
+
 WALLET_TOOL = {'type': 'function', 'function': {
     'name': 'pocket',
     'description': 'Virtual allowance only. Save or withdraw, set goals, log gifts and expenses. Debt affects balance and goal shortfall. Only owner can reward, fine, edit or delete.',
     'parameters': {'type': 'object', 'properties': {
-        'action': {'type': 'string', 'enum': ['view', 'save', 'withdraw', 'goal', 'gift', 'expense', 'owe', 'owed']},
+        'action': {'type': 'string', 'enum': ['view', *SHARED_ACTIONS]},
         'amount_cents': {'type': 'integer', 'description': 'Positive; 100 = 1 yuan.'},
         'reason': {'type': 'string', 'maxLength': 240, 'description': 'Reason, or the goal name.'},
         'offset': {'type': 'integer', 'minimum': 0, 'description': 'Newest 20 first.'},
     }, 'required': ['action'], 'additionalProperties': False},
 }}
 
-OWNER_ACTIONS = {'reward', 'fine', 'edit', 'delete'}
-SHARED_ACTIONS = {'save', 'withdraw', 'goal', 'gift', 'expense', 'owe', 'owed'}
 MAX_CENTS = 2**53 - 1
 TRANSFER_PREFIX = 'transfer-'
+
+# Signed changes to (pocket, savings) per cent of each active receipt.
+BALANCE_EFFECT = {
+    'reward': (1, 0), 'fine': (-1, 0), 'save': (-1, 1), 'withdraw': (1, -1),
+    'gift': (-1, 0), 'expense': (-1, 0), 'owe': (-1, 0), 'owed': (1, 0),
+}
 
 
 def transfer_message_id(event):
@@ -59,13 +66,9 @@ def snapshot(chat, rows=None):
     state = {'pocket_cents': 0, 'savings_cents': 0, 'goal': None, 'transactions': list(receipts.values()), 'revision': len(rows)}
     for event in receipts.values():
         action, amount = event['action'], event['amount_cents']
-        pocket, savings = {
-            'reward': (amount, 0), 'fine': (-amount, 0), 'save': (-amount, amount),
-            'withdraw': (amount, -amount), 'gift': (-amount, 0), 'expense': (-amount, 0),
-            'owe': (-amount, 0), 'owed': (amount, 0),
-        }.get(action, (0, 0))
-        state['pocket_cents'] += pocket
-        state['savings_cents'] += savings
+        pocket, savings = BALANCE_EFFECT.get(action, (0, 0))
+        state['pocket_cents'] += pocket * amount
+        state['savings_cents'] += savings * amount
         if action == 'goal':
             state['goal'] = {'amount_cents': amount, 'name': event['reason']}
     goal = state['goal']
@@ -84,7 +87,7 @@ def update(chat, args, *, actor, record_id=None):
     action = args.get('action')
     if action == 'view':
         return snapshot(chat)
-    if not isinstance(action, str) or action not in SHARED_ACTIONS | (OWNER_ACTIONS if actor == 'user' else set()):
+    if action not in SHARED_ACTIONS and not (actor == 'user' and action in OWNER_ACTIONS):
         raise ToolRejected('Wallet action is unavailable. Only the owner can reward, fine, edit or delete.')
     event = {'kind': 'wallet', 'actor': actor, 'action': action, 'id': record_id or uuid.uuid4().hex}
     if action in ('edit', 'delete'):

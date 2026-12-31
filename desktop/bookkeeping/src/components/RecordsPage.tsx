@@ -3,7 +3,7 @@ import {Segmented} from './Segmented';
 import React, { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import {
-  shiftMonth, periodFilter, currentMonthKey,
+  shiftMonth, periodFilter,
   formatCurrency,
   getCategoryMeta, groupRecords, totals,
 } from '../ledger/ledger';
@@ -15,6 +15,7 @@ import {
 import { WarmCategoryIcon } from './HandDrawnIcons';
 
 interface RecordsPageProps {
+  currentMonth: string;
   categories: CategoryMeta[];
   transactions: TransactionItem[];
   filter: RecordsFilterState;
@@ -23,6 +24,7 @@ interface RecordsPageProps {
 }
 
 export const RecordsPage: React.FC<RecordsPageProps> = ({
+  currentMonth: current,
   categories,
   transactions,
   filter,
@@ -33,7 +35,6 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
   const names = useMemberNames();
   const [query, setQuery] = useState('');
 
-  const current = currentMonthKey();
   const period = filter.monthKey === 'current' ? current
     : filter.monthKey === 'year' ? current.slice(0, 4) : filter.monthKey;
   const fixedLabel = period === 'today' ? '今日' : period === 'week' ? '本周' : null;
@@ -317,7 +318,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
                             isIncome ? 'text-[#4E8A74]' : 'text-ledger-ink'
                           }`}
                         >
-                          {isIncome ? '+' : '-'}¥{formatCurrency(tx.amount)}
+                          {isIncome ? '+' : '-'}¥{formatCurrency(tx.amount_cents / 100)}
                         </div>
                         <div className="mt-0.5 text-[10px] text-ledger-ink-muted">
                           {tx.linkedReceiptId ? '零花钱小票' : tx.isShared ? '共同' : '个人'}

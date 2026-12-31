@@ -1,12 +1,13 @@
 import { useMemberNames } from '../ledger/memberNames';
 import {Segmented} from './Segmented';
 import React, { useMemo, useState } from 'react';
-import { currentMonthKey, localDate, monthBounds, formatCurrency } from '../ledger/ledger';
+import { localDate, formatCurrency } from '../ledger/ledger';
 import { ChartPoint, TransactionItem } from '../types/ledger';
 
 type ChartRange = '7d' | 'month';
 
 interface CoupleSpendingChartProps {
+  period: {start: Date; end: Date};
   transactions: TransactionItem[];
 }
 
@@ -20,8 +21,7 @@ function last7Days() {
   });
 }
 
-function monthWeeks() {
-  const [start, end] = monthBounds();
+function monthWeeks({start, end}: CoupleSpendingChartProps['period']) {
   const weeks = [];
   for (const day = new Date(start); day < end;) {
     const first = localDate(day);
@@ -35,23 +35,20 @@ function monthWeeks() {
 }
 
 export const CoupleSpendingChart: React.FC<CoupleSpendingChartProps> = ({
-  transactions,
+  period, transactions,
 }) => {
   const [range, setRange] = useState<ChartRange>('7d');
 
   const series = useMemo<ChartPoint[]>(() => {
-    const month = currentMonthKey();
-    const expenses = transactions.filter(
-      tx => tx.type === 'expense' && (range === '7d' || tx.monthKey === month)
-    );
-    return (range === '7d' ? last7Days() : monthWeeks()).map(({start, end, ...point}) => {
+    const expenses = transactions.filter(tx => tx.type === 'expense');
+    return (range === '7d' ? last7Days() : monthWeeks(period)).map(({start, end, ...point}) => {
       const cents = {lan: 0, peter: 0};
       for (const tx of expenses) {
-        if (tx.dateKey >= start && tx.dateKey <= end) cents[tx.memberId] += tx.original.amount_cents;
+        if (tx.dateKey >= start && tx.dateKey <= end) cents[tx.memberId] += tx.amount_cents;
       }
       return {...point, cents};
     });
-  }, [transactions, range]);
+  }, [transactions, range, period]);
 
   return (
     <section

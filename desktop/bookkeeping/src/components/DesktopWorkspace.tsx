@@ -1,12 +1,12 @@
 import {Segmented} from './Segmented';
 import type {ReactNode} from 'react';
 import {Plus, Settings, Smartphone, X} from 'lucide-react';
-import {currentMonthKey, shiftMonth} from '../ledger/ledger';
 import type {AppTab} from '../types/ledger';
 
 type Center = 'home' | 'records' | 'reports';
 
 interface DesktopWorkspaceProps {
+  monthLabel: string;
   bookName: string;
   headline: ReactNode;
   apiLink: ReactNode;
@@ -23,7 +23,7 @@ interface DesktopWorkspaceProps {
 }
 
 export function DesktopWorkspace({
-  bookName, headline, apiLink, cards, accounts, pocket, center, children,
+  monthLabel, bookName, headline, apiLink, cards, accounts, pocket, center, children,
   drawerTitle, drawer, navigate, onClose, onSwitchToPhonePreview,
 }: DesktopWorkspaceProps) {
   return (
@@ -90,7 +90,7 @@ export function DesktopWorkspace({
                   {id: 'reports', label: '收支报表'},
                 ]} />
               {center === 'home' && (
-                <span className="text-[11.5px] text-ledger-ink-muted tabular-nums">{shiftMonth(currentMonthKey()).label}</span>
+                <span className="text-[11.5px] text-ledger-ink-muted tabular-nums">{monthLabel}</span>
               )}
             </div>
 

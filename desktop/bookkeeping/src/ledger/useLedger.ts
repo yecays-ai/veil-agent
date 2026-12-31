@@ -1,5 +1,5 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {currentMonthKey, newId, totals} from './ledger';
+import {newId, totals} from './ledger';
 import {fromParent, request, snapshotToView, walletToView, type LedgerData, type WalletData} from './backend';
 import {defaultMemberNames} from './memberNames';
 import type {MemberId, PeterWalletState, WalletProfile} from '../types/ledger';
@@ -149,15 +149,13 @@ export function useLedger() {
       return false;
     }
   };
-  const month = currentMonthKey();
   const wallets = useMemo(() => {
     if (!snapshot) return null;
-    const {transactions, accounts, prefs: {walletPrefs}} = snapshot;
-    const current = transactions.filter(tx => tx.monthKey === month);
+    const {currentRows, accounts, prefs: {walletPrefs}} = snapshot;
     const lanTotalBalance = accounts.reduce((sum, a) => sum + a.original.balance_cents, 0) / 100;
 
     const buildWallet = (id: MemberId): WalletProfile => {
-      const {income, expense} = totals(current.filter(tx => tx.memberId === id));
+      const {income, expense} = totals(currentRows.filter(tx => tx.memberId === id));
 
       return {
         id,
@@ -173,7 +171,7 @@ export function useLedger() {
       lan: buildWallet('lan'),
       peter: buildWallet('peter'),
     };
-  }, [snapshot, peterWalletState.pocketBalance, month, memberNames]);
+  }, [snapshot, peterWalletState.pocketBalance, memberNames]);
 
   const handleExportData = async () => {
     try {

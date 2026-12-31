@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { currentMonthKey, formatCurrency, categoryTotals } from '../ledger/ledger';
+import { formatCurrency, categoryTotals } from '../ledger/ledger';
 import {
   CategoryMeta,
   TransactionCategory,
@@ -14,11 +14,10 @@ interface MonthlyCategorySectionProps {
 }
 
 export const MonthlyCategorySection: React.FC<MonthlyCategorySectionProps> = (props) => {
-  const month = currentMonthKey();
   const groups = useMemo(() => (['expense', 'income'] as const).map(type => {
-    const rows = props.transactions.filter(tx => tx.monthKey === month && tx.type === type);
+    const rows = props.transactions.filter(tx => tx.type === type);
     return {type, ...categoryTotals(props.categories, rows)};
-  }), [props.categories, props.transactions, month]);
+  }), [props.categories, props.transactions]);
   return (
     <div className="space-y-3.5">
       {groups.map(({type, slices, totalAmount, txCount}) => {

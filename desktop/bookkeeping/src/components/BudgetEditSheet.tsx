@@ -1,6 +1,6 @@
 import {BottomSheet,sheetPanelClass,SheetHeader} from './BottomSheet';
 import React, { useState } from 'react';
-import { formatCurrency } from '../ledger/ledger';
+import { amountInput, formatCurrency, toCents } from '../ledger/ledger';
 import { WalletProfile } from '../types/ledger';
 
 interface BudgetEditSheetProps {
@@ -18,11 +18,8 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
   const inputValue = draft?.value ?? String(wallet.monthlyBudget);
 
   const handleInputChange = (raw: string) => {
-    const cleaned = raw.replace(/[^\d.]/g, '');
-    const parts = cleaned.split('.');
-    if (parts.length > 2) return;
-    if (parts[1] && parts[1].length > 2) return;
-    setDraft({value: cleaned, previousCents: draft?.previousCents ?? Math.round(wallet.monthlyBudget * 100)});
+    const value = amountInput(raw);
+    if (value !== null) setDraft({value, previousCents: draft?.previousCents ?? toCents(wallet.monthlyBudget)});
   };
 
   const parsedValue = Number(inputValue);
@@ -37,7 +34,7 @@ export const BudgetEditSheet: React.FC<BudgetEditSheetProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isValid) return;
-    if (!draft || await onSaveBudget(Math.round(parsedValue * 100), draft.previousCents)) onClose();
+    if (!draft || await onSaveBudget(toCents(parsedValue), draft.previousCents)) onClose();
   };
 
   return (

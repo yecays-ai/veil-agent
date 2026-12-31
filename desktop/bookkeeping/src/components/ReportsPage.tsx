@@ -5,7 +5,7 @@ import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import {BottomSheet, sheetPanelClass} from './BottomSheet';
 import {SpendingBars} from './CoupleSpendingChart';
 import {
-  currentMonthKey, shiftMonth, periodFilter,
+  shiftMonth, periodFilter, dateLabel,
   formatCurrency,
   getCategoryMeta, categoryTotals,
 } from '../ledger/ledger';
@@ -17,6 +17,7 @@ import {
 import { WarmCategoryIcon } from './HandDrawnIcons';
 
 interface ReportsPageProps {
+  currentMonth: string;
   categories: CategoryMeta[];
   transactions: TransactionItem[];
   onDrillDownCategory: (
@@ -28,8 +29,7 @@ interface ReportsPageProps {
 }
 
 type ReportPeriod = {mode: 'month' | 'year'; year: number; month: number};
-const currentPeriod = (): ReportPeriod => {
-  const key = currentMonthKey();
+const currentPeriod = (key: string): ReportPeriod => {
   return {mode:'month',year:Number(key.slice(0,4)),month:Number(key.slice(5))};
 };
 
@@ -221,7 +221,7 @@ function CategoryBreakdown({slices, reportType, onDrill}: {
 
 export const ReportsPage: React.FC<ReportsPageProps> = (props) => {
   const [selection, setSelection] = useState<ReportPeriod | null>(null);
-  const period = selection ?? currentPeriod();
+  const period = selection ?? currentPeriod(props.currentMonth);
   const names = useMemberNames();
   const {mode:periodMode,year:selectedYear,month:selectedMonth} = period;
   const [reportType, setReportType] = useState<'expense' | 'income'>('expense');
@@ -261,17 +261,17 @@ export const ReportsPage: React.FC<ReportsPageProps> = (props) => {
       const b = bucketMap.get(key) ?? {
         id: key,
         shortLabel: monthly ? `${Number(tx.dateKey.slice(8))}日` : `${month}月`,
-        fullLabel: monthly ? tx.dateGroupLabel : `${selectedYear}年${month}月`,
+        fullLabel: monthly ? dateLabel(tx.dateKey, true) : `${selectedYear}年${month}月`,
         cents: {lan: 0, peter: 0},
       };
-      b.cents[tx.memberId] += tx.original.amount_cents;
+      b.cents[tx.memberId] += tx.amount_cents;
       bucketMap.set(key, b);
     }
 
     return {
       ...categoryTotals(props.categories, list),
       barBuckets: Array.from(bucketMap.values()).sort((a, b) => a.id.localeCompare(b.id)),
-      topItems: list.sort((a, b) => b.amount - a.amount).slice(0, 3),
+      topItems: list.sort((a, b) => b.amount_cents - a.amount_cents).slice(0, 3),
     };
   }, [props.categories, props.transactions, periodMode, drillKey, selectedYear, reportType]);
 
@@ -416,7 +416,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = (props) => {
                         {tx.title}
                       </div>
                       <div className="text-[10.5px] text-ledger-ink-muted">
-                        {names[tx.memberId]} · {tx.dateLabel}
+                        {names[tx.memberId]} · {dateLabel(tx.dateKey)}
                       </div>
                     </div>
                   </div>
@@ -426,7 +426,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = (props) => {
                       reportType === 'income' ? 'text-[#4E8A74]' : 'text-ledger-ink'
                     }`}
                   >
-                    ¥{formatCurrency(tx.amount)}
+                    ¥{formatCurrency(tx.amount_cents / 100)}
                   </span>
                 </button>
               );

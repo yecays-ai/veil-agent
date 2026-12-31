@@ -1,27 +1,28 @@
 import React, { useMemo } from 'react';
-import { currentMonthKey, formatCurrency, localDate, periodFilter, weekStart, totals } from '../ledger/ledger';
+import { formatCurrency, localDate, periodFilter, weekStart, totals } from '../ledger/ledger';
 import { TransactionItem } from '../types/ledger';
 
 interface PeriodSummaryCardProps {
+  year: string;
   transactions: TransactionItem[];
   onSelectPeriod: (periodId: 'today' | 'week' | 'year') => void;
 }
 
 
 export const PeriodSummaryCard: React.FC<PeriodSummaryCardProps> = ({
-  transactions,
+  year, transactions,
   onSelectPeriod,
 }) => {
   const summaries = useMemo(() => {
     const periods = [
       ['today', '今日', localDate().slice(5)],
       ['week', '本周', weekStart().slice(5) + '起'],
-      ['year', '本年', currentMonthKey().slice(0, 4) + '年'],
+      ['year', '本年', year + '年'],
     ] as const;
     return periods.map(([id, label, subLabel]) => ({
-      id, label, subLabel, ...totals(transactions.filter(periodFilter(id))),
+      id, label, subLabel, ...totals(transactions.filter(periodFilter(id === 'year' ? year : id))),
     }));
-  }, [transactions]);
+  }, [transactions, year]);
 
   return (
     <section
