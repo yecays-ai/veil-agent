@@ -407,7 +407,7 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         self.assertIn('status: unconfirmed', facts_ctx)
         self.assertIn('status: confirmation requested by tool | result truncated', facts_ctx)
         search_out = search_tool_history(
-            rows, '*', '', sanitize=lambda s, limit=600: s[:limit], wrap_result=lambda s: s
+            tool_fact_rows(rows, newest_first=True), '*', '', sanitize=lambda s, limit=600: s[:limit], wrap_result=lambda s: s
         )
         self.assertIn('status: unconfirmed', search_out)
         self.assertIn('status: confirmation requested by tool | result truncated', search_out)

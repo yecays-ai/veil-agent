@@ -13,6 +13,7 @@ from veil.chat import tool_dispatch as chat_dispatch
 from veil.chat.attachment_utils import CapturePayload, CaptureToolResult
 from veil.chat.chat_search import search_tool_history
 from veil.chat.stickers import StickerLibrary
+from veil.core.facts import ToolHistory, tool_fact_rows
 from veil.core.veil_agent import (
     Budget,
     Chat,
@@ -173,7 +174,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         self.assertTrue(any('已提交一次打印' in str(x) for x in outputs))
         self.assertEqual(notices[0]['print_proof_id'], proof)
         self.assertIn(uri, str(model.call_args_list[1]))
-        self.assertIn(proof, search_tool_history(self.store.read('test/tools.jsonl'), submit, [],
+        self.assertIn(proof, search_tool_history(ToolHistory.read(self.store, 'test').newest(), submit, [],
                                                 sanitize=safe_tool_activity_detail, wrap_result=str))
 
     def test_recent_print_original_is_private_and_rolls_with_chat(self):
@@ -303,7 +304,7 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
             'state': '成功', 'tool_target': f'url={url}',
         })
         outputs = (recent_tool_facts_context(self.store.read_tail('test/tools.jsonl', 400)),
-                   search_tool_history(self.store.read('test/tools.jsonl'), tool, [],
+                   search_tool_history(ToolHistory.read(self.store, 'test').newest(), tool, [],
                                        sanitize=safe_tool_activity_detail, wrap_result=lambda text: text))
         for output in outputs:
             self.assertIn('https://example.invalid/report', output)
@@ -472,6 +473,42 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         self.assertIn('target: printer | status: failed', facts)
         self.assertIn('target: other | status: failed', facts)
         self.assertEqual(len(self.store.read('test/tools.jsonl')), 3)
+
+    def test_saved_calls_follow_appends_late_verification_and_file_replacement(self):
+        path = 'test/tools.jsonl'
+        pending = dict(request_id='one', call_id='a', tool='fixture', state='进行中', tool_target='first')
+        self.store.append(path, pending)
+        self.store.append(path, dict(pending, request_id='two', state='成功', tool_target='second'))
+        self.store.append(path, dict(tool='legacy', state='成功'))
+        old = ToolHistory.read(self.store, 'test')
+        self.store.append(path, dict(pending, state='已核实执行', verified_by='user'))
+        self.store.append(path, dict(pending, state='成功', result_state='已截断'))
+        latest = ToolHistory.read(self.store, 'test')
+        self.assertTrue(old.outcome(('one', 'a'))[1])
+        self.assertEqual(latest.outcome(('one', 'a'))[0]['state'], '已核实执行')
+        self.assertEqual(list(latest.newest()), list(tool_fact_rows(self.store.read(path), newest_first=True)))
+        self.assertEqual([r.get('tool_target') for r, _ in latest.newest()], [None, 'second', 'first'])
+        self.store.remove_records(path, {0, 3, 4})
+        self.assertEqual([r['tool'] for r, _ in ToolHistory.read(self.store, 'test').newest()], ['legacy', 'fixture'])
+        self.assertEqual(len(list(latest.newest())), 3)
+
+    def test_warm_lookup_only_groups_the_appended_rows(self):
+        from veil.core import facts
+
+        path = self.store.root / 'test/tools.jsonl'
+        path.parent.mkdir(exist_ok=True)
+        line = json.dumps(dict(tool='legacy', state='成功')) + '\n'
+        path.write_text(line * 1000, encoding='utf-8')
+        ToolHistory.read(self.store, 'test')
+        self.store.append('test/tools.jsonl', dict(tool='latest', state='成功'))
+        with patch.object(facts, '_tool_call_key', wraps=facts._tool_call_key) as key:
+            row, _ = next(ToolHistory.read(self.store, 'test').newest())
+            self.assertEqual(row['tool'], 'latest')
+            self.assertLessEqual(key.call_count, 2)
+        with path.open('a', encoding='utf-8') as out:
+            out.write(line.rstrip())
+        for _ in range(2):
+            self.assertEqual(len(list(ToolHistory.read(self.store, 'test').newest())), 1002)
 
     def test_history_rejects_bad_filters_but_accepts_an_empty_result(self):
         chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)

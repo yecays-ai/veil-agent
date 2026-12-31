@@ -415,6 +415,7 @@ class WindowsInteractionTests(unittest.TestCase):
 
         from veil.tools.tool_access import SIDE_EFFECT_TOOLS
         from veil.chat.chat_search import search_tool_history
+        from veil.core.facts import tool_fact_rows
         from veil.tools.tool_activity import recent_tool_facts_context
         from veil.tools.tool_facts import record_tool_activity, safe_tool_activity_detail, side_effect_receipts
 
@@ -433,12 +434,12 @@ class WindowsInteractionTests(unittest.TestCase):
                 rows = store.read('test/tools.jsonl')
                 self.assertIn('[unconfirmed]', recent_tool_facts_context(store.read_tail('test/tools.jsonl', 400)))
                 self.assertIn('status: unconfirmed', search_tool_history(
-                    rows, name, '', sanitize=safe_tool_activity_detail, wrap_result=str))
+                    tool_fact_rows(rows, newest_first=True), name, '', sanitize=safe_tool_activity_detail, wrap_result=str))
                 self.assertEqual([uncertain for _, uncertain in side_effect_receipts(rows)], [True])
                 rejected = dict(rows[-1], state='被拒绝')
                 self.assertFalse(list(side_effect_receipts([rejected])))
                 self.assertIn('status: rejected', search_tool_history(
-                    [rejected], name, '', sanitize=safe_tool_activity_detail, wrap_result=str))
+                    tool_fact_rows([rejected]), name, '', sanitize=safe_tool_activity_detail, wrap_result=str))
         self.assertIn('do not repeat', result)
         self.assertEqual(len(backend.actions), 1)
 

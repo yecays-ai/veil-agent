@@ -204,6 +204,9 @@ tool_groups = ["web", "github"]
             ],
         ) as schemas:
             self.assertEqual(chat_tools.expand_capability(self.chat, {'groups': ['github'], 'tools': [read]})[1], '成功')
+            with patch.dict('veil.tools.tool_groups.BUDGET', group=100):
+                self.assertEqual(chat_tools.expand_capability(self.chat, {'groups': ['github_write'], 'query': 'write'})[1], '被拒绝')
+                self.assertNotIn(write, self.names())
             self.assertEqual(chat_tools.expand_capability(self.chat, {'groups': ['github_write'], 'tools': [write]})[1], '成功')
             self.assertLessEqual({read, write}, self.names())
             with patch.dict('veil.tools.tool_groups.BUDGET', group=100):
@@ -271,6 +274,66 @@ tool_groups = ["web", "github"]
         with patch.object(services, 'invoke', return_value=('Fixture issue', '成功', tool_name)) as invoke:
             self.assertEqual(self.chat.send('List the issues.'), 'Done')
         invoke.assert_called_once()
+
+    def test_last_selection_can_find_a_tool_beyond_the_first_page_by_purpose(self):
+        self.cfg.tools['max_steps'] = 3
+        self.cfg.provider['max_input_tokens'] = 32768
+        services = self.chat.mcp_services
+        services.managed_provider.side_effect = lambda name: 'github'
+        services.subagent_readable.side_effect = lambda name: True
+        base = services.schemas.return_value[0]
+        catalog = [{**base, 'function': dict(base['function'], name=f'mcp__github__item_{i:04d}')} for i in range(1000)]
+        catalog[-1]['function']['description'] = 'Find outstanding invoices.'
+        services.schemas.return_value = catalog
+
+        def respond(messages, *, tools=None, **kwargs):
+            offered = {s['function']['name']: s['function'] for s in tools or ()}
+            if 'expand_capability' in offered:
+                menu = offered['expand_capability']
+                self.assertNotIn('item_0999', str(menu))
+                self.assertIn('query', menu['parameters']['properties'])
+                group = next(g for g in menu['parameters']['properties']['groups']['items']['enum'] if g == 'github')
+                reply = _tool_message(('find', menu['name'], {'groups': [group], 'query': 'outstanding invoices'}))
+            elif offered:
+                name, = [name for name in offered if name.startswith('mcp__')]
+                self.assertIn('invoices', offered[name]['description'])
+                reply = _tool_message(('read', name, {}))
+            else:
+                self.assertIn('Invoice 42', str(messages))
+                reply = _text_message('Done')
+            return reply, 50, 5, 0
+
+        self.chat.model = respond
+        with patch.object(services, 'invoke', return_value=('Invoice 42', '成功', 'fixture')) as invoke:
+            self.assertEqual(self.chat.send('Find outstanding invoices on GitHub.'), 'Done')
+        invoke.assert_called_once()
+        self.assertEqual(invoke.call_args.args[0], catalog[-1]['function']['name'])
+
+    def test_directory_pages_are_bounded_and_do_not_select_ambiguous_matches(self):
+        from veil.tools.tool_groups import open_groups
+
+        names = [f'mcp__fixture__item_{i:04d}' for i in range(1000)]
+        groups = {'github': {name: {'function': {'name': name}} for name in reversed(names)}}
+        selected, found = set(), []
+        args = dict(groups=['github'], query='item')
+        while True:
+            page, status = open_groups(args, groups, {'github'}, selected)
+            self.assertEqual(status, '成功')
+            self.assertLess(len(page.encode()), 1600)
+            found.extend(page.split(': ', 1)[1].split(', '))
+            cursor = re.search(r'next_after=([^)]+)', page)
+            if not cursor:
+                break
+            self.assertEqual(cursor[1], found[-1])
+            self.assertLess(len(found), len(names))
+            args['after'] = cursor[1]
+        self.assertEqual(found, names)
+        for bad in (dict(query=' '), dict(query='missing'), dict(after='gone'), dict(tools=['missing']),
+                    dict(query='item_0001', tools=[])):
+            result, status = open_groups(dict(groups=['github'], **bad), groups, {'github'}, selected)
+            self.assertEqual(status, '被拒绝')
+            self.assertLess(len(result.encode()), 1600)
+        self.assertFalse(selected)
 
     def test_wake_reserves_only_the_tools_it_can_use(self):
         self.cfg.provider['max_input_tokens'] = 32768
