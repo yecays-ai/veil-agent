@@ -16,7 +16,7 @@ class QQReplyRoutingTest(QQFixture):
         return [params for op, params in self.endpoint.calls if op == 'send_private_msg']
 
     def delay(self, text='/fictional'):
-        self.script = lambda *_: _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'circle back'}))
+        self.script = lambda *_: _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'circle back'}), ('wait', 'stay_silent', {}))
         if text == '/fictional':
             self.endpoint.emit(1200, 130, 'Reply later on this conversation.')
         else:
@@ -94,6 +94,65 @@ class QQReplyRoutingTest(QQFixture):
         request_reply(self.chat, {}, self.hub.output)
         self.assertFalse(self.sent())
         self.assertTrue(any(e.get('text') == 'Local reply.' for e in self.hub.events))
+
+    def test_modern_local_deferred_route_never_falls_through_to_new_qq_source(self):
+        for source in ('desktop', 'phone'):
+            self.script = lambda *_: _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'circle back'}), ('wait', 'stay_silent', {}))
+            self.hub.submit('local question', 'local-' + source, source=source)
+            eventually(lambda: not self.hub.busy and self.chat.turn.ending == 'silent')
+            self.script = lambda *_: _tool_message(('silent', 'stay_silent', {}))
+            note = 'Unrelated QQ note after ' + source
+            self.endpoint.emit(1200, 150 if source == 'desktop' else 151, note)
+            eventually(lambda: any(u.get('source') == 'qq' and u.get('content') == note for u in self.store.read(self.chat.path)))
+            eventually(lambda: self.chat.turn.ending == 'silent' and not self.hub.busy)
+            self.script = lambda *_: SimpleNamespace(content='Local reply.', tool_calls=[])
+            request_reply(self.chat, {}, self.hub.output)
+            self.assertFalse(self.sent())
+            self.assertTrue(any(e.get('text') == 'Local reply.' for e in self.hub.events))
+
+    def test_care_reply_is_sent_and_projected_once_on_qq(self):
+        import re
+        from datetime import datetime
+
+        from tests.test_life_metrics import night
+        from veil.autonomy.autonomy import AutonomyController
+        from veil.life import life_care, life_metrics
+        from veil.phone_activity import activity
+
+        root = self.store.root / self.chat.cfg.id
+        controller = AutonomyController(self.chat, self.hub)
+        controller.set_quiet_enabled(False)
+        self.hub.activity.set(True)
+        stamp = datetime.now().astimezone()
+        key = activity(root, 'pair', device='fixture')['key']
+        activity(root, 'metrics_settings', device='fixture',
+                 body={'action': 'metrics_settings', 'enabled': ['sleep'], 'care': True})
+        life_care.manage(root, dict(action='create', nights=1, goal_minutes=420, time='00:00'), stamp)
+        activity(root, 'report', device='fixture', key=key, body={'metrics': [night(stamp, 360)]})
+
+        def reply(messages, tools):
+            ref = re.search(r'care_ref=([a-f0-9]+)', str(messages))[1]
+            return _tool_message(('care', 'bubble_up', dict(text='Six hours.', care_refs=[ref], done=True)))
+
+        self.script = reply
+        self.endpoint.emit(1200, 134, 'How did I sleep?')
+        eventually(self.sent)
+        eventually(lambda: not self.hub.busy)
+        rows = [r for r in self.store.read(self.chat.path) if r.get('care_refs')]
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['source'], 'qq')
+        def settled():
+            with life_metrics.database(root) as db:
+                rule = life_metrics.get(db, 'care')
+            return rule if rule.get('last') else None
+
+        rule = eventually(settled)
+        self.assertEqual(rule['last']['message_id'], rows[0]['message_id'])
+        self.assertEqual(rule['last']['at'], rows[0]['time'])
+        self.assertEqual(len(self.requests), 1)
+        self.assertFalse(rule.get('due_items'))
+        self.assertFalse(any(e['kind'] == 'error' for e in self.hub.events), self.hub.events)
 
     def test_voice_refuses_before_synthesis_and_may_retry_with_text(self):
         self.chat.voice = Mock()

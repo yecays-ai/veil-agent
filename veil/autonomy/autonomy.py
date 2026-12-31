@@ -9,6 +9,7 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.autonomy import wake_context, wake_record
+from veil.chat import followup_context
 from veil.chat import tool_schemas as chat_tools
 from veil.core.agent_types import (
     AUTONOMY_WAKE,
@@ -268,6 +269,9 @@ class AutonomyController:
             return 'Autonomous activity is paused. Resume it before scheduling a wake.', '被拒绝', 'set_my_alarm'
         if not isinstance(reason, str):
             return 'The reason must be one short sentence.', '被拒绝', 'set_my_alarm'
+        ref = args.get('ref', '')
+        if not followup_context.valid_ref(ref):
+            return 'Use a valid follow-up ref.', '被拒绝', 'set_my_alarm'
         reason = ' '.join(reason.split())
         if not reason or len(reason) > MAX_ALARM_REASON_CHARS:
             return f'The reason must contain 1 to {MAX_ALARM_REASON_CHARS} characters.', '被拒绝', 'set_my_alarm'
@@ -284,6 +288,8 @@ class AutonomyController:
         try:
             alarms = self._read_alarms()
             alarm = {'alarm_id': uuid.uuid4().hex[:8], 'at': scheduled.isoformat(), 'reason': reason, 'state': 'pending', 'set_at': current.isoformat()}
+            if ref:
+                alarm['ref'] = ref
             self._save_alarms(alarms + [alarm])
         except OSError:
             return 'The scheduled wake could not be saved safely; the previous state was preserved.', '出错', 'set_my_alarm'
@@ -531,6 +537,8 @@ class AutonomyController:
             for alarm in pending:
                 when = self._local_time(alarm['at']).strftime('%Y-%m-%d %H:%M')
                 line = f'{alarm["alarm_id"]} at {when} {json.dumps(alarm["reason"], ensure_ascii=False)}'
+                if alarm.get('ref'):
+                    line += ' ' + json.dumps(alarm['ref'], ensure_ascii=False)
                 remaining -= len(line.encode()) + 2
                 if remaining < 0:
                     shown.append(f'{len(pending)} pending in total. See my_log(view=alarms).')
@@ -604,11 +612,16 @@ class AutonomyController:
                 ids, notes = set(), []
                 remaining = ALARM_CONTEXT_BYTES
                 for alarm in alarms:
-                    remaining -= len(json.dumps(alarm['reason'], ensure_ascii=False).encode()) + 2
+                    note = alarm['reason']
+                    if alarm.get('ref'):
+                        note = followup_context.describe_followup(self.chat, alarm)
+                        if len(json.dumps(note, ensure_ascii=False).encode()) + 2 > ALARM_CONTEXT_BYTES:
+                            note = alarm['reason'] + ' ' + alarm['ref']
+                    remaining -= len(json.dumps(note, ensure_ascii=False).encode()) + 2
                     if remaining < 0:
                         break
                     ids.add(alarm['alarm_id'])
-                    notes.append(alarm['reason'])
+                    notes.append(note)
                 self._transition_alarms(ids, 'claimed')
                 self.claimed_alarm_ids = ids
                 self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes

@@ -73,7 +73,8 @@ def save_message(chat, event, output=None, *, track=True):
     with saving():
         try:
             save = append_reply if track else _append_local_reply
-            if event.get('care_refs'):
+            # QQ projection is already a delivery receipt; care recovery reads that same event.
+            if event.get('care_refs') and (track or not external_chat_source(event.get('source'))):
                 from veil.life.life_care import save_bubble
                 projected = save_bubble(chat, event, save)
             else:

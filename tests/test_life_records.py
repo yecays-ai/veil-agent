@@ -8,10 +8,42 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests.calendar_fixture import stored_records
-from veil.life.life_records import LifeRecords, effective
+from veil.life.life_records import LIFE_TOOL, LifeRecords, effective
+from veil.tools.tool_facts import requires_replay_guard
 
 
 class LifeRecordsTest(unittest.TestCase):
+    def test_calendar_reads_can_repeat_but_edits_need_replay_protection(self):
+        for action in LIFE_TOOL.inputSchema['properties']['action']['enum']:
+            self.assertEqual(requires_replay_guard('life_record', dict(action=action), None),
+                             action not in ('history', 'list'), action)
+
+    def test_check_can_use_the_current_occurrence_without_guessing_a_date(self):
+        with tempfile.TemporaryDirectory() as folder:
+            records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
+            revisions = {}
+            created, _, _ = records.invoke(dict(action='create', kind='note', title='Walk', repeat='daily'), revisions=revisions)
+            check = dict(action='update', id=json.loads(created)['id'], state='completed')
+            error, state, _ = records.invoke(dict(check, occurrence_day='today'), revisions=revisions)
+            self.assertEqual(state, '被拒绝')
+            self.assertIn('YYYY-MM-DD', error)
+            done, state, _ = records.invoke(check, revisions=revisions)
+            self.assertEqual(state, '成功', done)
+            self.assertEqual(json.loads(done)['state'], 'completed')
+
+    def test_event_time_does_not_opt_into_alerts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
+            args = dict(action='create', kind='event', date='2099-03-05', time='10:00')
+            self.assertIn('title', records.invoke(args)[0])
+            for remind in (False, True):
+                args['title'] = str(remind)
+                if remind:
+                    args['remind'] = True
+                text, state, _ = records.invoke(args)
+                self.assertEqual(state, '成功', text)
+                self.assertIs(json.loads(text)['remind'], remind)
+
     def test_import_retains_latest_valid_check_and_reopens_without_legacy_reads(self):
         with tempfile.TemporaryDirectory() as folder:
             records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')

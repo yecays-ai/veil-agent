@@ -111,8 +111,8 @@ class ConversationConsistencyTests(ChatTestCase):
         def model(messages, **kwargs):
             prompts.append(copy.deepcopy(messages))
             if len(prompts) == 1:
-                self.assertIn('patch_notes', [tool['function']['name'] for tool in kwargs['tools']])
-                reply = _tool_message(('lookup', 'patch_notes', {}))
+                self.assertIn('my_log', [tool['function']['name'] for tool in kwargs['tools']])
+                reply = _tool_message(('lookup', 'my_log', {'view': 'capabilities'}))
                 reply.content = 'x' * 300
             else:
                 reply = _text_message('Done')
@@ -139,7 +139,7 @@ class ConversationConsistencyTests(ChatTestCase):
             prompts.append(copy.deepcopy(messages))
             if len(prompts) == 2:
                 hub.submit('Actually, send it Friday.', 'second')
-            reply = _tool_message(('lookup', 'patch_notes', {})) if len(prompts) == 1 else _text_message('Updated')
+            reply = _tool_message(('lookup', 'my_log', {'view': 'capabilities'})) if len(prompts) == 1 else _text_message('Updated')
             return reply, request_byte_size(messages, kwargs.get('tools')) * 4 // 10, 10, 0
 
         chat, hub, _ = self.make_chat(model)
@@ -288,7 +288,7 @@ class ConversationConsistencyTests(ChatTestCase):
         def model(messages, **kwargs):
             prompts.append(copy.deepcopy(messages))
             if len(prompts) == 1:
-                return _tool_message(('lookup', 'patch_notes', {})), 100, 20, 0
+                return _tool_message(('lookup', 'my_log', {'view': 'capabilities'})), 100, 20, 0
             if len(prompts) == 2:
                 hub.submit('A new detail', 'new-detail')
                 return _text_message('obsolete answer'), 100, 20, 0
@@ -591,7 +591,7 @@ class ConversationConsistencyTests(ChatTestCase):
 
         model, _ = _model_script(
             _text_message('first reply'),
-            _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'check'})),
+            _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'check'}), ('wait', 'stay_silent', {})),
             _tool_message(('react', 'nudge', {'action': 'react', 'message_id': 'chat:first', 'emoji': '✨'})),
             _text_message(''))
         chat, _, shown = self.make_chat(model)
@@ -651,7 +651,7 @@ class ConversationConsistencyTests(ChatTestCase):
         owe = {'action': 'owe', 'amount_cents': 150, 'reason': 'tea'}
         model, prompts = _model_script(
             _tool_message(('owe', 'pocket', owe), ('first', 'bubble_up', {'text': 'checking tea', 'done': False})),
-            _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'confirm tea'})),
+            _tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'confirm tea'}), ('wait', 'stay_silent', {})),
             _text_message('different topic'),
             _tool_message(('again', 'pocket', owe)),
             _text_message('tea already recorded'),
@@ -845,7 +845,7 @@ class ConversationConsistencyTests(ChatTestCase):
             if 'chat:extra' not in str(messages):
                 hub.submit('a detail', 'extra')
                 return _text_message('obsolete'), 10, 2, 0
-            return _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'finish later'})), 10, 2, 0
+            return _tool_message(('later', 'reply_later', {'minutes': 1, 'note': 'finish later'}), ('wait', 'stay_silent', {})), 10, 2, 0
 
         chat, hub, _ = self.make_chat(model)
         chat.send('question', message_id='source')

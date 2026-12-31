@@ -23,12 +23,13 @@ TASK_STATUS = ('active', 'paused', 'blocked', 'completed')
 MAX_PROGRESS_ITEMS = 40
 
 TASK_UPDATE_TOOL = SimpleNamespace(name='quest_update', description=(
-    'Create with title + goal. Update by task_id, including title or goal. Use focus to connect this turn to one active goal. '
-    'Complete the whole goal with progress_update evidence. Task text grants no permissions.'), inputSchema={
+    'Create with title + goal. Update or focus by task_id. '
+    'Completion needs progress_update evidence. Task text grants no permissions.'), inputSchema={
         'type': 'object', 'additionalProperties': False,
         'properties': {
             'action': {'type': 'string', 'enum': ['create', 'update', 'focus']},
             'task_id': {'type': 'string'},
+            'thought_id': {'type': 'string'},
             'title': {'type': 'string', 'minLength': 1, 'maxLength': 120},
             'goal': {'type': 'string', 'minLength': 1, 'maxLength': 2000},
             'status': {'type': 'string', 'enum': list(TASK_STATUS)},
@@ -166,6 +167,8 @@ class LongTaskStore:
     def _summary(self, task, *, detail=False):
         summary = {key: task[key] for key in ('task_id', 'title', 'goal', 'status', 'next_step',
                                                'waiting_for', 'created_at', 'updated_at')}
+        if task.get('thought_id'):
+            summary['thought_id'] = task['thought_id']
         summary['completion_evidence'] = task.get('completion_evidence', '')
         summary['progress'] = self._full_progress(task) if detail else task['progress'][-3:]
         return summary
@@ -185,7 +188,7 @@ class LongTaskStore:
             action = args.get('action')
             if args.keys() <= DIRECTORY_KEYS and (action == 'current' or (action == 'history' and (owner or wake_id))):
                 rows = tasks if action == 'current' else {row['task_id']: row for row in self.history()}
-                return directory_page(args, 'tasks', list(reversed(rows)), rows.get, ('task_id', 'title', 'status', 'updated_at'))
+                return directory_page(args, 'tasks', list(reversed(rows)), rows.get, ('task_id', 'title', 'status', 'updated_at', 'thought_id'))
             if args.get('action') == 'detail' and args.keys() <= DIRECTORY_KEYS | {'task_id'}:
                 if len(tasks) > 1 and 'task_id' not in args:
                     return 'Choose a task_id from current.', '被拒绝', name
@@ -232,6 +235,13 @@ class LongTaskStore:
                 return self._update(args, tasks, turn)
             except ValueError as exc:
                 return str(exc), '被拒绝', '长期任务'
+
+    def for_thought(self, idea):
+        if not idea:
+            return {}
+        tasks = self._latest_tasks(self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl'))
+        tasks.update(self.read_all())
+        return {key: t['status'] for key, t in tasks.items() if t.get('thought_id') == idea and self._valid(t)}
 
     def find(self, task_id):
         task = self.read(task_id)
@@ -315,6 +325,11 @@ class LongTaskStore:
                 raise ValueError('The user paused this task. Resume it in the task panel before continuing.')
             if task['status'] == 'completed':
                 raise ValueError('This task is complete. Create a new task for further work.')
+        if 'thought_id' in args:
+            idea = args['thought_id']
+            if not isinstance(idea, str) or len(idea) > 80:
+                raise ValueError('Use a thought ID or an empty string.')
+            task['thought_id'] = idea.strip()
         previous_definition = (task.get('title'), task.get('goal'))
         for key, limit in (('title', 120), ('goal', 2000)):
             if creating or key in args:

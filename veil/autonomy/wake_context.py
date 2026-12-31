@@ -209,7 +209,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     if len(tasks) == 1:
         task_text = '\nCurrent long-task state: ' + controller.chat.long_tasks.status_text(tasks[0]) + '\n'
     elif tasks:
-        directory = [{k: task[k] for k in ('task_id', 'title', 'status')} for task in reversed(tasks)]
+        directory = [{k: task[k] for k in ('task_id', 'title', 'status', 'thought_id') if k in task} for task in reversed(tasks)]
         task_text = 'Long tasks (quest_check current/detail): ' + json.dumps(directory, ensure_ascii=False) + '\n'
     if len(task_text.encode()) > max_context_bytes // 4:
         task_text = f'{len(tasks)} unfinished goals. See quest_check(action=current), then detail by task_id.\n'

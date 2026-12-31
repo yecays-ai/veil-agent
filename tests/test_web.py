@@ -196,7 +196,7 @@ class WebTests(unittest.TestCase):
         ]
         self.assertEqual(chat.send('Hi'), 'Done.')
         names = {s['function']['name'] for s in self.model.call_args.kwargs['tools']}
-        self.assertIn('patch_notes', names)
+        self.assertIn('ledger', names)
         self.assertNotIn('decorate_chat', names)
 
     def test_retired_interaction_keeps_history_without_a_dead_target(self):
@@ -262,13 +262,13 @@ class WebTests(unittest.TestCase):
         self.model.assert_not_called()
 
     def test_blocked_request_keeps_deferred_reply_for_both_delivery_paths(self):
-        from veil.chat import reply_cadence
+        from veil.chat import followups, reply_cadence
 
         self.cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000}}})
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8})
         chat = Chat(cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self._attach_chat(chat)
-        self.model.return_value = _tool_message(('wait', 'reply_later', {'minutes': 1, 'note': 'later'})), 10, 2, 0
+        self.model.return_value = _tool_message(('wait', 'reply_later', {'minutes': 1, 'note': 'later'}), ('silent', 'stay_silent', {})), 10, 2, 0
         chat.send('question', message_id='source')
         self.assertEqual(self.call('/api/message/action', {'action': 'block', 'blocked': True})[0], 200)
         for reply in (_text_message('plain'), _tool_message(('send', 'bubble_up', {'text': 'tool', 'done': True}))):
@@ -276,7 +276,7 @@ class WebTests(unittest.TestCase):
             reply_cadence.request_reply(chat, {}, self.hub.output)
             self.assertEqual(self.store.read(chat.path)[-1]['delivery_rejected'], 'blocked')
             self.assertFalse(chat.turn.delivered)
-            self.assertIn('later', reply_cadence.pending_reply_later_context(chat))
+            self.assertIn('later', followups.pending_context(chat))
         self.assertEqual([e['message_id'] for e in self.hub.events if e['kind'] == 'message_read'], ['source'])
         self.assertFalse(any(e['kind'] == 'error' for e in self.hub.events))
 

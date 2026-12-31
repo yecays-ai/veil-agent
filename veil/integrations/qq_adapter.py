@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from veil.chat.attachment_utils import CaptureToolResult, inspect_attachment
-from veil.core.agent_types import RequestFailed, UserError
+from veil.core.agent_types import RequestFailed, UserError, now
 from veil.integrations.qq_history import QQHistory, event_key
 from veil.integrations.qq_protocol import (
     EventReceiver,
@@ -312,6 +312,7 @@ class QQAdapter(Social):
         return publish
 
     def deliver_reply(self, event, reply_origin=None):
+        event.setdefault('time', now())
         if reply_origin is not None:
             event['reply_origin'] = reply_origin
         token = call_identity.set('reply:' + event['message_id'])

@@ -74,7 +74,7 @@ def job_status_tool(jobs=None, *, owner=False, subagent=False, task_control=Fals
             actions.extend(('stop', 'list'))
             if not owner:
                 description += ' List and stop only subagents of this task.'
-        props['version'] = {'type': 'string', 'description': 'Optional: check that the directory is unchanged.'}
+        props['version'] = {'type': 'string', 'description': 'Reuse on the next page.'}
     if host or subs:
         props['job_id'] = {'type': 'string', 'description': 'For a specific job.'}
     if host:

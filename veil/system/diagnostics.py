@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
-from veil.core.facts import activity_actions, long_task_rows, project_activity_rows
+from veil.core.facts import ToolHistory, activity_actions, long_task_rows, project_activity_rows
 from veil.tools.recorded_tools import recorded_tool_name
 from veil.tools.tool_facts import tool_fact_rows, tool_fact_status
 from veil.autonomy import phone_push
@@ -269,7 +269,8 @@ def _request_issues(base, history, cutoff, failures_only):
                      request_id=row.get('request_id'), run_id=row.get('autonomy_run_id'), call_id=row.get('call_id'))
     activities = (row for _, row in _recent(history[AUTONOMY_LOG], cutoff, 'finished_at', 'started_at')
                   if row.get('result') == '失败' or (not failures_only and row.get('result') in ('部分完成', '搁置', '被打断')))
-    projected = project_activity_rows(activities, lambda name: read_observations(base / name)[0])
+    projected = project_activity_rows(activities, lambda: read_observations(base / 'chat.jsonl')[0],
+                                      lambda: ToolHistory(read_observations(base / TOOLS_LOG)[0]))
     for when, row in _recent(projected, cutoff, 'finished_at', 'started_at'):
         result = row.get('result')
         if result == '已结束':

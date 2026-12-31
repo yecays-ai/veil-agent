@@ -27,7 +27,6 @@ from veil.tools.tool_facts import (
     call_effect,
     receipt_hashes,
     record_tool_activity,
-    tool_fact_rows,
     tool_made_progress,
 )
 
@@ -35,9 +34,9 @@ INDIVIDUAL_RECEIPT = frozenset({'stickers', 'life_record', 'thought', 'set_my_al
 
 
 class TurnJournal:
-    def __init__(self, chat, goal, retry_of_request_id):
+    def __init__(self, chat, context, retry_of_request_id):
         self.turn, self.cfg, self.store = chat.turn, chat.cfg, chat.store
-        self.goal = goal
+        self.goal = context.current_text
         self.run_id = chat.bg.run_id if self.turn.autonomy and chat.bg else None
         self.publish = chat.publish_timeline
         self.output = turn_output(chat)
@@ -59,16 +58,11 @@ class TurnJournal:
         parent = None if self.turn.autonomy else self.turn.regeneration_parent_message_id
         if self.retry_of_request_id and self.turn.input_message_ids:
             parent = self.turn.input_message_ids[0]
-        resumed = []
-        if self.turn.autonomy and self.retry_of_request_id and self.run_id:
-            rows = self.store.read_incremental(f'{self.cfg.id}/tools.jsonl')
-            resumed = list(tool_fact_rows(r for r in rows if isinstance(r, dict) and r.get('autonomy_run_id') == self.run_id))
         self.replay_guard = self.checkpoint.tool_replay_guard(
             autonomy=self.turn.autonomy, checkpoint_resuming=self.resuming, history_events=chat.history_events,
             regeneration_parent_message_id=parent, retry_of_request_id=self.retry_of_request_id,
-            task_id=lambda: self.replay_task_id, resumed_receipts=resumed,
+            task_id=lambda: self.replay_task_id, resumed_receipts=context.resumed_tools,
         )
-        self.resumed_steps = len(resumed)
 
     @property
     def replay_task_id(self):
@@ -196,7 +190,9 @@ class ToolAttempt:
     def execute(self, chat, offered, messages, refusal):
         name, args, journal = self.name, self.args, self.journal
         target = chat.long_tasks.checkpoint_target(name, args, name if name in INDIVIDUAL_RECEIPT else self.summary)
-        self.hashes = receipt_hashes(name, args, workspace=getattr(chat.files, 'workspace', None))
+        # An identical interval in another wake is a new action, not a retry.
+        effect = [chat.turn.followup['id'], args] if name == 'reply_later' and chat.turn.followup else args
+        self.hashes = receipt_hashes(name, effect, workspace=getattr(chat.files, 'workspace', None))
         if name == 'bubble_up' and isinstance(args, dict):
             self.hashes['effect_hash'] = stable_hash(bubbles.bubble_effect(args, journal.cfg.tools))
         blocked = refusal

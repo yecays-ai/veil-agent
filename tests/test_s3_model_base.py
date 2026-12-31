@@ -79,6 +79,8 @@ class S3ModelBaseTests(unittest.TestCase):
         self.store = Store(self.root / 'data')
 
     def test_gemini_native_protocol_tools_multimodal_and_usage_accounting(self):
+        from veil.chat.tool_schemas import REQUEST_APPROVAL
+
         cfg = load_character(self.root, 'test')
         cfg.models.use('peter', 'builtin:gemini_ch')
         cfg = load_character(self.root, 'test')
@@ -124,7 +126,7 @@ class S3ModelBaseTests(unittest.TestCase):
                 tools = [{'type': 'function', 'function': {
                     'name': 'ping', 'description': 'Ping',
                     'parameters': {'type': 'object', 'properties': {'x': {'type': 'integer'}}, 'additionalProperties': False},
-                }}]
+                }}, REQUEST_APPROVAL]
                 req_id, _ = budget.reserve(cfg, messages=msgs, tools=tools)
                 budget.mark_dispatched(req_id)
                 resp, _ = budget.dispatch_reserved_model(req_id, cfg, model, msgs, accounting='chat', tools=tools, detail=True)
@@ -144,6 +146,9 @@ class S3ModelBaseTests(unittest.TestCase):
                 self.assertEqual(body['systemInstruction']['parts'][0]['text'], 'Be concise.')
                 self.assertEqual(body['contents'][0]['parts'][1]['fileData']['fileUri'], 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')
                 self.assertNotIn('additionalProperties', body['tools'][0]['functionDeclarations'][0]['parameters'])
+                amount = body['tools'][0]['functionDeclarations'][1]['parameters']['properties']['amount_cny']
+                self.assertNotIn('exclusiveMinimum', amount)
+                self.assertEqual(amount['minimum'], 0)
                 # Continuation with functionResponse
                 msgs.append(msg.model_dump())
                 msgs.append({'role': 'tool', 'tool_call_id': msg.tool_calls[0].id, 'content': 'pong'})

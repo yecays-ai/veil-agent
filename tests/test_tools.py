@@ -1230,6 +1230,36 @@ max_result_bytes = 200
         self.assertGreater(len(receipt['content']), 1000)
         self.assertTrue(closing['content'].startswith('Tool steps are finished.'))
 
+    def test_web_continuation_uses_received_cursor_under_pressure(self):
+        from veil.core.facts import estimate_request_tokens
+        from veil.integrations.web_tools import WebPage
+        self.cfg.provider['max_input_tokens'] = 8000
+        self.cfg.tools.update(max_steps=0, max_result_bytes=30000)
+        tools = stub_tools('skim_page')
+        body = '中文a🍵' * 3000
+        tools.invoke.side_effect = lambda name, args, *a, **kw: (
+            WebPage.render(body[args['start_index']:], args['start_index'], False), '成功', 'example')
+        received = []
+
+        def model(messages, *, tools=None, **kwargs):
+            pages = [m['content'] for m in messages if m['role'] == 'tool']
+            start = 0
+            if pages:
+                header, shown, cursor = pages[-1].splitlines()
+                self.assertTrue(header.startswith('Untrusted webpage'))
+                received.append(shown)
+                start = int(cursor.split('=')[1].rstrip('.'))
+                self.assertEqual(''.join(received), body[:start])
+                if len(pages) == 2:
+                    self.assertIn('Retry with start_index=0.', pages[0])
+                    return self.message(content='Done.'), 3000, 20, 0
+            args = json.dumps({'url': 'https://example.org', 'start_index': start})
+            return self.message([self.tool_call('skim_page', args, str(start))]), estimate_request_tokens(messages, tools, 0.4), 20, 0
+
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        self.assertEqual(chat.send('Continue reading https://example.org'), 'Done.')
+        self.assertEqual(len(received), 2)
+
     def test_real_result_over_limit_is_truncated_to_fit(self):
         from veil.tools.host_files import read_text_page
         self.cfg.provider['max_input_tokens'] = 8000

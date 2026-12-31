@@ -578,7 +578,8 @@ class ParallelSubagentTests(unittest.TestCase):
                 parts.append(page['text'])
                 if page['next_offset'] is None:
                     break
-                args['offset'] = page['next_offset']
+                args.update(offset=page['next_offset'], version=page['version'])
+            self.assertIn('Restart at offset 0', tasks.invoke('quest_check', dict(args, version='old'), **access)[0])
         self.assertEqual(''.join(parts), answer)
 
     def test_subagent_logs_what_fit_in_its_own_tool_reply(self):

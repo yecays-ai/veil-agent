@@ -11,7 +11,7 @@ from veil.brain.recall.recall_budget import protected_recent_tokens, reading_too
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.relationship_base import build as build_relationship_base
 from veil.brain.relationship_base import message as relationship_message
-from veil.chat import message_actions, processing
+from veil.chat import followup_context, followups, message_actions, processing
 from veil.chat.attachment_utils import (
     MEDIA_ID_PATTERN,
     printer_original_parts,
@@ -113,7 +113,7 @@ def shorten_tool_results(messages, hints=None, protected=None, *, preview=600):
         if protected is msg or msg.get('role') != 'tool' or not isinstance(content, str):
             continue
         # Always cut from the original page to keep its ID boundaries.
-        hint, source = (hints or {}).get(id(msg), ('', content))
+        hint, source = (hints or {}).get(id(msg), (getattr(content, 'retry_hint', ''), content))
         notice = '\n[这条较早的工具结果已缩短。' + (' ' + hint if hint else '') + ']'
         if not preview and not (hint or getattr(source, 'file_page', None)):
             continue
@@ -402,6 +402,7 @@ class TurnContext:
 
     def __init__(self, text, *, role, cfg, memory, history, observed_ratio, opening_turn, turn, memory_query, recent=None):
         self.turn = turn
+        self.tool_steps, self.resumed_tools = float('inf'), ()
         self.memory, self.opening_turn, self.role = memory, opening_turn, role
         self._recent = recent
         self.current_text, self.skip_recall = str(text), role == 'glance'
@@ -410,7 +411,8 @@ class TurnContext:
         self.defer_recall = bool(memory and not self.skip_recall and getattr(memory, 'budgets_recall', None) is True)
         if self.defer_recall:
             self.recall_mode['defer'] = True
-        self.recalled_memories = self._recall(memory_query if wake else text, history)
+        query = memory_query if wake or (turn.reply_later_batch and memory_query) else text
+        self.recalled_memories = self._recall(query, history)
         self.labels, self.head, self.history, self.auxiliary_context, self.runtime_required = {}, [], [], [], []
         self.messages, self.pending_image_messages, self.pending_receipts = [], [], []
         self.retained_tool_results = {}
@@ -624,7 +626,20 @@ class TurnContext:
         self.fit_history(offered)
         if not self.turn.dream and self.request_size(offered) > self.limit:
             self._fit_private_context(self.messages, lambda: self.request_size(offered) > self.limit)
+        if self.pending_receipts:
+            self._release_previews(offered)
         return self.request_size(offered)
+
+    def _release_previews(self, offered, protected=None):
+        if self.request_size(offered) <= self.limit:
+            return
+        older = self.messages
+        if protected and getattr(protected.get('content'), 'retry_hint', None):
+            older = (m for m in self.messages if getattr(m.get('content'), 'retry_hint', None))
+        for prior in shorten_tool_results(older, self.retained_tool_results, protected, preview=0):
+            self.journal.record_truncation(prior)
+            if self.request_size(offered) <= self.limit:
+                break
 
     def refresh_quote_targets(self, rows):
         messages = self.messages
@@ -739,7 +754,9 @@ class TurnContext:
         content = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
         msg = {'role': 'tool', 'tool_call_id': call_id, 'content': content}
         self.messages.append(msg)
-        hint = retained_output_hint(execution.result) if name in ('shell', 'quest_check') and isinstance(execution.result, str) else ''
+        hint = getattr(content, 'retry_hint', '')
+        if name in ('shell', 'quest_check') and isinstance(execution.result, str):
+            hint = retained_output_hint(execution.result)
         if name == 'my_log' and execution.state == '成功' and args and args.get('view') == 'current':
             hint = f"Reread my_log(view=current, offset={args.get('offset', 0)}) with a smaller limit."
         if hint or getattr(content, 'recall_page', None) or getattr(content, 'file_page', None):
@@ -762,6 +779,11 @@ class TurnContext:
             msg['content'] = model_tool_result(name, execution.result, execution.state, private_browser=private_browser)
             if self._fits_without_history(next_offered):
                 return '已截断'
+        if getattr(content, 'retry_hint', None):
+            # Keep room for new text before clipping this page to a few characters.
+            self._release_previews(next_offered, msg)
+            if self.request_size(next_offered) <= self.limit:
+                return None
         if self.truncate_tool_result(msg, execution, name, next_offered, private_browser=private_browser):
             return '已截断'
         if execution.state == '成功' and not hint:
@@ -769,11 +791,7 @@ class TurnContext:
         else:
             msg['content'] = f'[{execution.state}，结果已省略] {hint}'.rstrip()
         # A job reference can exceed the placeholder. Release older previews, keeping their cursors.
-        if self.request_size(next_offered) > self.limit:
-            for prior in shorten_tool_results(self.messages, self.retained_tool_results, msg, preview=0):
-                self.journal.record_truncation(prior)
-                if self.request_size(next_offered) <= self.limit:
-                    break
+        self._release_previews(next_offered, msg)
         return '结果过长'
 
 
@@ -864,7 +882,7 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                     extra_context, media, message_id, user_events, transient_images, event_time):
 
     cfg, tool_schema = request.cfg, request.tool_schema
-    autonomy, reply_later_batch = chat.turn.autonomy, chat.turn.reply_later_batch
+    autonomy = chat.turn.autonomy
     tool_rows = chat.recent_tools
     interactions = interaction.read_interactions(chat)
     stable, changing = _runtime_facts(chat, request, stamp, system_event, interactions)
@@ -897,8 +915,11 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                 ('virtual_cards', virtual_cards.virtual_card_context(chat) if tool_schema else None),
                 ('recent_experiences', recent_experience_context(
                     chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
-                ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context))
+                ('tool_facts', recent_tool_facts_context(tool_rows[-400:])))
     heart_prompt = _private_context(chat, request)
+    if not chat.turn.dream and request.role != 'glance':
+        request.add(request.auxiliary_context, ('followups', followups.pending_context(chat)),
+                    ('life.links', followup_context.linked_context(chat)))
     req = request.runtime_required
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(
@@ -913,7 +934,10 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
         request.add(req, ('mcp_problem', prob))
     request.time_ledger_base = changing
     request.time_ledger = {'role': 'system', 'content': changing + ('\n\n' + heart_prompt if heart_prompt else '')}
-    request.add(req, ('memory.ongoing', ongoing), ('extra', extra_context if reply_later_batch else None), ('time_ledger', request.time_ledger))
+    request.add(req, ('memory.ongoing', ongoing))
+    target = req if chat.turn.reply_later_batch or request.role == 'glance' else request.auxiliary_context
+    request.add(target, ('extra', extra_context))
+    request.add(req, ('time_ledger', request.time_ledger))
     reward_ids = chat.user_notices.reward_delivery_ids(changing)
     pairs = [(event, dict(message)) for event, message in zip(chat.model_history_events, chat.history)
              if event.get('notice_id') not in reward_ids]

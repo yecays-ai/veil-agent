@@ -18,7 +18,7 @@ _MODEL_GRANT_PROCESS = f"model:{uuid.uuid4().hex}:"
 _TERMINAL_DECISIONS = (approvals.STATUS_APPROVED, approvals.STATUS_DENIED, approvals.STATUS_REVOKED)
 SCREEN_SHARE_TOOL = {'type': 'function', 'function': {
     'name': 'peek_phone_screen',
-    'description': 'Ask the user to share one phone screenshot voluntarily. Only the user can initiate capture and confirm sending the image.',
+    'description': 'Requires phone notifications. Ask for one screenshot. Only the user can capture and confirm sending it.',
     'parameters': {'type': 'object', 'properties': {'reason': {'type': 'string', 'maxLength': 200}}, 'required': ['reason']},
 }}
 
@@ -496,7 +496,7 @@ def request(chat, args):
                 return 'amount_cny must be a number for a budget request.', '被拒绝', 'beg_lan'
             from veil.core.budget import MAX_RUN_BUDGET_REQUEST
             if not amount.is_finite() or not Decimal(0) < amount <= MAX_RUN_BUDGET_REQUEST:
-                return f'amount_cny must be between 0 and {MAX_RUN_BUDGET_REQUEST}.', '被拒绝', 'beg_lan'
+                return f'amount_cny must be greater than 0 and at most {MAX_RUN_BUDGET_REQUEST}.', '被拒绝', 'beg_lan'
             labels = {'autonomy': '自主活动', 'glance': '瞄一眼', 'chat': '聊天'}
             item = pending.add(f'预算申请：{summary}（¥{format_cny(amount)}，放行给{labels[activity]}）。理由：{reason}',
                                run_id, kind='budget', amount_cny=str(amount), target={'activity': activity})

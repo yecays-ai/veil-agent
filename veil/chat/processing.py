@@ -64,7 +64,8 @@ def _submission_times(chat, ids, events):
 def commit_input(chat, context, request_id, received, stamp, persist_user, on_input_committed):
     turn = chat.turn
     turn.reply_origin = turn.reply_origin or request_id
-    turn.input_message_ids = ids = context.mids
+    # Autonomous wake IDs are not chat inputs. Only commit_steer adds incoming messages to a wake.
+    turn.input_message_ids = ids = () if turn.autonomy else context.mids
     if not turn.autonomy and persist_user:
         with saving():
             turn.processing_batch = ids[0] if ids else uuid.uuid4().hex
@@ -116,6 +117,8 @@ def finish_steer(chat, *, failed=False):
         state, _, _ = turn.resolve_outcome(failed=failed)
         record_processing(chat, ids[-1], state, request_id=turn.request_id)
         turn.input_message_ids = ()
+        if turn.ending == 'silent':
+            turn.ending = None
 
 
 def record_processing(chat, batch_id, state, *, message_ids=None, request_id=None, reason='',

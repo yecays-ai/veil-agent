@@ -31,19 +31,21 @@ from veil.life.calendar_db import (
 )
 from veil.life.calendar_import import migrate_calendar
 
+READ_ACTIONS = ('list', 'history')
 LIFE_TOOL = SimpleNamespace(
     name='life_record',
     description=(
-        'Events: time enables reminders; date/range filters events. Notes: daily/weekly. Plans: goals. Deadlines: no alerts. '
-        'List/history(id): offset/limit. Read before edit or pass expected_revision. Delete only yours. '
-        'Sticky: reply(id,content), delete_reply(id,reply_id). Period read-only. Empty emoji clears mood. '
-        'Daily check occurrence_day=today/yesterday before 06:00; weekly followup today/yesterday, snoozed_until with timezone.'
+        'Create: kind + title. Dates YYYY-MM-DD. Events: date range, alerts with HH:MM + remind=true. '
+        'Notes daily/weekly, plans for goals, deadlines without alerts. List/history(id): offset/limit. '
+        'Read before edit or pass expected_revision. Delete only yours. Sticky: reply(id,content), delete_reply(id,reply_id). '
+        'Period read-only. Empty emoji clears mood. Omit occurrence_day for the due check, or use YYYY-MM-DD '
+        '(yesterday: weekly, daily before 06:00). snoozed_until needs timezone.'
     ),
     inputSchema={
         'type': 'object',
         'additionalProperties': False,
         'properties': {
-            'action': {'type': 'string', 'enum': ['list', 'history', 'create', 'update', 'delete', 'mood', 'reply', 'delete_reply', 'followup']},
+            'action': {'type': 'string', 'enum': [*READ_ACTIONS, 'create', 'update', 'delete', 'mood', 'reply', 'delete_reply', 'followup']},
             'id': {'type': 'string'},
             'expected_revision': {'type': 'integer'},
             'occurrence_day': {'type': 'string'},
@@ -349,22 +351,22 @@ class LifeRecords(CalendarDB):
             title = '便签'
 
         if kind not in ('event', 'note', 'plan', 'sticky', 'deadline'):
-            raise ValueError('invalid record')
+            raise ValueError('Use kind event, note, plan or deadline to create a record.')
         if repeat not in ('none', 'daily', 'weekly') or (repeat != 'none' and kind != 'note'):
-            raise ValueError('invalid record')
+            raise ValueError('Only notes can repeat daily or weekly.')
         if not isinstance(title, str) or not title.strip() or len(title) > 240:
-            raise ValueError('invalid record')
+            raise ValueError('title must contain 1 to 240 characters.')
         if not isinstance(content, str) or len(content) > 12000:
-            raise ValueError('invalid record')
+            raise ValueError('content must be text up to 12000 characters.')
         if not isinstance(time, str) or (time and (kind != 'event' or not TIME_RE.fullmatch(time))):
-            raise ValueError('invalid record')
+            raise ValueError('Use HH:MM time only for events.')
         if not _ok_date(date):
             raise ValueError('invalid record date')
         if state not in ('active', 'completed', 'paused', 'cancelled') or (state == 'cancelled' and kind != 'event'):
-            raise ValueError('invalid record')
+            raise ValueError('Use active, completed or paused. Only events can be cancelled.')
         if (not isinstance(remind, bool) or type(remind_before) is not int
                 or remind_before not in (0, 15, 30) or (remind and (kind != 'event' or not time))):
-            raise ValueError('invalid record')
+            raise ValueError('remind must be boolean. Alerts need an event time and remind_before of 0, 15 or 30 minutes.')
 
         if repeat == 'daily' and state == 'completed' and date > today:
             raise ValueError('This daily to-do has not started.')
@@ -568,32 +570,48 @@ class LifeRecords(CalendarDB):
     def visible_sticky_replies(row):
         return [reply for reply in row['replies'] if not reply.get('removed_at')]
 
-    def delete_sticky_reply(self, key, reply_id):
+    def delete_sticky_reply(self, key, reply_id, expected=None):
         if not isinstance(reply_id, str) or not reply_id:
             raise ValueError('Provide the reply ID from list sticky.')
         # Only the role tool writes sticky replies; the owner writes the sticky itself.
         with self.transaction() as db:
             row = record(db, key)
             if row and row.get('kind') == 'sticky':
+                _check_revision(row, expected)
                 for reply in row['replies']:
                     if reply['id'] == reply_id and not reply.get('removed_at'):
                         reply['removed_at'] = now()
                         row['revision'] += 1
                         save_record(db, row)
-                        return
+                        return row['revision']
         raise ValueError('Sticky note reply not found.')
 
-    def reply_to_sticky(self, key, content):
+    def linked_record(self, key):
+        for kind in (None, 'sticky'):
+            items, _, _ = self._list_records({'kind': kind, 'id': key}, 1, 0)
+            if items:
+                fields = ('kind', 'title', 'date', 'time', 'state', 'revision', 'occurrence')
+                return {k: items[0][k] for k in fields if k in items[0]}
+
+    def sticky_directory(self):
+        if not self.path.is_file():
+            return []
+        with self.transaction(read=True) as db:
+            return db.execute("SELECT id, body->>'revision' FROM records WHERE kind='sticky' "
+                              "ORDER BY body->>'updated_at' DESC, rowid DESC LIMIT 5").fetchall()
+
+    def reply_to_sticky(self, key, content, expected=None):
         if not isinstance(content, str) or not content.strip() or len(content) > 12000:
             raise ValueError('Provide the reply text in content.')
         with self.transaction() as db:
             row = record(db, key)
             if row and row.get('kind') == 'sticky':
+                _check_revision(row, expected)
                 reply = {'id': secrets.token_hex(12), 'content': content.strip(), 'at': now()}
                 row['replies'].append(reply)
                 row['revision'] += 1
                 save_record(db, row)
-                return reply
+                return {**reply, 'revision': row['revision']}
         raise ValueError('Sticky note not found.')
 
     def _followup(self, args, expected):
@@ -676,7 +694,7 @@ class LifeRecords(CalendarDB):
             if any(row.get('repeat') in ('daily', 'weekly') for row in rows):
                 checks = self.daily_checks(record_id=key, since=(current.date() - timedelta(days=1)).isoformat(), through=today)
         if kind == 'sticky':
-            return [{k: row[k] for k in ('id', 'date', 'content')} | {'replies': self.visible_sticky_replies(row)}
+            return [{k: row[k] for k in ('id', 'kind', 'revision', 'date', 'content')} | {'replies': self.visible_sticky_replies(row)}
                     for row in rows], total, 'sticky notes'
         if kind == 'deadline':
             return [
@@ -709,12 +727,14 @@ class LifeRecords(CalendarDB):
                 result = manage(self.path.parent, args, datetime.fromisoformat(now()))
                 return json.dumps(result, ensure_ascii=False), '成功', '睡眠约定'
             expected = args.get('expected_revision')
-            if action in ('update', 'delete', 'followup') and revisions is not None:
+            if action in ('update', 'delete', 'followup', 'reply', 'delete_reply') and revisions is not None:
                 if not isinstance(key, str) or (expected is None and key not in revisions):
                     raise ValueError('Read the record by id first or supply its expected_revision.')
                 if expected is None:
                     expected = revisions[key]
-            if action in ('list', 'history'):
+            if 'occurrence_day' in args and not _ok_date(args['occurrence_day']):
+                raise ValueError('Use occurrence_day YYYY-MM-DD or omit it for the current occurrence.')
+            if action in READ_ACTIONS:
                 offset = args.get('offset', 0)
                 limit = args.get('limit', 1 if action == 'history' else 20)
                 if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 200:
@@ -732,10 +752,14 @@ class LifeRecords(CalendarDB):
             elif action == 'followup':
                 result, summary = self._followup(args, expected)
             elif action == 'reply':
-                result = self.reply_to_sticky(key, args.get('content'))
+                result = self.reply_to_sticky(key, args.get('content'), expected)
+                if revisions is not None:
+                    revisions[key] = result['revision']
                 summary = 'sticky note reply'
             elif action == 'delete_reply':
-                self.delete_sticky_reply(key, args.get('reply_id'))
+                revision = self.delete_sticky_reply(key, args.get('reply_id'), expected)
+                if revisions is not None:
+                    revisions[key] = revision
                 return 'Withdrawn.', '成功', 'sticky note reply'
             elif action == 'mood':
                 day = args.get('date') or now()[:10]

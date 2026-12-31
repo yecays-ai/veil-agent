@@ -8,7 +8,7 @@ from veil.brain.content_safety import resource_location, safe_tool_activity_deta
 from veil.core.agent_types import UserError, _ToolExecution, timeline_time
 from veil.core.facts import (
     UNCONFIRMED_STATES, autonomy_tool_refs, queued_delivery, stable_hash, tool_arguments_hash,
-    classify_tool_fact_row as classify_tool_fact_row, tool_call_groups as tool_call_groups,
+    classify_tool_fact_row as classify_tool_fact_row,
     tool_call_outcome as tool_call_outcome, tool_display_state as tool_display_state,
     tool_fact_rows, tool_fact_status as tool_fact_status,
 )
@@ -132,6 +132,8 @@ def append_tool_receipt(store, character, row):
 
 
 def call_effect(name, arguments):
+    if name == 'stay_silent' or (name == 'reply_later' and arguments == {}):
+        return False  # Neither persists an action that a later wake must avoid repeating.
     if name == 'stickers':
         return sticker_write_requested(arguments)
     if name in ('set_my_alarm', 'adjust_my_clock', 'generate_image'):
@@ -151,7 +153,10 @@ def call_effect(name, arguments):
         return action != 'inspect'
     if name == 'memory_checkup':
         return action == 'append'
-    if name in ('life_record', 'thought', 'pocket', 'ledger', 'ongoing'):
+    if name == 'life_record':
+        from veil.life.life_records import READ_ACTIONS
+        return action not in READ_ACTIONS
+    if name in ('thought', 'pocket', 'ledger', 'ongoing'):
         return action not in ('list', 'view', 'list_closed')
     if name == 'scribble' and arguments.get('dryRun') is True:
         return False
@@ -165,7 +170,7 @@ def requires_replay_guard(name, arguments, side_effect):
 
 
 def tool_made_progress(name, args, result, state, side_effect):
-    if state == '成功' and (side_effect or name in ('bubble_up', 'stay_silent', 'reply_later')):
+    if state == '成功' and (side_effect or name in ('bubble_up', 'stay_silent')):
         return True
     return is_live_job_poll(name, args, result)
 

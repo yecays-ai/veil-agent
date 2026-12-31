@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 
 from veil.chat.chat_search import search_chat
 
@@ -44,7 +45,7 @@ class ChatSearchTests(unittest.TestCase):
             row('user', 'Withdrawn badge habit.', '2026-10-01T12:02:00+00:00', message_id='withdrawn', recalled=True),
             row('user', 'Bad badge identifier.', '2026-10-01T12:03:00+00:00', message_id='unsafe id'),
         ]
-        for keywords, dates in [(['badge'], {}), ([], {'since': '2026-09-30'})]:
+        for keywords, dates in [(['badge'], {}), ([], {'first': date(2026, 9, 30)})]:
             with self.subTest(keywords=keywords):
                 text, found = search_chat(log, keywords, **dates)
                 self.assertTrue(found)
@@ -55,16 +56,11 @@ class ChatSearchTests(unittest.TestCase):
                 self.assertNotIn('chat:unsafe id', text)
 
     def test_date_filter(self):
-        text, found = search_chat(LOG, ['badge'], since='2026-10-24')
+        text, found = search_chat(LOG, ['badge'], first=date(2026, 10, 24))
         self.assertTrue(found)
         self.assertNotIn('factory still has not', text.split('#1', 1)[1].split('\n')[1])
-        _, found = search_chat(LOG, ['factory'], since='2026-10-24')
+        _, found = search_chat(LOG, ['factory'], first=date(2026, 10, 24))
         self.assertFalse(found)
-        self.assertFalse(search_chat(LOG, ['badge'], since=20261105)[1])
-        self.assertFalse(search_chat(LOG, ['badge'], since='2026-11-05junk')[1])
-        text, found = search_chat(LOG, ['badge'], since='nonsense')
-        self.assertFalse(found)
-        self.assertIn('2026-11-05', text)
 
     def test_result_stays_under_the_tool_result_limit_for_chinese_text(self):
         log = [row('user', '厂家' + '很慢' * 100, f'2026-10-01T12:{n:02d}:00+00:00') for n in range(40)]

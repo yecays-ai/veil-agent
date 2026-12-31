@@ -22,20 +22,26 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
   onClose,onSave,onDelete,onOpenReceipt,
 }) => {
   const names = useMemberNames();
-  const [amount, setAmount] = useState(String(transaction.amount_cents / 100));
-  const [note, setNote] = useState(transaction.note || '');
+  const initialAccount = accounts.find(a => a.id === transaction.accountId)?.id ?? '';
+  const initialAmount = String(transaction.amount_cents / 100);
+  const [amount, setAmount] = useState(initialAmount);
+  const [comment, setComment] = useState(transaction.comment);
+  const [note, setNote] = useState(transaction.note);
   const [title, setTitle] = useState(transaction.title || '');
-  const [accountId, setAccountId] = useState(() =>
-    accounts.find(a => a.id === transaction.accountId)?.id ?? ''
-  );
+  const [accountId, setAccountId] = useState(initialAccount);
 
   const isIncome = transaction.type === 'income';
   const isPeter = transaction.memberId === 'peter';
   const meta = getCategoryMeta(categories, transaction.category);
-  const {linkedReceiptId} = transaction;
+  const {linkedReceiptId, original} = transaction;
+  const removingOnlyComment = !!original.comment && comment === '' && title === original.title &&
+    note === transaction.note && amount === initialAmount && accountId === initialAccount;
   const save = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!linkedReceiptId) onSave({...transaction.original, amount_cents: toCents(Number(amount)), title: title.trim(), note, accountId});
+    if (linkedReceiptId) return;
+    onSave(removingOnlyComment
+      ? {...original, comment: ''}
+      : {...original, amount_cents: toCents(Number(amount)), title: title.trim(), note, comment, accountId});
   };
 
   return (
@@ -98,7 +104,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-ledger-ink-muted">账户</span>
             {linkedReceiptId ? <span>{transaction.accountName}</span> : (
-              <select aria-label="支付账户" required value={accountId} onChange={e => setAccountId(e.target.value)} className="bg-transparent">
+              <select aria-label="支付账户" required={!removingOnlyComment} value={accountId} onChange={e => setAccountId(e.target.value)} className="bg-transparent">
                 {!accountId && <option value="" disabled>请选择账户</option>}
                 {accounts.map(a => <option value={a.id} key={a.id}>{a.name}</option>)}
               </select>
@@ -112,6 +118,15 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
             </span>
           </div>
 
+          {!linkedReceiptId && transaction.comment && <div className="border-t border-ledger-surface-muted pt-2.5">
+            <div className="flex items-center justify-between text-[#537391]">
+              <span>{names.peter} 的留言</span>
+              <button type="button" className="py-1" onClick={() => setComment(comment ? '' : transaction.comment)}>
+                {comment ? '删除留言' : '撤销删除'}
+              </button>
+            </div>
+            <p className="whitespace-pre-wrap break-words leading-relaxed">{comment || '保存后删除这条留言'}</p>
+          </div>}
           <div className="pt-2.5 border-t border-ledger-surface-muted">
             <div className="text-[11.5px] text-ledger-ink-muted mb-1">手账小记</div>
             <p className="text-[13px] leading-relaxed text-[#544A42] bg-ledger-shell-solid rounded-[14px] px-3.5 py-2.5 border border-ledger-surface-muted">
@@ -131,7 +146,7 @@ export const TransactionDetailSheet: React.FC<TransactionDetailSheetProps> = ({
             <button type="button" className="flex-1 p-3 rounded-[14px] bg-[#FAEEEE] text-[#C8645E]"
               onClick={() => { if (confirm('删除此账单？')) onDelete(transaction.id); }}>删除</button>
             <button type="submit" className="flex-1 p-3 rounded-[14px] bg-ledger-ink text-ledger-surface-strong"
-              disabled={!title.trim() || !accounts.some(a => a.id === accountId)}>保存</button>
+              disabled={!title.trim() || (!removingOnlyComment && !accounts.some(a => a.id === accountId))}>保存</button>
           </div>
         )}
       </form>

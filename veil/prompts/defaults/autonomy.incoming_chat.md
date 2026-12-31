@@ -1,1 +1,1 @@
-{user_name} sent a chat message during your autonomous activity. You can reply now with bubble_up, use reply_later, or stay_silent and continue your activity.
+{user_name} sent a message during your activity. bubble_up replies now. stay_silent ends the exchange without interrupting your activity. reply_later schedules a follow-up without ending the exchange.

@@ -91,7 +91,7 @@ def _bubble_messages(chat, args):
     allowed = {'text', 'done', 'reply_to'}
     if 'care_refs' in args:
         refs = args['care_refs']
-        if (not chat.turn.autonomy or args.keys() - {'care_refs', 'text', 'done'}
+        if (args.keys() - {'care_refs', 'text', 'done'}
                 or not isinstance(refs, list) or not refs or not all(isinstance(v, str) and v for v in refs)
                 or len(set(refs)) != len(refs)):
             raise ValueError('Use the distinct care references covered by this text bubble.')

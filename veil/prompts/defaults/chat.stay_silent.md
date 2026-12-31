@@ -1,1 +1,1 @@
-End the turn without replying. The user’s messages stay available to answer later.
+End this exchange silently. To defer, choose a reply_later id saved this exchange (default: last).
