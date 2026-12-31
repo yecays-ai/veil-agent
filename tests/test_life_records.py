@@ -18,6 +18,19 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual(requires_replay_guard('life_record', dict(action=action), None),
                              action not in ('history', 'list'), action)
 
+    def test_check_can_use_the_current_occurrence_without_guessing_a_date(self):
+        with tempfile.TemporaryDirectory() as folder:
+            records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')
+            revisions = {}
+            created, _, _ = records.invoke(dict(action='create', kind='note', title='Walk', repeat='daily'), revisions=revisions)
+            check = dict(action='update', id=json.loads(created)['id'], state='completed')
+            error, state, _ = records.invoke(dict(check, occurrence_day='today'), revisions=revisions)
+            self.assertEqual(state, '被拒绝')
+            self.assertIn('YYYY-MM-DD', error)
+            done, state, _ = records.invoke(check, revisions=revisions)
+            self.assertEqual(state, '成功', done)
+            self.assertEqual(json.loads(done)['state'], 'completed')
+
     def test_event_time_does_not_opt_into_alerts(self):
         with tempfile.TemporaryDirectory() as folder:
             records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'fixture')

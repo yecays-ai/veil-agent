@@ -457,9 +457,10 @@ def tool_call_outcome(rows):
     return outcome, not terminal
 
 
-def tool_fact_rows(rows):
+def tool_fact_rows(rows, *, newest_first=False):
     """Pair start and outcome; keep pre-execution metadata when the outcome is absent."""
-    for _, call in tool_call_groups(rows):
+    calls = tool_call_groups(rows)
+    for _, call in reversed(calls) if newest_first else calls:
         outcome, orphaned = tool_call_outcome(call)
         if outcome:
             yield outcome, orphaned
@@ -663,6 +664,23 @@ def long_task_rows(document):
     return rows
 
 
+def date_range(start, end):
+    def day(value):
+        if value in (None, ''):
+            return None
+        if not isinstance(value, str) or len(value) != 10:
+            raise ValueError
+        return datetime.strptime(value, '%Y-%m-%d').date()
+
+    try:
+        first, last = day(start), day(end)
+        if first and last and first > last:
+            raise ValueError
+        return first, last
+    except ValueError:
+        raise UserError('Use an ordered, inclusive date range YYYY-MM-DD.') from None
+
+
 def activity_history(store, cfg, count=3, query='', *, view='recent', after='', created_from='', created_to='',
                      activity_id='', offset=0, version='', limit=None, result_limit=8192, pending_ids=None,
                      include_unconfirmed=False):
@@ -671,14 +689,7 @@ def activity_history(store, cfg, count=3, query='', *, view='recent', after='', 
         raise UserError('count must be a positive integer.')
     if not all(isinstance(v, str) for v in (query, after, created_from, created_to, activity_id, version)):
         raise UserError('Use text/date filters and a valid cursor or activity ID.')
-    try:
-        for date in (created_from, created_to):
-            if date and (len(date) != 10 or datetime.strptime(date, '%Y-%m-%d').date().isoformat() != date):
-                raise ValueError
-        if created_from and created_to and created_from > created_to:
-            raise ValueError
-    except ValueError:
-        raise UserError('Use an inclusive date range YYYY-MM-DD.') from None
+    date_range(created_from, created_to)
     rows = {r['started_at']: r for r in store.read_incremental(f'{cfg.id}/autonomy.jsonl')
             if isinstance(r, dict) and r.get('started_at') and visible_activity(r)}
     # An exact existing query is still a detail lookup, not a large implicit history dump.

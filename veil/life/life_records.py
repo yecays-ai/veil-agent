@@ -35,11 +35,11 @@ READ_ACTIONS = ('list', 'history')
 LIFE_TOOL = SimpleNamespace(
     name='life_record',
     description=(
-        'Create events, notes, plans or deadlines with kind + title. Event alerts need time (HH:MM) and remind=true. '
-        'Filter events by date/range. Notes: daily/weekly. Plans: goals. Deadlines: no alerts. '
-        'List/history(id): offset/limit. Read before edit or pass expected_revision. Delete only yours. '
-        'Sticky: reply(id,content), delete_reply(id,reply_id). Period read-only. Empty emoji clears mood. '
-        'Daily check occurrence_day=today/yesterday before 06:00; weekly followup today/yesterday, snoozed_until with timezone.'
+        'Create: kind + title. Dates YYYY-MM-DD. Events: date range, alerts with HH:MM + remind=true. '
+        'Notes daily/weekly, plans for goals, deadlines without alerts. List/history(id): offset/limit. '
+        'Read before edit or pass expected_revision. Delete only yours. Sticky: reply(id,content), delete_reply(id,reply_id). '
+        'Period read-only. Empty emoji clears mood. Omit occurrence_day for the due check, or use YYYY-MM-DD '
+        '(yesterday: weekly, daily before 06:00). snoozed_until needs timezone.'
     ),
     inputSchema={
         'type': 'object',
@@ -716,6 +716,8 @@ class LifeRecords(CalendarDB):
                     raise ValueError('Read the record by id first or supply its expected_revision.')
                 if expected is None:
                     expected = revisions[key]
+            if 'occurrence_day' in args and not _ok_date(args['occurrence_day']):
+                raise ValueError('Use occurrence_day YYYY-MM-DD or omit it for the current occurrence.')
             if action in READ_ACTIONS:
                 offset = args.get('offset', 0)
                 limit = args.get('limit', 1 if action == 'history' else 20)

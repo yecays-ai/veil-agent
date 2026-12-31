@@ -30,7 +30,7 @@ GROUP_TOOL_NAMES = {
                                   'poke_canvas'}),
     'memory_admin': frozenset({'memory_checkup', 'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
     'lab': frozenset({'minime', 'mcp_local'}),
-    'self': frozenset({'adjust_my_clock', 'card_action', 'patch_notes', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'decorate_chat'}),
+    'self': frozenset({'adjust_my_clock', 'card_action', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'decorate_chat'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
@@ -128,20 +128,25 @@ def grouped_schemas(schemas, configured, services, *, autonomy=False):
 
 
 _LABELS = {
-    'minime': ': delegate to a subagent', 'patch_notes': ': ability changes',
+    'minime': ': delegate to a subagent',
     'pocket': ': virtual allowance', 'ledger': ': shared accounts',
     'rabbit_hole': ': web search', 'skim_page': ': read URL',
 }
 
 
-def expand_schema(hidden, *, directories, can_clear):
+def expand_schema(hidden, *, directories, can_clear, remaining):
     def label(group):
-        names = hidden[group]
-        if group in directories and len(names) == 1:
-            return f'{group} (select with tools: {next(iter(names))})'
-        description = f'{len(names)} selectable tools' if group in directories else ', '.join(
-            name + _LABELS.get(name, '') for name in sorted(names))
+        names = sorted(hidden[group])
+        if group in directories:
+            choices = ', '.join(names)
+            description = (f'select with tools: {choices}' if len(choices.encode()) <= BUDGET['tool']
+                           else f'{len(names)} selectable tools')
+        else:
+            description = ', '.join(name + _LABELS.get(name, '') for name in names)
         return f'{group} ({description})'
+
+    selection = ('Last selection: name directory tools now. Listing leaves no step to select.' if remaining == 2 else
+                 'Directory tools: name to add, omit to list, [] to release.')
     listing = '; '.join([*(label(group) for group in hidden),
                          *(f'{g} (fully selected)' for g in can_clear if g not in hidden)])
     return {'type': 'function', 'function': {
@@ -150,12 +155,12 @@ def expand_schema(hidden, *, directories, can_clear):
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(dict.fromkeys((*hidden, *can_clear)))}, 'minItems': 1},
             **({'tools': {'type': 'array', 'items': {'type': 'string'},
-                          'description': 'Directory tools: omit to list, name tools to add, or pass [] to release choices from these directories.'}}
+                          'description': selection}}
                if directories.intersection(hidden) or can_clear else {}),
         }, 'required': ['groups'], 'additionalProperties': False}}}
 
 
-def offer_groups(schemas, groups, directories, expanded, *, can_expand=True):
+def offer_groups(schemas, groups, directories, expanded, *, remaining=float('inf')):
     hidden = {group: names for group, entries in groups.items()
               if group and (group in directories or group not in expanded)
               and (names := entries.keys() - expanded)}
@@ -164,8 +169,8 @@ def offer_groups(schemas, groups, directories, expanded, *, can_expand=True):
         return schemas
     omitted = set().union(*hidden.values())
     offered = [s for s in schemas if s['function']['name'] not in omitted]
-    if can_expand:
-        offered.append(expand_schema(hidden, directories=directories, can_clear=can_clear))
+    if remaining > 1:
+        offered.append(expand_schema(hidden, directories=directories, can_clear=can_clear, remaining=remaining))
     return offered
 
 
@@ -202,7 +207,7 @@ def open_groups(args, groups, directories, expanded):
             if not released and not ordinary:
                 return 'No selected tools in these directories to release.', '被拒绝'
     elif choices:
-        listing = 'Tool directory (choose exact names with tools): ' + ', '.join(choices)
+        listing = 'Tool directory (names only, nothing selected): ' + ', '.join(choices)
     added, already = [], []
     for key in sorted(changes):
         (already if key in expanded else added).extend(groups[key] if key in ordinary else (key,))

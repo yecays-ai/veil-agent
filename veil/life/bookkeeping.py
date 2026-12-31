@@ -373,7 +373,7 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
 TRANSACTION_FIELDS = ['title','memberId','type','amount_cents','dateKey','timeLabel','category']
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'ledger','description':'Shared ledger: filtered history/totals, balances, current budgets regardless of filter. Record known real amounts only (lan=user, peter=character). Exclude virtual allowance and API usage.',
+    'name':'ledger','description':'Shared ledger. Filters affect history/totals, not current budgets. Known real amounts only (lan=user, peter=character). No virtual allowance or API fees.',
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction']},
         'memberId':{'type':'string','enum':['lan','peter']},

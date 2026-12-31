@@ -137,7 +137,7 @@ class PeterPageTests(unittest.TestCase):
         self.assertEqual(persona_versions.read_response_directive(base), text)
 
         responses, captured = _model_script(
-            _tool_message(('lookup', 'patch_notes', {})),
+            _tool_message(('lookup', 'my_log', {'view': 'capabilities'})),
             _tool_message(('reply', 'bubble_up', {'text': 'A fictional reply', 'done': True})),
         )
         chat = Chat(cfg, base.store, base.budget, responses, output=lambda _: None)
@@ -157,7 +157,7 @@ class PeterPageTests(unittest.TestCase):
         updated = 'Speak English. Follow your curiosity.'
         persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': updated, 'previous_text': text})
         responses, captured = _model_script(
-            _tool_message(('awake-lookup', 'patch_notes', {})),
+            _tool_message(('awake-lookup', 'my_log', {'view': 'capabilities'})),
             _text_message('An autonomous thought.'),
         )
         chat.model = responses
@@ -203,7 +203,7 @@ class PeterPageTests(unittest.TestCase):
                 return _text_message('Done.'), 100, 20, 0
             persona_versions.save_peter_page(base, {'action': 'save_response_directive',
                 'previous_text': changes[step], 'text': changes[step + 1]})
-            return _tool_message((f'lookup-{step}', 'patch_notes', {})), 100, 20, 0
+            return _tool_message((f'lookup-{step}', 'my_log', {'view': 'capabilities'})), 100, 20, 0
 
         chat = Chat(cfg, base.store, base.budget, model, output=lambda _: None)
 

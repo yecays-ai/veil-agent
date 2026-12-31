@@ -111,8 +111,8 @@ class ConversationConsistencyTests(ChatTestCase):
         def model(messages, **kwargs):
             prompts.append(copy.deepcopy(messages))
             if len(prompts) == 1:
-                self.assertIn('patch_notes', [tool['function']['name'] for tool in kwargs['tools']])
-                reply = _tool_message(('lookup', 'patch_notes', {}))
+                self.assertIn('my_log', [tool['function']['name'] for tool in kwargs['tools']])
+                reply = _tool_message(('lookup', 'my_log', {'view': 'capabilities'}))
                 reply.content = 'x' * 300
             else:
                 reply = _text_message('Done')
@@ -139,7 +139,7 @@ class ConversationConsistencyTests(ChatTestCase):
             prompts.append(copy.deepcopy(messages))
             if len(prompts) == 2:
                 hub.submit('Actually, send it Friday.', 'second')
-            reply = _tool_message(('lookup', 'patch_notes', {})) if len(prompts) == 1 else _text_message('Updated')
+            reply = _tool_message(('lookup', 'my_log', {'view': 'capabilities'})) if len(prompts) == 1 else _text_message('Updated')
             return reply, request_byte_size(messages, kwargs.get('tools')) * 4 // 10, 10, 0
 
         chat, hub, _ = self.make_chat(model)
@@ -288,7 +288,7 @@ class ConversationConsistencyTests(ChatTestCase):
         def model(messages, **kwargs):
             prompts.append(copy.deepcopy(messages))
             if len(prompts) == 1:
-                return _tool_message(('lookup', 'patch_notes', {})), 100, 20, 0
+                return _tool_message(('lookup', 'my_log', {'view': 'capabilities'})), 100, 20, 0
             if len(prompts) == 2:
                 hub.submit('A new detail', 'new-detail')
                 return _text_message('obsolete answer'), 100, 20, 0

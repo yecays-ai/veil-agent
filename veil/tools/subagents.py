@@ -57,7 +57,7 @@ def subagent_schema():
     }}
 
 
-def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jobs, mcp_visibility=((), ()), can_expand=True):
+def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jobs, mcp_visibility=((), ()), remaining=float('inf')):
     from veil.tools.tool_access import function_schema, permitted_tools
     allow_host = bool(host_access and mode != 'readonly')
     allowed = SUBAGENT_READONLY_NAMES if mode == 'readonly' else SUBAGENT_FULL_TOOL_NAMES
@@ -75,7 +75,7 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
     configured, selected = mcp_visibility
     native, groups, directories = _subagent_mcp_tools(mcp_services, configured, allow_host, mode)
     expanded = set(selected) | (groups.keys() - directories)
-    return schemas + offer_groups(native, groups, directories, expanded, can_expand=can_expand)
+    return schemas + offer_groups(native, groups, directories, expanded, remaining=remaining)
 
 
 def _subagent_mcp_tools(mcp_services, configured, host_access, mode):
@@ -292,7 +292,7 @@ class Subagents(JobRecords):
             if step < max_steps - 1:
                 step_tools = _build_subagent_tools(deps['tools'], deps['mcp_services'], host_access=host_access, mode=data['mode'],
                                                    has_host_jobs=self.host_jobs is not None, mcp_visibility=(configured, selected),
-                                                   can_expand=step + 2 < max_steps)
+                                                   remaining=max_steps - step - 1)
             if router and router.candidate_health(route, step_cfg.provider)['in_cooldown']:
                 return 'failed', '', 'Selected model is cooling down.'
             models = getattr(step_cfg, 'models', None)

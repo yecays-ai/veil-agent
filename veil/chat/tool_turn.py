@@ -98,18 +98,17 @@ class ToolTurn:
         self.tools_enabled = chat.turn_tool_mode
         self.background = chat.bg if self.turn.autonomy else None
         self.snapshots = TurnSnapshots(chat, context, self.turn.request_id, kind)
-        self.journal = TurnJournal(chat, context.current_text, retry_of_request_id)
+        self.journal = TurnJournal(chat, context, retry_of_request_id)
         context.bind_tool_loop(self.journal)
         self.messages = context.messages
         self.read_receipts, self.profile_versions, self.chat_versions = {}, {}, {}
         self.read_offsets = {}
         _bind_voice_delivery(self.messages, context.rows)
-        self.autonomy_tool_limit, self.max_steps = (
-            chat_tools._tool_step_limits(chat, self.turn.autonomy) if self.tools_enabled else (0, float('inf'))
-        )
+        self.max_steps = context.tool_steps + 1
+        self.wake_calls_left = context.tool_steps
         self.offered = self.pending_steer = None
         self.final = ''
-        self.snapshot_step_no, self.autonomy_tool_steps = 0, self.journal.resumed_steps
+        self.snapshot_step_no = 0
         self.seen_results, self.repeats = set(), 0
         if not self.turn.dream:
             self.turn.next_reservation = self.turn.request_id
@@ -236,10 +235,8 @@ class ToolTurn:
     def _step_tools(self, step, pending=0):
         remaining = self.max_steps - step - 1
         if self.turn.autonomy:
-            remaining = min(remaining, self.autonomy_tool_limit - self.autonomy_tool_steps - pending)
-        if not self.tools_enabled or remaining <= 0:
-            return None
-        return chat_tools.tool_schemas(self.chat, can_expand=remaining > 1)
+            remaining = min(remaining, self.wake_calls_left - pending)
+        return chat_tools.current_request_tool_schemas(self.chat, remaining) or None
 
     def _reserve_next_step(self, tools):
         self.turn.next_reservation = self.chat.model_router.reserve_for_turn(
@@ -266,7 +263,7 @@ class ToolTurn:
                 break
             if self._yielded('Autonomous activity stopped before this tool step.'):
                 break
-            if self.turn.autonomy and self.tools_enabled and self.autonomy_tool_steps >= self.autonomy_tool_limit:
+            if self.turn.autonomy and self.tools_enabled and self.wake_calls_left <= 0:
                 self.turn.autonomy_limit = 'steps'
                 if not step:
                     break
@@ -681,12 +678,12 @@ class ToolTurn:
                 continue
             blocked = budget_refusal or (overflow if attempt.offered_name != 'bubble_up' else None)
             if self.turn.autonomy and not blocked:
-                if self.autonomy_tool_steps >= self.autonomy_tool_limit:
+                if self.wake_calls_left <= 0:
                     if placeholders:
                         self.messages.extend({**slot, 'content': 'Not run: tool limit reached.'}
                                              for slot in placeholders[idx:])
                     break
-                self.autonomy_tool_steps += 1
+                self.wake_calls_left -= 1
             attempt.prepare(self.chat)
             # A pause during an unassigned wake must stop pending writes, not private reflection.
             if self.background and attempt.replay_effect and attempt.name != 'thought':

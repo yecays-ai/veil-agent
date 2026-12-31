@@ -402,6 +402,7 @@ class TurnContext:
 
     def __init__(self, text, *, role, cfg, memory, history, observed_ratio, opening_turn, turn, memory_query, recent=None):
         self.turn = turn
+        self.tool_steps, self.resumed_tools = float('inf'), ()
         self.memory, self.opening_turn, self.role = memory, opening_turn, role
         self._recent = recent
         self.current_text, self.skip_recall = str(text), role == 'glance'
@@ -877,7 +878,7 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                     extra_context, media, message_id, user_events, transient_images, event_time):
 
     cfg, tool_schema = request.cfg, request.tool_schema
-    autonomy, reply_later_batch = chat.turn.autonomy, chat.turn.reply_later_batch
+    autonomy = chat.turn.autonomy
     tool_rows = chat.recent_tools
     interactions = interaction.read_interactions(chat)
     stable, changing = _runtime_facts(chat, request, stamp, system_event, interactions)
@@ -910,7 +911,7 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                 ('virtual_cards', virtual_cards.virtual_card_context(chat) if tool_schema else None),
                 ('recent_experiences', recent_experience_context(
                     chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
-                ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context))
+                ('tool_facts', recent_tool_facts_context(tool_rows[-400:])))
     heart_prompt = _private_context(chat, request)
     req = request.runtime_required
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
@@ -926,7 +927,10 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
         request.add(req, ('mcp_problem', prob))
     request.time_ledger_base = changing
     request.time_ledger = {'role': 'system', 'content': changing + ('\n\n' + heart_prompt if heart_prompt else '')}
-    request.add(req, ('memory.ongoing', ongoing), ('extra', extra_context if reply_later_batch else None), ('time_ledger', request.time_ledger))
+    request.add(req, ('memory.ongoing', ongoing))
+    target = req if chat.turn.reply_later_batch or request.role == 'glance' else request.auxiliary_context
+    request.add(target, ('extra', extra_context))
+    request.add(req, ('time_ledger', request.time_ledger))
     reward_ids = chat.user_notices.reward_delivery_ids(changing)
     pairs = [(event, dict(message)) for event, message in zip(chat.model_history_events, chat.history)
              if event.get('notice_id') not in reward_ids]

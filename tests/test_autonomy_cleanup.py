@@ -1,6 +1,6 @@
 """Ticket 133: wake count, quiet hours, honest approvals, own-work rewrite/trash, wake input window."""
 from tests.chat_fixture import write_character
-from veil.chat import tool_schemas as chat_tools
+from veil.autonomy.wake_record import read_activity
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -79,7 +79,7 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
         self.assertFalse(self.controller.in_quiet(day.replace(hour=3)))
         reopened = AutonomyController(self.chat, Hub('Test', self.activity))
         self.assertFalse(reopened.quiet_enabled())
-        self.assertIn('quiet hours', chat_tools.capability_history_record(self.chat) or '')
+        self.assertIn('quiet hours', read_activity(self.chat, {'view': 'capabilities'})[0])
         status = reopened.status()
         self.assertEqual((status['quiet_hours'], status['quiet_enabled'], status['daily_max_runs']),
                          ('01:00-06:00', False, 3))

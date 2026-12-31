@@ -172,7 +172,7 @@ def display_call(cfg, row, *, history=False):
 def recent_tool_facts_context(tool_rows, *, limit=12, max_chars=1800):
     """Project concise, program-confirmed facts from tools.jsonl for chat and autonomy turns."""
     facts, total = [], 0
-    for row, orphaned in reversed(list(tool_fact_rows(tool_rows))):
+    for row, orphaned in tool_fact_rows(tool_rows, newest_first=True):
         if len(facts) >= limit:
             break
         action = recorded_tool_name(row)

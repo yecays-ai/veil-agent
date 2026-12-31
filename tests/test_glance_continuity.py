@@ -171,6 +171,7 @@ class GlanceContinuityTests(unittest.TestCase):
             (_text_message('Done'), 20, 5, 0)]
         glance.run()
         self.assertIn('Glance tool limit: 5', str(self.model.call_args_list[0].args[0]))
+        self.assertIn('Fictional window', str(self.model.call_args_list[0].args[0]))
         self.assertEqual(len(chat.thoughts.offer(set())), 5)
         self.assertFalse(self.model.call_args.kwargs.get('tools'))
 

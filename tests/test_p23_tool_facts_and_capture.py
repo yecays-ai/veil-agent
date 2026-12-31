@@ -473,12 +473,18 @@ class P23ToolFactsAndCaptureTests(unittest.TestCase):
         self.assertIn('target: other | status: failed', facts)
         self.assertEqual(len(self.store.read('test/tools.jsonl')), 3)
 
-    def test_tool_history_rejects_bad_filters_but_accepts_an_empty_result(self):
+    def test_history_rejects_bad_filters_but_accepts_an_empty_result(self):
         chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
         for args, state in [
             (dict(tool='*', since='bad'), '被拒绝'), (dict(tool=' '), '被拒绝'),
             (dict(tool='*', since='2026-11-05', until='2026-11-04'), '被拒绝'),
-            (dict(tool='never_used'), '成功'),
+            ({}, '被拒绝'), (dict(since='2026-1-01'), '被拒绝'),
+            (dict(since=20261105), '被拒绝'), (dict(since='2026-11-05junk'), '被拒绝'),
+            (dict(keywords=['badge'], since='nonsense'), '被拒绝'),
+            (dict(since='2026-11-05', until='2026-11-04'), '被拒绝'),
+            (dict(tool='*', keywords=24), '被拒绝'), (dict(keywords=['badge', 1]), '被拒绝'),
+            (dict(tool='*', message_id='chat:a'), '被拒绝'),
+            (dict(tool='never_used'), '成功'), (dict(keywords=['never_used']), '成功'),
         ]:
             call = self.tool_call('dig_back', json.dumps(args))
             result = chat_dispatch._execute_tool_call(chat, call, 'now', 'query', False)
