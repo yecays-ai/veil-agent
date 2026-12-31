@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ArrowUpRight, CalendarHeart, ChevronLeft, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api, createRecord } from "../liveChat";
 import { MONTH_EN, parseDateKey } from "./CalendarMonth";
@@ -23,7 +23,7 @@ import {
   todoCanToggle,
   todoDone as isTodoDone,
   type Kind,
-  type Life,
+  useLifeCalendar,
   type OwnerFilter,
   type Props,
   type RecordDraft,
@@ -45,7 +45,6 @@ function TicketStub({ left, right }: { left: React.ReactNode; right: React.React
 }
 
 function useLifeRecords({revision, epoch, targetRecord, together, userName, peterName, mode, onJumpToChatDate}: Props) {
-  const [data, setData] = useState<Life | null>(null);
   const { busy, error, setError, run } = useAsyncTask(true);
   const [sinceDraft, setSinceDraft] = useState("");
   const [selected, setSelected] = useState(today);
@@ -57,39 +56,12 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
   const [owner, setOwner] = useState<OwnerFilter>("all");
   const [located, setLocated] = useState<Row | null>(null);
   const [locatedError, setLocatedError] = useState("");
-  const [loadError, setLoadError] = useState("");
   const [mobileTab, setMobileTab] = useState<"sheet" | "board" | "notes">("sheet");
 
   const monthKey = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}`;
   const scope = `month=${monthKey}` + (selected.startsWith(monthKey) ? "" : `&selected=${selected}`);
-  const view = useRef({ epoch, scope });
-  const reloadVersion = useRef(0);
-  async function reload() {
-    const version = ++reloadVersion.current;
-    try {
-      const incoming = await api<Life>(`/api/life?${view.current.scope}`);
-      if (version !== reloadVersion.current) return;
-      setData(incoming);
-      setLoadError("");
-    } catch (e) {
-      if (version === reloadVersion.current) setLoadError(errorMessage(e));
-    }
-  }
-  useEffect(() => {
-    const switched = view.current.epoch !== epoch || view.current.scope !== scope;
-    view.current = { epoch, scope };
-    if (switched || !data || data.life_revision !== revision) void reload();
-  }, [revision, epoch, scope]);
-  useEffect(() => {
-    let day = today();
-    const checkDay = () => {
-      const next = today();
-      if (next !== day) { day = next; void reload(); }
-    };
-    const timer = window.setInterval(checkDay, 15000);
-    document.addEventListener("visibilitychange", checkDay);
-    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", checkDay); };
-  }, []);
+  const { data, reload, loadError } = useLifeCalendar({ revision, scope, epoch });
+
   useEffect(() => {
     if (together && overlay?.kind !== "since") setSinceDraft(together.since);
   }, [together?.since, overlay?.kind]);

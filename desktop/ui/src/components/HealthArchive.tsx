@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Archive, ArrowLeft } from "lucide-react";
-import { api, fetchArchive } from "../liveChat";
+import { type ArchivePage, api, fetchArchive } from "../liveChat";
 import { errorText, fieldFull, MemoryButton, useMemoryDraftGuard, useMemoryRead } from "./MemoryUi";
 
+import { useLatestRequest } from "./uiPrimitives";
 import { ReportBody } from "./ReportBody";
 
 const reference = /\[\[((?:chat:)?[\w-]{1,100})\]\]|\[(chat:[\w-]{1,100})\]/g;
@@ -13,18 +14,16 @@ type Mode = "list" | "create" | "read" | "notes" | "artwork";
 const labels = { create: "收录报告", notes: "角色批注", artwork: "管理作品" };
 
 function ChatSource({ id }: { id: string }) {
-  const [messages, setMessages] = useState<Awaited<ReturnType<typeof fetchArchive>>["items"]>([]);
+  const [messages, setMessages] = useState<ArchivePage["items"]>([]);
   const [error, setError] = useState("");
-  return <details className="exam-chat" onToggle={async e => {
-    if (!e.currentTarget.open) return;
-    setError("");
+  const { load, cancel } = useLatestRequest<ArchivePage>(({ items }) => {
+    if (items.length) setMessages(items);
+    else setError("这条聊天记录已不可用。");
+  }, setError, errorText);
+  return <details className="exam-chat" onToggle={e => {
+    if (!e.currentTarget.open) return cancel();
     setMessages([]);
-    try {
-      const { items } = await fetchArchive(new URLSearchParams({id}));
-      if (items.length) setMessages(items);
-      else setError("这条聊天记录已不可用。");
-    }
-    catch (e) { setError(errorText(e)); }
+    void load(() => fetchArchive(new URLSearchParams({id})));
   }}>
     <summary>查看关联聊天 · {id}</summary>
     {error || !messages.length ? <p>{error || "正在读取…"}</p> : messages.map(m =>

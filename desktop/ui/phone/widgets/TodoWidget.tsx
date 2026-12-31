@@ -1,47 +1,23 @@
-import { useEffect, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Check, Sparkles } from "lucide-react";
 import { api } from "../../src/liveChat";
-import { followupLabel, selectLifeRows, today, todoCanToggle, todoDone, todoToggleBody, type DayCheck, type Life, type Row } from "../../src/components/lifeRecordsModel";
+import { followupLabel, selectLifeRows, today, todoCanToggle, todoDone, todoToggleBody, useLifeCalendar, type Row } from "../../src/components/lifeRecordsModel";
 
 export function TodoWidget({ revision }: { revision: number }) {
-  const [list, setList] = useState<{ rows: Row[]; day: string; checks: Record<string, DayCheck> }>(() => ({ rows: [], day: today(), checks: {} }));
-  const [clock, setClock] = useState(Date.now);
-  const { rows: todos, day, checks } = list;
   const [todoBusy, setTodoBusy] = useState(false);
-  const [todoError, setTodoError] = useState("");
-
-  const latest = useRef(0);
-  async function reloadTodos() {
-    const version = ++latest.current;
-    const life = await api<Life>("/api/life");
-    if (latest.current !== version) return;
-    const day = today();
-    const checks = life.daily_checks?.days[day] || {};
-    const rows = selectLifeRows(life.records, day, day, "all", checks);
-    setList({ rows: rows.filter(row => row.kind === "note"), day, checks });
-    setClock(Date.now());
-    setTodoError("");
-  }
-  useEffect(() => {
-    let day = today();
-    const reload = () => void reloadTodos().catch(() => setTodoError("待办未同步"));
-    const checkDay = () => {
-      const next = today();
-      if (day !== next) { day = next; reload(); }
-      setClock(Date.now());
-    };
-    reload();
-    const timer = window.setInterval(checkDay, 15000);
-    document.addEventListener("visibilitychange", checkDay);
-    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", checkDay); };
-  }, [revision]);
+  const { data, day, clock, reload, loadError: todoError, setLoadError: setTodoError } =
+    useLifeCalendar({ revision });
+  const checks = data?.daily_checks?.days[day];
+  const todos = useMemo(() => data
+    ? selectLifeRows(data.records, day, day, "all", checks).filter(row => row.kind === "note")
+    : [], [data, day, checks]);
 
   async function toggleTodo(row: Row) {
     setTodoBusy(true);
     try {
-      if (day !== today()) { await reloadTodos(); return; }
-      await api("/api/life", todoToggleBody(row, day, todoDone(row, checks[row.id])));
-      await reloadTodos();
+      if (day !== today()) { await reload("更新失败"); return; }
+      await api("/api/life", todoToggleBody(row, day, todoDone(row, checks?.[row.id])));
+      await reload("更新失败");
     } catch {
       setTodoError("更新失败");
     } finally {
@@ -49,7 +25,7 @@ export function TodoWidget({ revision }: { revision: number }) {
     }
   }
 
-  const doneCount = todos.filter((t) => todoDone(t, checks[t.id])).length;
+  const doneCount = todos.filter((t) => todoDone(t, checks?.[t.id])).length;
   return (
     <div className="widget-card-inner widget-surface px-[13px] py-3 flex flex-col justify-between">
       <div className="flex justify-between items-center">
@@ -62,8 +38,8 @@ export function TodoWidget({ revision }: { revision: number }) {
         {todoError && <span role="status">{todoError}</span>}
         {!todos.length && !todoError && <span>今天没有待办</span>}
         {todos.slice(0, 3).map((item) => {
-          const done = todoDone(item, checks[item.id]);
-          const followup = followupLabel(checks[item.id], clock);
+          const done = todoDone(item, checks?.[item.id]);
+          const followup = followupLabel(checks?.[item.id], clock);
           return (
             <button
               key={item.id}

@@ -542,7 +542,7 @@ function archiveMessages(items: ArchiveItem[]): ChatMessage[] {
   return projectEvents([], events).map((m) => ({ ...m, timelineId: undefined }));
 }
 
-type ArchivePage = { items: ChatMessage[]; more: boolean; total: number; revision?: string };
+export type ArchivePage = { items: ChatMessage[]; more: boolean; total: number; revision?: string };
 
 export async function fetchArchive(
   query: URLSearchParams, count = 1, previous?: ArchivePage, active = () => true,

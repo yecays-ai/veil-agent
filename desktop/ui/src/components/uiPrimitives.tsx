@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type DependencyList, type FormEvent, type ReactNode, type RefObject } from "react";
 import { Check, X } from "lucide-react";
 
 export const errorMessage = (e: unknown, fallback = "") =>
@@ -32,6 +32,33 @@ export function useDismiss(open: boolean, onClose: () => void, containerRef?: Re
   }, [open, onClose, containerRef]);
 }
 
+// Only the latest read owns the loading indicator. Paginated reads can
+// check current() before requesting another page.
+export function useLatestRequest<T>(
+  receive: (data: T) => void, setError: (message: string) => void, describe = errorMessage,
+) {
+  const sequence = useRef(0);
+  useEffect(() => () => { sequence.current++; }, []);
+  const [loading, setLoading] = useState(false);
+  const cancel = () => { sequence.current++; setLoading(false); };
+
+  async function load(read: (current: () => boolean) => Promise<T>) {
+    const id = ++sequence.current;
+    const current = () => id === sequence.current;
+    setLoading(true);
+    setError("");
+    try {
+      const data = await read(current);
+      if (current()) receive(data);
+    } catch (e) {
+      if (current()) setError(describe(e));
+    } finally {
+      if (current()) setLoading(false);
+    }
+  }
+  return { sequence, loading, setLoading, load, cancel };
+}
+
 export function useAsyncTask(guardBusy = false) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -63,6 +90,28 @@ export function useAsyncTask(guardBusy = false) {
     });
   };
   return { busy, error, setError, run, runLatest };
+}
+
+// Dashboard tabs load while active. Footprint views also refresh on return
+// to the foreground, and must avoid reading while the document is hidden.
+export function useLiveRead<T>(
+  read: () => Promise<T>, apply: (data: T) => void, deps: DependencyList, active: boolean | "visible" = "visible",
+) {
+  const task = useAsyncTask();
+  const version = useRef(0);
+  useEffect(() => {
+    if (!active) return;
+    const refresh = () => {
+      if (active === true || !document.hidden) void task.runLatest(version, read, apply);
+    };
+    refresh();
+    if (active === "visible") document.addEventListener("visibilitychange", refresh);
+    return () => {
+      ++version.current;
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [active, ...deps]);
+  return { ...task, version };
 }
 
 export function useStoredString(key: string) {
