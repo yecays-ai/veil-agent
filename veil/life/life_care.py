@@ -238,7 +238,7 @@ def _comparison(rows, end):
     )
 
 
-def wake_hint(root, now, chat=None):
+def wake_hint(root, now, chat=None, *, due_only=False):
     if not (root / m.DB_NAME).is_file():
         return ''
     with m.database(root, write=True) as db:
@@ -247,6 +247,8 @@ def wake_hint(root, now, chat=None):
             return ''
         rule = evaluate(db, now, chat)
         items = rule.get('due_items', [])
+        if due_only and not items:
+            return ''
         end = m.sleep_end(db, now.date())
         rows = [r for r in m.records(db, 'sleep', end - 13 * m.DAY, end, settings) if r['complete']]
         current = {r['day']: version(r) for r in rows if r['day'] >= str(end - 6 * m.DAY)}
@@ -269,7 +271,7 @@ def wake_hint(root, now, chat=None):
         until = rule.get('review') or rule.get('short_due')
         if until and not items and changed and not rule.get('paused'):
             hint += f' Agreed follow-up: {until}.'
-        if changed and chat is not None and chat.bg is not None:
+        if changed and not due_only and chat is not None and chat.bg is not None:
             chat.bg.sleep_offer = (hint, current)
         return hint
 

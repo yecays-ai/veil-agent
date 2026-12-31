@@ -11,7 +11,7 @@ from veil.brain.recall.recall_budget import protected_recent_tokens, reading_too
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.relationship_base import build as build_relationship_base
 from veil.brain.relationship_base import message as relationship_message
-from veil.chat import message_actions, processing
+from veil.chat import followup_context, followups, message_actions, processing
 from veil.chat.attachment_utils import (
     MEDIA_ID_PATTERN,
     printer_original_parts,
@@ -410,7 +410,8 @@ class TurnContext:
         self.defer_recall = bool(memory and not self.skip_recall and getattr(memory, 'budgets_recall', None) is True)
         if self.defer_recall:
             self.recall_mode['defer'] = True
-        self.recalled_memories = self._recall(memory_query if wake else text, history)
+        query = memory_query if wake or (turn.reply_later_batch and memory_query) else text
+        self.recalled_memories = self._recall(query, history)
         self.labels, self.head, self.history, self.auxiliary_context, self.runtime_required = {}, [], [], [], []
         self.messages, self.pending_image_messages, self.pending_receipts = [], [], []
         self.retained_tool_results = {}
@@ -899,6 +900,9 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                     chat.store, cfg, now_stamp=stamp, for_autonomy=autonomy and request.role != 'glance')),
                 ('tool_facts', recent_tool_facts_context(tool_rows[-400:])), ('extra', None if reply_later_batch else extra_context))
     heart_prompt = _private_context(chat, request)
+    if not chat.turn.dream and request.role != 'glance':
+        request.add(request.auxiliary_context, ('followups', followups.pending_context(chat)),
+                    ('life.links', followup_context.linked_context(chat)))
     req = request.runtime_required
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(

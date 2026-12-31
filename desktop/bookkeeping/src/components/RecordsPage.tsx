@@ -69,6 +69,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
         if (
           !tx.title.toLowerCase().includes(q) &&
           !tx.note.toLowerCase().includes(q) &&
+          !tx.comment?.toLowerCase().includes(q) &&
           !meta.label.toLowerCase().includes(q)
         ) {
           return false;
@@ -296,6 +297,7 @@ export const RecordsPage: React.FC<RecordsPageProps> = ({
                           <div className="text-[13px] font-medium text-ledger-ink truncate">
                             {tx.title}
                           </div>
+                          {tx.comment && <div className="truncate text-[12px] text-[#537391]">{names.peter} · {tx.comment}</div>}
                           <div className="mt-0.5 flex items-center gap-1 text-[10.5px] text-ledger-ink-muted truncate">
                             <span>{names[tx.memberId]}</span>
                             <span aria-hidden="true">·</span>

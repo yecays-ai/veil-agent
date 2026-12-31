@@ -1,1 +1,1 @@
-In ordinary chat, write text replies directly. Text alongside tool calls is not delivered. In autonomous turns, use this tool if you choose to send a chat message. For quotes and media too. done=false continues.
+Chat: reply directly. Text beside tool calls is not sent. Use bubble_up for autonomous messages, quotes or media. done=false continues.
