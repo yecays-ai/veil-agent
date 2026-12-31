@@ -280,16 +280,22 @@ def select_period(body, start, end=None):
 
 
 def merge_sleep(previous, old_segments, current, segments, *, legacy):
+    # A lone same-day stage gives no evidence that this was the main sleep.
+    single = len(current.get('stages', {})) == 1 and current['start'][:10] == current['end'][:10]
+    if single and not previous.get('confirmed') and previous != current:
+        candidate = dict(choices=[current], incomplete='仅有单段睡眠，请确认是否为主睡眠')
+    else:
+        candidate = current
     before = previous.get('choices', [previous])
     after = current.get('choices', [current])
     if 'end' not in before[0]:
-        return current, segments
+        return candidate, segments
     if legacy and 'choices' in previous:
         day = after[-1]['end'][:10]
         same_day = [p for p in before if p['end'][:10] == day]
         if len(same_day) != len(before):
             if not same_day:
-                return current, segments
+                return candidate, segments
             before = same_day
             previous = before[0] if len(before) == 1 else dict(previous, choices=before)
             old_segments = [
@@ -298,21 +304,23 @@ def merge_sleep(previous, old_segments, current, segments, *, legacy):
     if 'choices' in previous and all(period in before for period in after):
         return previous, old_segments
     # A shorter interval may be a late fragment. A new awake stage inside the same interval is a correction.
-    if legacy and 'end' in previous and 'end' in current and overlap(previous, current):
+    protect = previous.get('confirmed')
+    if 'end' in previous and 'stages' in current and overlap(previous, current):
         clipped = instant(current['end']) < instant(previous['end']) or instant(current['start']) > instant(
             previous['start']
         )
         lost_detail = (
             previous.get('night_awake') and not current.get('night_awake') and len(current.get('stages', {})) == 1
         )
-        if clipped or lost_detail:
+        if lost_detail or (legacy and clipped):
             return None
+        protect = protect or clipped
     # Replaying a confirmed batch preserves the choice. A changed period needs a new decision.
-    if previous.get('confirmed'):
+    if protect:
         selected = select_period(current, previous['start'], previous['end']) if 'choices' in current else current
         if selected and all(selected[k] == previous[k] for k in ('start', 'end')):
             if len(after) > 1 and any(selected[k] != previous.get(k, 0) for k in ('seconds', 'nap_seconds')):
-                return current, segments
+                return candidate, segments
             return dict(
                 selected, confirmed=True, nap_seconds=selected.get('nap_seconds', previous.get('nap_seconds', 0))
             ), segments
@@ -320,11 +328,11 @@ def merge_sleep(previous, old_segments, current, segments, *, legacy):
     else:
         keep = [r for r in before if not any(overlap(r, part) for part in after)]
     if not keep:
-        return current, segments
+        return candidate, segments
     periods = sorted(keep + after, key=lambda r: r['start'])
     result = dict(choices=periods, incomplete='多段睡眠，请确认主睡眠')
     # Competing revisions overlap. Never show a mixture of their stages as one night's detail.
-    if previous.get('confirmed') and any(overlap(previous, r) for r in after):
+    if protect and any(overlap(previous, r) for r in after):
         result['incomplete'] = '睡眠时段已有修订，请重新确认'
         result['nap_seconds'] = previous.get('nap_seconds', 0) if len(after) == 1 else 0
         return result, segments

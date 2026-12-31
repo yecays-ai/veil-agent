@@ -170,6 +170,11 @@ class MetricsGatewayTests(unittest.TestCase):
             self.assertTrue(row['complete'])
             self.assertEqual((row['min'], row['max'], row['latest'], row['measured_at']), (50, 90, 72, stamp.isoformat()))
 
+        combined = dict(limits['value'], latest=75, measured_at=(stamp + timedelta(minutes=1)).isoformat())
+        self.report(metrics=dict(limits, value=combined))
+        self.report(400, metrics=dict(limits, value=dict(combined, min=51)))
+        self.assertEqual(self.admin('metrics_query', topic='heart', date_from=day, date_to=day)['rows'][0]['latest'], 75)
+
     def test_isolated_daytime_stage_waits_for_confirmation(self):
         self.now = self.now.replace(hour=15)
         self.admin('metrics_settings', enabled=['sleep'], care=True)
@@ -182,6 +187,36 @@ class MetricsGatewayTests(unittest.TestCase):
         row = page['rows'][0]
         self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
         self.assertEqual(self.admin('metrics_query', topic='sleep')['current']['mean_seconds'], 1800)
+
+    def test_late_fragment_cannot_replace_the_whole_night(self):
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        self.admin('care', op='create', goal_minutes=420, nights=1, time='00:00')
+        full = '2026年11月29日 23:00→2026年11月30日 02:00 Core\n2026年11月30日 02:00→2026年11月30日 08:00 Deep'
+        part = '2026年11月30日 07:30→2026年11月30日 08:00 Deep'
+        for value in (full, part):
+            self.now += timedelta(minutes=1)
+            self.report(metrics=night(self.now, 0, value=value))
+            row = self.admin('metrics_query', topic='sleep')['rows'][0]
+            if value == part:
+                self.assertEqual([r['seconds'] for r in row['choices']], [32400, 1800])
+            else:
+                self.assertEqual(row['seconds'], 32400)
+            self.assertNotIn('due_items', self.admin('metrics_info')['rule'])
+
+        self.admin('metrics_main', day=row['day'], start=row['choices'][0]['start'], observed_at=row['observed_at'])
+        self.assertEqual(self.admin('metrics_query', topic='sleep')['current']['mean_seconds'], 32400)
+
+    def test_edit_does_not_resume_a_paused_agreement(self):
+        from veil.life import life_care
+
+        self.admin('metrics_settings', enabled=['sleep'], care=True)
+        self.admin('care', op='create', goal_minutes=420, nights=1, time='19:00')
+        self.admin('care', op='followup', followup_status='paused')
+        self.report(metrics=night(self.now, 300))
+        for edit in [dict(time='00:00'), dict(goal_minutes=450)]:
+            self.assertTrue(self.admin('care', op='update', **edit)['paused'])
+            self.assertNotIn('commitment due', life_care.wake_hint(self.root, self.now))
+        self.assertTrue(self.admin('care', op='followup', followup_status='active')['due_items'])
 
     def test_independent_due_items_reject_stale_acknowledgement(self):
         from veil.life import life_care

@@ -53,14 +53,13 @@ def manage(root, args, now):
             if any((rule.get('cancelled'), goal != rule.get('goal_minutes'), nights != rule.get('nights'))):
                 # Editing the streak must not reset an independent review or its waiting receipt.
                 reviews = [v for v in rule.get('due_items', []) if v['reason'] == 'review']
-                rule = {k: rule[k] for k in ('review', 'notified', 'last') if k in rule}
+                rule = {k: rule[k] for k in ('review', 'notified', 'last', 'paused') if k in rule}
                 rule.update(since=today, nights=nights, goal_minutes=goal, due_items=reviews)
             elif clock != rule.get('time') and rule.get('short_due'):
                 rule['short_due'] = datetime.combine(
                     now.date(), datetime.strptime(clock, '%H:%M').time(), now.tzinfo
                 ).isoformat()
             rule['time'] = clock
-            rule.pop('paused', None)
         elif action == 'followup':
             state = args.get('followup_status')
             if state in ('scheduled', 'snoozed'):
@@ -234,7 +233,7 @@ def evaluate(db, now, chat=None):
         first = anchor - (nights - 1) * m.DAY
         original = rows if first >= start else list(m.records(db, 'sleep', first, anchor, settings))
         revised = m.streak(original, anchor, settings) < nights
-        recovered = m.recovered_since(db, settings, anchor, last, rule['goal_minutes'] * 60)
+        recovered = m.find_complete(db, 'sleep', anchor + m.DAY, last, settings, goal=rule['goal_minutes'] * 60)
         # A gap is not recovery. An acknowledgement belongs only to its own continuous run.
         if not rule.get('short_due') and anchor < start and count == (last - start).days + 1:
             count += m.streak(m.records(db, 'sleep', anchor, start - m.DAY, settings), start - m.DAY, settings)
@@ -271,7 +270,7 @@ def evaluate(db, now, chat=None):
     if target:
         latest = next((r for r in rows if r['complete'] and r['day'] >= str(target)), None)
         if not latest and target < start:
-            latest = m.latest_complete(db, 'sleep', target, start - m.DAY, settings)
+            latest = m.find_complete(db, 'sleep', target, start - m.DAY, settings)
         if latest or not rule.get('notified'):
             add('review', str(target), review, latest and version(latest), latest=latest and latest['day'], waiting=not latest)
     if items:
