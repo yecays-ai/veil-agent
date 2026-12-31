@@ -181,6 +181,96 @@ class ChatSendUITests(unittest.TestCase):
 
         fixture.run_loop(scenario)
 
+    def test_phone_approval_executes_real_local_mcp_and_reports_outcome(self):
+        import sys
+        import time
+
+        from tests.chat_fixture import write_character
+        from veil.tools.tool_facts import unresolved_foreground_actions
+
+        fixture, token = self.chat_fixture()
+        fixture.cfg = write_character(fixture.store.root.parent, input_tokens=32000, output_tokens=1000,
+                                      config='[tools]\nenabled=true\nmax_steps=5')
+        root = fixture.store.root.parent
+        script = ROOT / 'tests/fixtures/mcp_echo_server.py'
+        cases = [('declined', '拒绝', '--write-and-return'), ('written', '同意', '--write-and-return'),
+                 ('uncertain', '同意', '--write-and-error')]
+
+        def scenario(_):
+            self.assertTrue(fixture.wait(lambda: fixture.hub.ready and not fixture.hub.busy))
+            chat = fixture.hub.chat
+            manager = chat.mcp_services
+            manager.save({'enabled': True, 'services': [
+                {'id': sid, 'command': sys.executable, 'args': [str(script), flag, str(root / sid)],
+                 'cwd': None, 'enabled': True, 'permission': 'ask'} for sid, _, flag in cases]})
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if len(manager.schemas()) == 7:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len(manager.schemas()), 7)
+            with chat_browser(fixture, token) as (browser, port, expect):
+                phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+                open_phone_chat(phone, port, token)
+                draft = phone.get_by_placeholder('和 ', exact=False)
+                for sid, answer, _flag in cases:
+                    name = f'mcp__{sid}__slow'
+                    fixture.model.side_effect = [(_tool_message((sid, name, {})), 80, 20, 0),
+                                                 (_text_message(f'Finished {sid}'), 80, 20, 0)]
+                    draft.fill(f'Run {sid} fixture')
+                    phone.get_by_role('button', name='发送', exact=True).tap()
+                    card = phone.locator('button.veil-transaction-card').filter(has_text=f'MCP 服务 {sid}')
+                    expect(card).to_be_visible(timeout=15000)
+                    self.assertFalse((root / sid).exists())
+                    card.tap()
+                    phone.get_by_role('dialog', name='授权申请').get_by_role('button', name=answer, exact=True).tap()
+                    expect(phone.get_by_text(f'Finished {sid}', exact=True)).to_be_visible(timeout=15000)
+                    if answer == '拒绝':
+                        self.assertFalse((root / sid).exists())
+                    else:
+                        self.assertEqual((root / sid).read_text(), 'once\n')
+                    self.assertTrue(fixture.wait(lambda: not fixture.hub.busy))
+                    ledger = [r for r in fixture.store.read('test/tools.jsonl') if r.get('tool') == name]
+                    self.assertEqual(ledger[-1]['state'], {'declined': '被拒绝', 'written': '成功', 'uncertain': '结果未知'}[sid])
+                self.assertEqual([r['tool'] for r in unresolved_foreground_actions(fixture.store, 'test')],
+                                 ['mcp__uncertain__slow'])
+
+        fixture.run_loop(scenario)
+
+    def test_desktop_owner_trusts_and_revokes_exact_mcp_read(self):
+        import sys
+
+        fixture, token, request = self.paired_chat()
+        chat = fixture.hub.chat
+        fixture._attach_chat(chat)
+        manager = chat.mcp_services
+        manager.save({'enabled': True, 'services': [{
+            'id': 'echo', 'command': sys.executable,
+            'args': [str(ROOT / 'tests/fixtures/mcp_echo_server.py')],
+            'enabled': True, 'permission': 'ask',
+        }]})
+        self.assertTrue(fixture.wait(lambda: bool(manager.schemas()), seconds=15))
+        name = 'mcp__echo__echo'
+        with chat_browser(fixture, token) as (browser, _port, expect):
+            page = desktop_page(browser, request, suffix='?view=mcp&detached=1')
+            grant = page.get_by_role('button', name='确认为可信只读 echo', exact=True)
+            expect(grant).to_be_visible(timeout=15000)
+            page.on('dialog', lambda dialog: dialog.accept())
+            grant.click()
+            revoke = page.get_by_role('button', name='撤销可信只读 echo', exact=True)
+            expect(revoke).to_be_visible(timeout=15000)
+            self.assertTrue(fixture.wait(lambda: manager.permission_for(name) == 'allow', seconds=15))
+            self.assertFalse(manager.needs_checkpoint(name))
+            for _ in range(2):
+                self.assertEqual(manager.invoke(name, {'text': 'hello'}, lambda _: self.fail('Unexpected approval'))[0], 'hello')
+            self.assertTrue(manager.needs_checkpoint('mcp__echo__slow'))
+            revoke.click()
+            self.assertTrue(fixture.wait(lambda: not manager.view()['services'][0].get('trusted_reads'), seconds=15))
+            self.assertTrue(fixture.wait(lambda: bool(manager.schemas()), seconds=15))
+            page.reload()
+            expect(grant).to_be_visible(timeout=15000)
+            self.assertEqual(manager.permission_for(name), 'ask')
+
     def test_phone_new_conversation_can_queue_while_replying(self):
         fixture, token, _ = self.paired_chat()
         chat = fixture.hub.chat
@@ -205,31 +295,6 @@ class ChatSendUITests(unittest.TestCase):
             self.assertTrue(any(e['kind'] == 'reset' for e in fixture.hub.events))
             fixture.model.assert_not_called()
 
-    def test_band_setup_scans_only_on_request_and_requires_confirmation(self):
-        fixture, token, _ = self.paired_chat()
-        band = dict(name='HUAWEI Band 9', target='fixture-band')
-        with patch('veil.life.watch_pulse.read', return_value=band) as scan, chat_browser(fixture, token) as (browser, port, expect):
-            page = browser.new_page(viewport={'width': 375, 'height': 812}, is_mobile=True, has_touch=True)
-            page.goto(f'http://127.0.0.1:{port}/mobile/?view=footprints&t={token}')
-            page.get_by_text('配对快捷指令', exact=True).click()
-            switch = page.get_by_role('switch', name='手环实时心率')
-            expect(switch).not_to_be_checked()
-            scan.assert_not_called()
-            page.once('dialog', lambda dialog: dialog.dismiss())
-            switch.click()
-            expect(switch).to_be_enabled()
-            expect(switch).not_to_be_checked()
-            page.once('dialog', lambda dialog: dialog.accept())
-            switch.click()
-            expect(switch).to_be_checked()
-            page.reload()
-            page.get_by_text('连接', exact=True).click()
-            expect(switch).to_be_checked()
-            switch.click()
-            expect(switch).not_to_be_checked()
-            self.assertEqual(scan.call_count, 2)
-            fixture.model.assert_not_called()
-
     def test_footprints_navigation_and_optional_sleep_forms_fit_a_narrow_phone(self):
         fixture, token, _ = self.paired_chat()
         with chat_browser(fixture, token) as (browser, port, expect):
@@ -239,6 +304,13 @@ class ChatSendUITests(unittest.TestCase):
             nav = page.get_by_role('tablist', name='足迹')
             expect(nav.get_by_role('tab')).to_have_text(['时间线', '统计', '关心', '连接'])
             self.assertTrue(all(tab.bounding_box()['height'] >= 44 for tab in nav.get_by_role('tab').all()))
+            pause = page.get_by_role('switch', name='暂停手机采集')
+            pause.click()
+            expect(pause).to_be_checked()
+            with page.expect_response(lambda r: r.url.endswith('/api/mobile/activity')
+                                      and r.request.post_data_json.get('view') == 'app') as resumed:
+                pause.click()
+            self.assertTrue(resumed.value.json()['ok'])
             page.get_by_role('switch', name='长期保存睡眠').click()
             expect(page.get_by_role('switch', name='长期保存睡眠')).to_be_checked()
             nav.get_by_text('统计').click()
@@ -278,7 +350,7 @@ class ChatSendUITests(unittest.TestCase):
         fixture, token, _ = self.paired_chat()
         folder = fixture.store.root / 'test'
         key = activity(folder, 'pair', device=token)['key']
-        activity(folder, 'report', device=token, key=key, report='快照 位置天气 虚构天气 多云；虚构地点 家')
+        activity(folder, 'report', device=token, key=key, body={'event': '快照 位置天气 虚构天气 多云；虚构地点 家'})
         with chat_browser(fixture, token) as (browser, port, expect):
             page = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
             with page.expect_response(lambda r: '/api/mobile/activity' in r.url and 'pwa_view' in (r.request.post_data or '')):

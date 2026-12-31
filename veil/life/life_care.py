@@ -2,6 +2,8 @@
 
 import secrets
 from datetime import datetime
+from itertools import chain
+from statistics import mean
 
 from veil.core.facts import stable_hash
 from veil.life import life_metrics as m
@@ -11,28 +13,17 @@ def enabled(settings):
     return settings['care'] and 'sleep' in settings['enabled'] and not settings['paused']
 
 
-def _agreement(db):
-    rule = m.get(db, 'care') or {}
-    pending = rule.get('pending')
-    # Existing agreements stored the deadline only on the current delivery.
-    if pending and pending['reason'] == 'short_sleep' and 'short_due' not in rule:
-        rule.update(episode=pending['day'], short_due=pending['due'])
-    return rule
-
-
 def manage(root, args, now):
-    if not (root / 'phone-activity.json').is_file():
-        raise ValueError('手机尚未配对')
     action = args.get('op') if args.get('action') == 'care' else args.get('action')
-    with m.database(root, write=action != 'list') as db:
+    with m.database(root, write=True) as db:
+        if not m.binding(db):
+            raise ValueError('手机尚未配对')
         s = m.prefs(db)
-        rule = _agreement(db)
-        if action == 'list':
-            return status(db, s, rule, now)
+        rule = m.get(db, 'care') or {}
         if action in ('create', 'update'):
             if not enabled(s):
                 raise ValueError('请先在手机足迹中允许睡眠长期统计和主动关心')
-            if action == 'create' and rule.get('nights') and not rule.get('cancelled'):
+            if action == 'create' and rule.get('nights'):
                 raise ValueError('已有约定，请先查看再更新')
             goal = args.get('goal_minutes', rule.get('goal_minutes'))
             nights = args.get('nights', rule.get('nights'))
@@ -42,43 +33,40 @@ def manage(root, args, now):
             if not isinstance(clock, str) or datetime.strptime(clock, '%H:%M').strftime('%H:%M') != clock:
                 raise ValueError('时间请用 HH:MM')
             today = str(now.date())
-            if goal != rule.get('goal_minutes') or rule.get('cancelled'):
+            if goal != rule.get('goal_minutes'):
                 s['goals'] = [g for g in s.get('goals', []) if g['since'] != today] + [
                     dict(since=today, seconds=goal * 60)
                 ]
                 m.save(db, 'prefs', s)
-            if any((rule.get('cancelled'), goal != rule.get('goal_minutes'), nights != rule.get('nights'))):
-                review = rule.get('review')
-                rule = dict(since=today, nights=nights, goal_minutes=goal)
-                if review:
-                    rule['review'] = review
-            elif clock != rule.get('time') and rule.get('short_due'):
+            if goal != rule.get('goal_minutes') or nights != rule.get('nights'):
+                # Editing the streak must not reset an independent review or its waiting receipt.
+                reviews = [v for v in rule.get('due_items', []) if v['reason'] == 'review']
+                rule = {k: rule[k] for k in ('review', 'notified', 'last', 'paused') if k in rule}
+                rule.update(since=today, nights=nights, goal_minutes=goal, due_items=reviews)
+            elif clock != rule.get('time') and rule.get('short_due') and not rule.get('deferred'):
                 rule['short_due'] = datetime.combine(
                     now.date(), datetime.strptime(clock, '%H:%M').time(), now.tzinfo
                 ).isoformat()
             rule['time'] = clock
-            rule.pop('paused', None)
         elif action == 'followup':
-            state = args.get('followup_status')
+            state, target = args.get('followup_status'), args.get('care_id')
+            if state in ('snoozed', 'dismiss'):
+                rule = evaluate(db, now)
+                choices = [v for v in rule.get('due_items', []) if not target or target == v['id']]
+                if len(choices) != 1:
+                    raise ValueError('请查看约定并用 care_id 指定当前的 due_items.id')
+                item = choices[0]
             if state in ('scheduled', 'snoozed'):
                 until = m.instant(args.get('snoozed_until'))
                 if until <= now or not enabled(s):
                     raise ValueError('需要未来复查时间和手机关心授权')
                 if not rule or rule.get('cancelled'):
                     rule = dict(since=str(now.date()))
-                # “Later” refers to this reminder, not a separately booked future review.
-                current = rule.get('pending') or rule.get('last', {})
-                if state == 'snoozed' and current.get('reason') == 'short_sleep' and rule.get('episode') and (
-                    rule.get('short_due') or rule.get('review')
-                ):
-                    rule['short_due'] = until.isoformat()
-                    rule.pop('pending', None)
-                    rule.pop('acknowledged', None)
+                if state == 'snoozed' and item['reason'] == 'short_sleep':
+                    rule.update(short_due=until.isoformat(), deferred=True)
                 else:
                     rule['review'] = until.isoformat()
                     rule.pop('notified', None)
-                    if rule.get('pending', {}).get('reason') == 'review':
-                        rule.pop('pending')
             elif not rule or rule.get('cancelled'):
                 raise ValueError('没有有效约定')
             elif state == 'cancelled':
@@ -87,54 +75,44 @@ def manage(root, args, now):
                     s['goals'].append(dict(since=str(now.date()), seconds=None))
                     m.save(db, 'prefs', s)
             elif state == 'completed':
-                pending = rule.pop('pending', None)
-                if not pending and not rule.get('last'):
-                    raise ValueError('目前没有可确认的提醒')
-                if pending and pending['reason'] == 'review':
-                    rule.pop('review', None)
-                    rule.pop('notified', None)
-                elif pending:
-                    rule.pop('short_due', None)
-                rule['acknowledged'] = now.isoformat()
+                if not target or target != rule.get('last', {}).get('message_id'):
+                    raise ValueError('请先查看并指定已送达提醒的 message_id')
+                rule['last']['acknowledged'] = now.isoformat()
+            elif state == 'dismiss' and args.get('action') == 'care' and target:
+                _finish(rule, item)
             elif state in ('paused', 'active'):
                 rule['paused'] = state == 'paused'
+                if rule['paused']:
+                    rule.pop('due_items', None)
             else:
-                raise ValueError('可选 snoozed, completed, paused, active 或 cancelled')
-        else:
+                raise ValueError('可选 scheduled, snoozed, completed, paused, active 或 cancelled')
+        elif action != 'list':
             raise ValueError('不支持的操作')
-        m.save(db, 'care', rule)
-        if enabled(s) and not rule.get('cancelled') and not rule.get('paused'):
-            rule = evaluate(db, now)[0] or rule
-        return status(db, s, rule, now)
+        if action != 'list':
+            m.save(db, 'care', rule)
+        return status(db, s, now)
 
 
-def status(db, s, rule, now):
-    result = dict(rule)
-    result['enabled'] = enabled(s)
-    if rule.get('nights') and not rule.get('cancelled'):
+def status(db, s, now):
+    rule = evaluate(db, now)
+    result = dict(rule, enabled=enabled(s))
+    if not result['enabled'] or rule.get('paused'):
+        result.pop('short_due', None)
+    if rule.get('nights'):
         end = m.sleep_end(db, now.date())
         result['streak'] = m.streak(m.records(db, 'sleep', rule['since'], end, s), end, s)
         result['window'] = '约定时间后的正常自主活动中处理，未发送时保留'
     return result
 
 
-def info(root, now, query=None):
-    """Read the screen's settings, agreement and selected period from the same snapshot."""
-    with m.database(root) as db:
-        settings = m.prefs(db)
-        result = m.report(db, settings, query, now.date(), mobile=True) if query else {}
-        result['settings'] = settings
-        if not query or result['metric'] == 'sleep':
-            result['rule'] = status(db, settings, m.get(db, 'care') or {}, now)
-        return result
-
-
-def pairing_changed(db):
-    """A new phone keeps the agreement, never the authority to deliver an old draft."""
-    rule = m.get(db, 'care')
-    if rule and rule.get('pending', {}).get('ref'):
-        rule['pending']['ref'] = secrets.token_hex(10)
-        m.save(db, 'care', rule)
+def review_ref(db, now, current):
+    rule = evaluate(db, now)
+    for item in rule.get('due_items', []):
+        if item.get('latest') and current['start'] <= item['latest'] <= current['end']:
+            if not item['ref']:
+                item['ref'] = secrets.token_hex(10)
+                m.save(db, 'care', rule)
+            return item['ref']
 
 
 def delete_sleep(db, settings, day):
@@ -147,111 +125,112 @@ def delete_sleep(db, settings, day):
         settings.pop('goals', None)
 
 
+def _recover(db, rule, chat):
+    ledger, extra = chat.store.incremental_state(chat.path)
+    if not ledger:
+        return
+    refs = {v['ref'] for v in rule['due_items'] if v['ref']}
+    previous, cursor = ledger.get('care_checked', (None, 0))
+    rows = ledger['rows']
+    for event in chain(rows[cursor:] if previous == refs else rows, extra):
+        if (event.get('role') == 'assistant' and not event.get('delivery_rejected')
+                and refs.intersection(event.get('care_refs', ()))):
+            _receipt(db, rule, event)
+    ledger['care_checked'] = refs, len(rows)
+
+
+def version(row):
+    return stable_hash({k: v for k, v in row.items() if k != 'observed_at'})
+
+
 def evaluate(db, now, chat=None):
-    """Use the same records for the open promise and the update visible at the next wake."""
+    rule = m.get(db, 'care') or {}
+    if not rule or rule.get('cancelled'):
+        return rule
     settings = m.prefs(db)
-    if not enabled(settings):
-        return {}, None, {}, []
-    rule = _agreement(db)
-    pending = rule.get('pending')
-    if pending and pending.get('ref') and chat is not None:
-        # The chat append may have succeeded just before a crash.
-        for row in reversed(chat.store.read_incremental(chat.path)):
-            if (
-                row.get('care_ref') == pending['ref']
-                and row.get('role') == 'assistant'
-                and not row.get('delivery_rejected')
-            ):
-                _receipt(db, rule, row['message_id'], now)
-                pending = None
-                break
+    if not enabled(settings) or rule.get('paused'):
+        rule.pop('due_items', None)
+        return rule
+    if chat is not None and rule.get('due_items'):
+        _recover(db, rule, chat)
 
     today = now.date()
-    last = m.sleep_end(db, today)
-    nights = rule.get('nights', 0)
-    # The original unsent promise has its own evidence, even if the streak continued.
-    anchor = m.day_of(rule.get('episode', str(last)))
-    start = min(last - 13 * m.DAY, anchor - (nights - 1) * m.DAY)
-    review = m.instant(rule['review']) if rule.get('review') else None
-    target = review.astimezone().date() if review and review <= now else None
-    if target:
-        start = min(start, target)
-    rows = list(m.records(db, 'sleep', start, today, settings))
-    # Re-uploads change observed_at, not the facts Peter can use.
-    versions = {
-        r['day']: stable_hash({k: v for k, v in r.items() if k != 'observed_at'}) for r in rows if r['complete']
-    }
-    since = str(last - 6 * m.DAY)
-    recent = {day: version for day, version in versions.items() if day >= since}
-    if not rule or rule.get('paused') or rule.get('cancelled'):
-        return rule, None, recent, rows
+    # Reading with a slightly earlier clock must not retract an already issued reminder.
+    issued = {v['due'] for v in rule.get('due_items', [])}
+
+    def due(stamp):
+        return stamp and (stamp in issued or m.instant(stamp) <= now)
 
     before = dict(rule)
-    if nights:
-        # Missing days break a streak, but do not settle an unspoken promise.
-        count = min(m.streak(rows, last, settings), (last - m.day_of(rule['since'])).days + 1)
-        revised = m.streak(rows, anchor, settings) < nights
-        recovered = any(
-            row['day'] > str(anchor) and row['complete'] and row['seconds'] >= rule['goal_minutes'] * 60 for row in rows
+    if nights := rule.get('nights'):
+        last = m.sleep_end(db, today)
+        anchor = m.day_of(rule.get('episode', str(last)))
+
+        def evidence(end):
+            first = max(m.day_of(rule['since']), end - (nights - 1) * m.DAY)
+            rows = list(m.records(db, 'sleep', first, end, settings))
+            return rows if m.streak(rows, end, settings) == nights else []
+
+        original = evidence(anchor)
+        recovered = anchor < last and m.find_complete(
+            db, 'sleep', anchor + m.DAY, last, settings, goal=rule['goal_minutes'] * 60
         )
-        # A gap is not recovery. An acknowledgement belongs only to its own continuous run.
-        separate = not rule.get('short_due') and (last - anchor).days >= count > 0
-        if 'episode' in rule and (revised or recovered or separate):
+        # Missing days break an acknowledged streak but cannot settle an unspoken promise.
+        separate = False
+        if anchor < last and not rule.get('short_due'):
+            count = m.streak(m.records(db, 'sleep', anchor, last, settings), last, settings)
+            separate = 0 < count <= (last - anchor).days
+        if 'episode' in rule and (not original or recovered or separate):
             rule.pop('episode')
-            rule.pop('acknowledged', None)
             rule.pop('short_due', None)
-            if revised and rule.get('last', {}).get('reason') == 'short_sleep':
+            rule.pop('deferred', None)
+            if not original and 'short_sleep' in rule.get('last', {}).get('reasons', []):
                 rule['last'] = {**rule['last'], 'revised': True}
-        if count >= nights and not rule.get('short_due'):
-            if 'episode' not in rule:
-                opening = datetime.combine(today, datetime.strptime(rule['time'], '%H:%M').time(), now.tzinfo)
-                rule['short_due'] = max(opening, now).isoformat()
-                rule.pop('acknowledged', None)
-            rule['episode'] = str(last)
-    # Independent deadlines share one delivery slot. Keep the other deadline for the next wake.
-    prior = rule.pop('pending', {})
-    pending = None
+        if not rule.get('short_due'):
+            if last != anchor:
+                original = evidence(last)
+            if original:
+                if 'episode' not in rule:
+                    opening = datetime.combine(today, datetime.strptime(rule['time'], '%H:%M').time(), now.tzinfo)
+                    rule['short_due'] = max(opening, now).isoformat()
+                rule['episode'] = str(last)
+    prior = {v['reason']: v for v in rule.pop('due_items', [])}
+    items = []
+
+    def add(reason, day, deadline, evidence, **extra):
+        facts = dict(day=day, reason=reason, due=deadline, **extra)
+        old = prior.get(reason, {})
+        digest = stable_hash([facts, evidence])
+        if old.get('digest') == digest:
+            items.append(old)
+        else:
+            key = secrets.token_hex(10)
+            items.append(dict(facts, digest=digest, id=key, ref=None if extra.get('latest') else key))
+
     deadline = rule.get('short_due')
-    if deadline and m.instant(deadline) <= now:
-        pending = dict(day=rule['episode'], reason='short_sleep', due=deadline)
-    if target and (not pending or review <= m.instant(pending['due'])):
-        latest = max((day for day in versions if day >= str(target)), default=None)
+    if due(deadline):
+        add('short_sleep', rule['episode'], deadline, [version(r) for r in original])
+    review = rule.get('review')
+    if due(review):
+        target = m.instant(review).astimezone().date()
+        latest = m.find_complete(db, 'sleep', target, today, settings)
         if latest or not rule.get('notified'):
-            pending = dict(day=str(target), reason='review', due=rule['review'], latest=latest, waiting=not latest)
-    if pending:
-        version = stable_hash([pending, versions])
-        ref = prior.get('ref') if prior.get('version') == version else None
-        if pending['reason'] != 'review' or pending['waiting']:
-            ref = ref or secrets.token_hex(10)
-        rule['pending'] = pending = {**pending, 'version': version, 'ref': ref}
+            add('review', str(target), review, latest and version(latest), latest=latest and latest['day'], waiting=not latest)
+    if items:
+        rule['due_items'] = sorted(items, key=lambda item: m.instant(item['due']))
     if before != rule:
         m.save(db, 'care', rule)
-    return rule, pending, recent, rows
-
-
-def review_summary(root, args, now):
-    """A review receipt can only come from reading a period containing the latest complete night."""
-    with m.database(root, write=True) as db:
-        out = m.report(db, m.prefs(db), args, now.date(), mobile=False)
-        current = out['current']
-        rule, due, _, _ = evaluate(db, now)
-        if due and due.get('latest') and current['start'] <= due['latest'] <= current['end']:
-            if not due['ref']:
-                due['ref'] = secrets.token_hex(10)
-                m.save(db, 'care', rule)
-            out['care_ref'] = due['ref']
-        return out
+    return rule
 
 
 def _comparison(rows, end):
     first, _, before, until = m.period_bounds({}, end)
 
     def average(start, stop):
-        week = [r for r in rows if str(start) <= r['day'] <= str(stop)]
-        stats = m.aggregate(week, 'sleep', start, stop, {})
-        return f'{round(stats["mean_seconds"] / 60)} min ({stats["valid"]}/7)' if stats['valid'] else 'no data'
+        week = [r['seconds'] for r in rows if str(start) <= r['day'] <= str(stop)]
+        return f'{round(mean(week) / 60)} min ({len(week)}/7)' if week else 'no data'
 
-    last = next(r for r in rows if r['complete'])
+    last = rows[0]
     wakes = f', {last["awakenings"]} awakenings' if 'awakenings' in last else ''
     return (
         f'Latest {last["day"]}: {round(last["seconds"] / 60)} min{wakes}. '
@@ -260,31 +239,38 @@ def _comparison(rows, end):
 
 
 def wake_hint(root, now, chat=None, *, due_only=False):
-    if not (root / m.DB_NAME).is_file() or not (root / 'phone-activity.json').is_file():
+    if not (root / m.DB_NAME).is_file():
         return ''
     with m.database(root, write=True) as db:
-        rule, due, current, rows = evaluate(db, now, chat)
-        if not due and (due_only or not current):
+        settings = m.prefs(db)
+        if not enabled(settings) or not m.binding(db):
             return ''
+        rule = evaluate(db, now, chat)
+        items = rule.get('due_items', [])
+        if due_only and not items:
+            return ''
+        end = m.sleep_end(db, now.date())
+        rows = [r for r in m.records(db, 'sleep', end - 13 * m.DAY, end, settings) if r['complete']]
+        current = {r['day']: version(r) for r in rows if r['day'] >= str(end - 6 * m.DAY)}
         seen = m.get(db, 'sleep_seen') or {}
         changed = [day for day in current if seen.get(day) != current[day]]
         hint = f'Sleep log updated: {", ".join(changed)}.' if changed else ''
-        if current and (changed or due):
-            hint = (hint + ' ' + _comparison(rows, m.sleep_end(db, now.date()))).strip()
-        if due:
+        if current and (changed or items):
+            hint = (hint + ' ' + _comparison(rows, end)).strip()
+        for due in reversed(items):
             state = 'waiting for sleep data' if due.get('waiting') else 'data available'
             if due['reason'] == 'short_sleep':
                 state = f'latest complete night: {max(current)}' if current else 'no recent sleep data'
-            if rule.get('notified'):
+            if due['reason'] == 'review' and rule.get('notified'):
                 state += ', reminder already sent'
             if due.get('latest'):
                 receipt = f'check_phone sleep summary covering {due["latest"]} returns care_ref for this review.'
             else:
                 receipt = f'care_ref={due["ref"]}'
             hint = f'Sleep commitment due ({due["reason"]}, {due["day"]}, {state}). {receipt} {hint}'.rstrip()
-        elif changed and not rule.get('paused'):
-            if until := rule.get('review') or rule.get('short_due'):
-                hint += f' Agreed follow-up: {until}.'
+        until = rule.get('review') or rule.get('short_due')
+        if until and not items and changed and not rule.get('paused'):
+            hint += f' Agreed follow-up: {until}.'
         if changed and not due_only and chat is not None and chat.bg is not None:
             chat.bg.sleep_offer = (hint, current)
         return hint
@@ -298,18 +284,25 @@ def confirm_sleep_update(root, offer, messages):
                 m.save(db, 'sleep_seen', current)
 
 
-def _receipt(db, rule, event_id, now):
-    pending = rule.pop('pending')
-    rule['last'] = dict(
-        ref=pending['ref'], reason=pending['reason'], at=now.isoformat(), message_id=event_id, via='chat'
-    )
-    if pending.get('waiting'):
-        rule['notified'] = True
-    elif pending['reason'] == 'short_sleep':
+def _finish(rule, item):
+    rule['due_items'].remove(item)
+    if item['reason'] == 'short_sleep':
         rule.pop('short_due', None)
+        rule.pop('deferred', None)
     else:
         rule.pop('review', None)
         rule.pop('notified', None)
+
+
+def _receipt(db, rule, event):
+    sent = [v for v in rule['due_items'] if v['ref'] in event['care_refs']]
+    rule['last'] = dict(at=event['time'], message_id=event['message_id'], reasons=[v['reason'] for v in sent])
+    for item in sent:
+        if item.get('waiting'):
+            rule['due_items'].remove(item)
+            rule['notified'] = True
+        else:
+            _finish(rule, item)
     m.save(db, 'care', rule)
 
 
@@ -317,18 +310,13 @@ def save_bubble(chat, event, save):
     root = chat.store.root / chat.cfg.id
     now = datetime.now().astimezone()
     controller = chat.autonomy_controller
-    if (
-        controller
-        and controller.can_deliver_care(now)
-        and (root / m.DB_NAME).is_file()
-        and (root / 'phone-activity.json').is_file()
-    ):
+    if controller and controller.can_deliver_care(now) and (root / m.DB_NAME).is_file():
         with m.database(root, write=True) as db:
-            rule, pending, _, _ = evaluate(db, now, chat)
-            if pending and pending['ref'] == event['care_ref']:
+            rule = evaluate(db, now, chat)
+            if m.binding(db) and set(event['care_refs']) <= {item['ref'] for item in rule.get('due_items', [])}:
                 projected = save(chat, event)
                 if not event.get('delivery_rejected'):
-                    _receipt(db, rule, event['message_id'], now)
+                    _receipt(db, rule, event)
                 return projected
     event['delivery_rejected'] = 'care_no_longer_due'
     return True

@@ -10,12 +10,12 @@ const endpoint = "/api/mobile/activity";
 type Info = {
   settings: { enabled: Metric[]; paused: boolean; apps: boolean; care: boolean; from?: Partial<Record<Metric,string>> };
   rule?: { cancelled?: boolean; paused?: boolean; enabled: boolean; nights?: number; goal_minutes?: number; time?: string; streak?: number;
-    pending?: {reason:string; waiting?:boolean}; short_due?: string; review?: string; notified?:boolean; last?: {at:string; revised?:boolean}; acknowledged?: string };
+    due_items?: {reason:string; waiting?:boolean; id:string; day:string}[]; short_due?: string; review?: string; notified?:boolean; last?: {at:string;message_id:string; revised?:boolean; acknowledged?: string } };
 };
 type Values = { mean_seconds?:number; mean?:number; seconds?:number; count?:number; min?:number; max?:number; latest?:number|string; recorded_seconds?:number };
 type Summary = Values & { last_sample?:{bpm:number;day:string;measured_at?:string|null}; awakening_nights?:number; mean_awakenings?:number; mean_awake_seconds?:number; start:string; end:string; valid:number; days:number; missing:string[]; missing_count:number; mean_bedtime?:string; goal_nights?:number; below?:number };
 type Day = Values & { unverified?:boolean; awakenings?:number; night_awake?:number; longest_awake?:number; day:string; choices?:{start:string;end:string;seconds:number}[]; available_sources?:string[]; sources:string[]; complete:boolean; incomplete?:string; observed_at?:string; measured_at?:string; start?:string; end?:string;
-  segments?:[string,string,string][]; stages?:Record<string,number>; nap_seconds?:number; sleep_hr?:Values; veil_seconds?:number; chat_seconds?:number;
+  segments?:[string,string,string][]; stages?:Record<string,number>; nap_seconds?:number; sleep_hr?:Values; veil_seconds?:number|null; chat_seconds?:number|null;
   apps?:{name:string; opens:number; seconds?:number}[] };
 type Report = Info & {sync:{attempted_at?:number;accepted_at?:number;last_complete?:string;error?:string}; current:Summary; previous:Summary; rows:Day[]; next_offset?:number};
 const panel = "veil-card-strong rounded-2xl p-4 space-y-3";
@@ -27,7 +27,7 @@ const range = (s:Summary) => s.start.slice(0,4)===s.end.slice(0,4) && s.end.star
   : s.start+" – "+s.end;
 const short = (stamp:string) => new Date(stamp).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
 const units: Record<string,string> = {"In Bed":"在床",Core:"核心",Deep:"深睡",REM:"快速眼动",Asleep:"其他睡眠",Awake:"清醒"};
-function duration(seconds?:number) {
+function duration(seconds?:number|null) {
   if (seconds == null) return "无记录";
   const mins = Math.round(seconds / 60);
   if (mins < 60) return mins+" 分";
@@ -48,7 +48,7 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
   change: Change; busy: boolean; onConnect: ()=>void;
 }) {
   const blocked = settings.paused || !settings.enabled.includes("sleep");
-  const status = rule.paused ? "已暂停" : rule.pending || rule.short_due ? "待提醒" : rule.acknowledged ? "已确认" : "";
+  const status = rule.paused ? "已暂停" : rule.due_items?.length || rule.short_due ? "待提醒" : "";
   return <>
     <section className="veil-card-strong rounded-2xl px-4 py-5">
       <div className="flex items-center gap-3">
@@ -94,23 +94,36 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
         <form className="py-4 space-y-4" onSubmit={e=>{
           e.preventDefault();
           const when = new Date(String(new FormData(e.currentTarget).get("at")));
-          change("care",{op:"followup",followup_status:"scheduled",snoozed_until:when.toISOString()},"复查时间已保存");
+          const version = ((e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value;
+          change("care",{op:"followup",followup_status:version?"snoozed":"scheduled",care_id:version,
+            snoozed_until:when.toISOString()},version?"本次提醒已延期":"复查时间已保存");
         }}>
           <label>复查日期和时间<input {...field} required name="at" type="datetime-local"/></label>
           <button disabled={busy || !rule.enabled} className={button+" w-full" + " bg-accent text-accent-ink"}>约时间</button>
+          {rule.due_items?.map(item => <button key={item.id} value={item.id} disabled={busy}
+            className={button+" w-full veil-card-strong"}>延期{item.reason==="review"?"本次复查":"本次睡眠不足提醒"}</button>)}
         </form>
       </details>
     </section>
     {!rule.enabled && !blocked && <p className="text-ink-secondary">开启主动关心后可保存约定。</p>}
     {rule.cancelled && <p>已停止提醒</p>}
-    {rule.last && <p className="px-1">{short(rule.last.at)} 已提醒{rule.last.revised && "，之后数据有修订"}</p>}
+    {rule.last && <p className="px-1">{short(rule.last.at)} 已提醒{rule.last.revised && "，之后数据有修订"}
+      {rule.last.acknowledged ? "，已确认" : <button className={button + " veil-card-strong"} disabled={busy}
+          onClick={()=>change("care",{op:"followup",followup_status:"completed",care_id:rule.last?.message_id},"已确认本次提醒")}>知道了</button>}
+    </p>}
     {!!(rule.nights || rule.review) && <section className="space-y-2 px-1">
       <h3 className="font-semibold">{!rule.enabled ? "约定已暂停" : status || "已约好"}</h3>
       {!!rule.nights && !!rule.streak && <p>连续 {rule.streak} 晚未达标</p>}
-      {rule.review && rule.notified && <p>{rule.pending?.reason==="review" ? "新数据已到，待复查" : "已提醒，等待新睡眠记录"}</p>}
+      {rule.review && rule.notified && <p>{rule.due_items?.some(item=>item.reason==="review") ? "新数据已到，待复查" : "已提醒，等待新睡眠记录"}</p>}
       <div className="flex flex-wrap gap-2">
-        {(rule.pending || (rule.last && !rule.acknowledged)) && <button className={button + " veil-card-strong"} disabled={busy}
-          onClick={()=>change("care",{op:"followup",followup_status:"completed"},"已确认本次提醒")}>知道了</button>}
+        {rule.due_items?.map(item => {
+          const label = item.reason === "review" ? "本次复查" : "本次睡眠不足提醒";
+          return <button key={item.id} className={button+" veil-card-strong"} disabled={busy}
+            onClick={()=>{
+              if (window.confirm("跳过"+item.day+" 的"+label+"？"+(item.waiting?"新数据到达后也不再复查。":"")))
+                change("care",{op:"followup",followup_status:"dismiss",care_id:item.id},"已跳过"+label);
+            }}>{item.waiting?"等待睡眠数据 · ":""}跳过{label}</button>;
+        })}
         {([[rule.paused?"active":"paused",rule.paused?"恢复约定":"暂停约定"],["cancelled","停止提醒"]]).map(([state,title])=>
           <button key={state} className={button + " veil-card-strong"} disabled={busy}
             onClick={()=>change("care",{op:"followup",followup_status:state})}>{title}</button>)}
@@ -165,7 +178,7 @@ export default function LifeMetrics({ revision, section, onConnect }: Props) {
   useEffect(() => {
     const load = () => {
       if (document.hidden) return;
-      const query = section!=="stats" || (custom && !(from && to)) ? {action:"metrics_info"} : {
+      const query = section!=="stats" || (custom && !(from && to)) ? {action:"metrics_info", settings_only:section!=="care"} : {
         action:"metrics_query", topic:metric, offset, limit:7,
         ...(custom ? {date_from:from, date_to:to} : {period}),
       };
@@ -302,7 +315,7 @@ export default function LifeMetrics({ revision, section, onConnect }: Props) {
             <p>阶段明细仅保留近 7 天，日汇总仍可查看。</p>)}
           {r.nap_seconds!=null && <p>小睡 {duration(r.nap_seconds)}</p>}
           {r.sleep_hr && <p>睡眠心率 {value("heart",r.sleep_hr)} · {r.sleep_hr.count} 次采样</p>}
-          {metric==="usage" && <p>VEIL {duration(r.veil_seconds)} · 聊天 {duration(r.chat_seconds)}</p>}
+          {metric==="usage" && <p>{r.veil_seconds==null ? "缺少 VEIL 前台记录" : "VEIL "+duration(r.veil_seconds)+" · 聊天 "+duration(r.chat_seconds)}</p>}
           {r.apps?.map(a=><p key={a.name}>{a.name} · {a.opens} 次 · {duration(a.seconds)}</p>)}
           {r.available_sources?.map(source=><button className={button + " veil-card-strong"} key={source} disabled={busy} onClick={()=>change("metrics_settings",{metric,source,day:r.day})}>从这天起采用 {source}</button>)}
           <button type="button" className="underline" disabled={busy} onClick={()=>remove(r.day)}>删除这一天</button>

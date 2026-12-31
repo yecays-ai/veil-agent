@@ -270,13 +270,14 @@ def linked_context(chat):
     if not chat.task_tools_enabled or not chat.cfg.tools.get('enabled', True):
         return ''
     from veil.life.life_care import wake_hint
+    from veil.life.life_metrics import DB_NAME
 
     parts = []
     try:
         if sticky := chat.life_records.sticky_directory():
             parts.append('Sticky wall (life_record list kind=sticky), IDs and revisions: ' + json.dumps(sticky))
         controller = chat.autonomy_controller
-        if not chat.turn.autonomy and controller and (chat.store.root / chat.cfg.id / 'phone-activity.json').is_file():
+        if not chat.turn.autonomy and controller and (chat.store.root / chat.cfg.id / DB_NAME).is_file():
             stamp = datetime.now().astimezone()
             if controller.can_deliver_care(stamp):
                 parts.append(wake_hint(chat.store.root / chat.cfg.id, stamp, chat, due_only=True))

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from veil.brain.content_safety import resource_location
 from veil.chat.attachment_utils import printer_image_result
-from veil.core.agent_types import RequestNotSent, TruncatedToolResult
+from veil.core.agent_types import RequestNotSent, ToolRejected, TruncatedToolResult
 from veil.core.facts import mcp_result_object, requests_write_confirmation
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE, MCPConfigError
 
@@ -149,10 +149,9 @@ class StdioWorker:
     def _thread(self):
         async def run():
             from anyio import BrokenResourceError, ClosedResourceError, EndOfStream
-            from mcp import ClientSession, StdioServerParameters
+            from mcp import ClientSession, StdioServerParameters, types
             from mcp.client.stdio import stdio_client
             from mcp.shared.exceptions import McpError
-            from mcp.types import CONNECTION_CLOSED, PaginatedRequestParams
             self.loop, self.main_task, self.jobs = asyncio.get_running_loop(), asyncio.current_task(), asyncio.Queue()
             if self.closing.is_set():
                 raise RequestNotSent('MCP 服务已停用，请求未发出。')
@@ -164,11 +163,19 @@ class StdioWorker:
                 env = {**(env or {}), '__PYVENV_LAUNCHER__': sys.executable}
             self.stderr_tail = _StderrTail()
             params = StdioServerParameters(command=cmd, args=args, cwd=self.service['cwd'], env=env)
-            async with stdio_client(params, errlog=self.stderr_tail.sink) as (read, write), ClientSession(read, write) as session:
-                async with asyncio.timeout(self.start_timeout or START_TIMEOUT):
-                    init = await session.initialize()
-                    self.observer_url = _local_observer_url(
-                        getattr(init, 'instructions', None) if self.service.get('managed') == 'nowhere' else None)
+            refresh_pending = False
+
+            async def on_message(message):
+                nonlocal refresh_pending
+                if (isinstance(message, types.ServerNotification)
+                        and isinstance(message.root, types.ToolListChangedNotification) and not refresh_pending):
+                    refresh_pending = True
+                    self.jobs.put_nowait(None)
+
+            async with stdio_client(params, errlog=self.stderr_tail.sink) as (read, write), ClientSession(
+                read, write, message_handler=on_message
+            ) as session:
+                async def refresh_tools():
                     page = await session.list_tools()
                     tools = list(page.tools)
                     cursors = set()
@@ -176,16 +183,22 @@ class StdioWorker:
                         if cursor in cursors:
                             raise MCPConfigError('MCP tool discovery returned a repeated cursor.')
                         cursors.add(cursor)
-                        page = await session.list_tools(params=PaginatedRequestParams(cursor=cursor))
+                        page = await session.list_tools(params=types.PaginatedRequestParams(cursor=cursor))
                         tools.extend(page.tools)
                     self.tools = tools
+
+                async with asyncio.timeout(self.start_timeout or START_TIMEOUT):
+                    init = await session.initialize()
+                    self.observer_url = _local_observer_url(
+                        getattr(init, 'instructions', None) if self.service.get('managed') == 'nowhere' else None)
+                    await refresh_tools()
                 self.ready.set_result(True)
                 if self.closing.is_set():
                     return
                 missed_pings = 0
                 while True:
                     try:
-                        name, args, reply = await asyncio.wait_for(self.jobs.get(), timeout=2)
+                        job = await asyncio.wait_for(self.jobs.get(), timeout=2)
                     except TimeoutError:
                         try:
                             async with asyncio.timeout(5):
@@ -196,40 +209,32 @@ class StdioWorker:
                             if missed_pings >= 3:
                                 raise RuntimeError('MCP 服务连续三次未回应连接探测。') from None
                         continue
+                    if refresh_pending:
+                        refresh_pending = False
+                        async with asyncio.timeout(self.call_timeout or CALL_TIMEOUT):
+                            await refresh_tools()
+                    if job is None:
+                        continue
+                    name, args, reply, expected_tool = job
                     if self.closing.is_set() or not reply.set_running_or_notify_cancel():
+                        continue
+                    if expected_tool is not None and (refresh_pending or expected_tool not in self.tools):
+                        reply.set_exception(RequestNotSent('只读工具目录已改变；调用未发出。'))
                         continue
                     try:
                         async with asyncio.timeout(self.call_timeout or CALL_TIMEOUT):
                             resp = await session.call_tool(name, args)
-                        private = self.service['id'] == 'printer' and name in ('preview_note', 'preview_image', 'read_print')
-                        text = _mcp_content_text(resp.content)
-                        if resp.isError:
-                            if private:
-                                reason = text.removeprefix(f'Error executing tool {name}: ') if name != 'read_print' else ''
-                                raise RuntimeError(_PRINTER_PREVIEW_ERRORS.get(reason, 'The printer could not return a proof.'))
-                            raise RuntimeError(('MCP 工具返回错误：' + text)[:300])
-                        structured = resp.structuredContent
-                        if structured is not None and (not text or requests_write_confirmation(structured)):
-                            text = json.dumps(structured, ensure_ascii=False)
-                        confirmation = False
-                        if self.result_limit is not None and len(text) > self.result_limit:
-                            confirmation = requests_write_confirmation(mcp_result_object(text))
-                            marker = '\n[已截断，请缩小查询范围。]'[:self.result_limit]
-                            text = TruncatedToolResult(text[:self.result_limit - len(marker)] + marker)
-                        screenshot = self.service.get('managed') == CHROME_BRIDGE_SERVICE and name == 'browser_screenshot'
-                        result = (printer_image_result(text, resp.content) if private
-                                  else _mcp_result_value(text, resp.content, browser_capture=screenshot))
-                        if confirmation and not private:
-                            result.fact_status = 'confirmation_required'
-                        reply.set_result(result)
+                        reply.set_result(self._tool_result(name, resp))
                     except TimeoutError:
                         reply.set_exception(MCPCallUncertain('MCP 工具调用超时，执行结果未知。'))
                         if not self.survive_timeout:
                             self.closing.set()
                             return
                     except McpError as exc:
-                        if exc.error.code == CONNECTION_CLOSED:
+                        if exc.error.code == types.CONNECTION_CLOSED:
                             exc = MCPCallUncertain('MCP 服务在回包前断开，执行结果未知。')
+                        elif exc.error.code in (types.INVALID_PARAMS, types.METHOD_NOT_FOUND):
+                            exc = ToolRejected(str(exc))
                         reply.set_exception(exc)
                     except (ConnectionError, EOFError, BrokenResourceError, ClosedResourceError, EndOfStream):
                         reply.set_exception(MCPCallUncertain('MCP 服务在回包前断开，执行结果未知。'))
@@ -250,12 +255,38 @@ class StdioWorker:
                 self.stderr_tail.close()
             self.stop()
 
-    def call(self, name, args, should_stop=None):
+    def _tool_result(self, name, resp):
+        printer = self.service['id'] == 'printer'
+        private = printer and name in ('preview_note', 'preview_image', 'read_print')
+        text = _mcp_content_text(resp.content)
+        if resp.isError:
+            if printer and name == 'submit_print' and (resp.meta or {}).get('veil/printSubmitted') is False:
+                raise ToolRejected(text)
+            if private:
+                reason = text.removeprefix(f'Error executing tool {name}: ') if name != 'read_print' else ''
+                raise RuntimeError(_PRINTER_PREVIEW_ERRORS.get(reason, 'The printer could not return a proof.'))
+            raise RuntimeError(('MCP 工具返回错误：' + text)[:300])
+        structured = resp.structuredContent
+        if structured is not None and (not text or requests_write_confirmation(structured)):
+            text = json.dumps(structured, ensure_ascii=False)
+        confirmation = False
+        if self.result_limit is not None and len(text) > self.result_limit:
+            confirmation = requests_write_confirmation(mcp_result_object(text))
+            marker = '\n[已截断，请缩小查询范围。]'[:self.result_limit]
+            text = TruncatedToolResult(text[:self.result_limit - len(marker)] + marker)
+        screenshot = self.service.get('managed') == CHROME_BRIDGE_SERVICE and name == 'browser_screenshot'
+        result = (printer_image_result(text, resp.content) if private
+                  else _mcp_result_value(text, resp.content, browser_capture=screenshot))
+        if confirmation and not private:
+            result.fact_status = 'confirmation_required'
+        return result
+
+    def call(self, name, args, should_stop=None, *, expected_tool=None):
         if self.closing.is_set() or not self.loop or (should_stop and should_stop()):
             raise RequestNotSent('MCP 调用未发出。')
         reply = Future()
         try:
-            self.loop.call_soon_threadsafe(self.jobs.put_nowait, (name, args, reply))
+            self.loop.call_soon_threadsafe(self.jobs.put_nowait, (name, args, reply, expected_tool))
         except RuntimeError as exc:
             raise RequestNotSent('MCP 服务已断开，调用未发出。') from exc
         deadline = time.monotonic() + (self.call_timeout or CALL_TIMEOUT) + 3

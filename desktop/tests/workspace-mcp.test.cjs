@@ -72,6 +72,24 @@ const toggle = (f) => {
     ? f.act(sw, "onChange", { target: { checked: !sw.props.checked } })
     : f.act(sw, "onClick", { stopPropagation() {} });
 };
+test("trusted read grant sends only the explicitly selected descriptor after owner confirmation", async () => {
+  const signature = "a".repeat(40);
+  const service = { enabled: true, status: "connected", read_candidates: { echo: signature } };
+  const denied = await setup({ service, allow: false });
+  const button = f => f.find(n => n.props["aria-label"] === "确认为可信只读 echo");
+  await denied.f.act(button(denied.f));
+  assert.equal(denied.sent.length, 0);
+  const { f, sent } = await setup({ service });
+  await f.act(button(f));
+  assert.deepEqual(sent[0].services[0].trusted_reads, { echo: signature });
+  assert.equal(sent[0].services[0].permission, "ask");
+  assert.equal(sent[0].services[1].trusted_reads, undefined);
+  await f.act(f.find(n => n.props["aria-label"] === "撤销可信只读 echo"));
+  assert.deepEqual(sent[1].services[0].trusted_reads, {});
+  const phone = await setup({ mode: "mobile", service });
+  assert.ok(!phone.f.all().some(n => n.props["aria-label"] === "确认为可信只读 echo"));
+});
+
 test("MCP shows server states, tools and connection errors", async () => {
   const { f } = await setup({
     enabled: false,

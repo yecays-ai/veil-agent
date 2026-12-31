@@ -5,7 +5,7 @@ import { api } from "../../src/liveChat";
 import { useAsyncTask } from "../../src/components/uiPrimitives";
 
 type AppStat = { name: string; opens: number; seconds: number | null };
-type PhoneStats = { longest: AppStat | null; most_opened: AppStat | null; veil_seconds: number; chat_seconds: number };
+type PhoneStats = { longest: AppStat | null; most_opened: AppStat | null; veil_seconds: number | null; chat_seconds: number | null };
 
 function duration(seconds: number | null | undefined) {
   if (seconds == null) return "—";

@@ -10,9 +10,9 @@ from threading import Thread
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from veil.life import life_metrics
 from veil.phone_activity import query_history
 from veil.server.mobile_gateway import create_server
-
 
 KEY = 'demo-' * 5
 LOCAL_KEY = 'local-' * 5
@@ -66,7 +66,7 @@ class FakeDesktop(BaseHTTPRequestHandler):
             elif self.path == '/api/mcp':
                 value = {'enabled': True, 'revision': 7, 'services': [
                     {'id': 'fixture', 'enabled': True, 'permission': 'ask',
-                     'status': 'connected', 'tools': ['fixture_tool'],
+                     'status': 'connected', 'tools': ['fixture_tool'], 'trusted_reads': {'fixture_tool': 'a' * 40},
                      'command': 'fixture_program', 'args': ['private_fixture'], 'cwd': None}
                 ]}
                 if self.server.observer:
@@ -185,7 +185,7 @@ class MobileLanTest(TestCase):
                 code, _, response = self.request(port, report, {'event': '已锁定'}, key=supplied)
                 self.assertEqual(code, 403)
                 self.assertIn(reason, json.loads(response)['error'])
-            with patch('veil.phone_activity.atomic_write_bytes', side_effect=PermissionError):
+            with patch('veil.phone_activity._save', side_effect=PermissionError):
                 self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 500)
             self.assertEqual(self.request(port, admin, key=key)[0], 403)
             self.assertEqual(self.request(port, '/api/send', {'text': 'test'}, key=key)[0], 403)
@@ -268,7 +268,7 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, report, {'event': '已锁定'}, key=key)[0], 403)
             self.assertEqual(calls, [])
             self.assertEqual(post({'action':'clear'})[0], 200)
-            self.assertEqual(post({'action':'stats'})[1]['stats']['veil_seconds'], 0)
+            self.assertIsNone(post({'action':'stats'})[1]['stats']['veil_seconds'])
             self.assertEqual(post({'action':'disable'})[0], 200)
             self.assertFalse(post(view(1, 'hidden'))[1]['ok'])
             self.assertIsNone(post({'action':'stats'})[1]['stats'])
@@ -381,140 +381,6 @@ class MobileLanTest(TestCase):
                 settings('disable')
                 self.assertFalse(settings('list')['rows'])
 
-    def test_multiline_health_snapshot_is_one_private_queryable_record(self):
-        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
-            root = Path(folder) / 'fixture'
-            admin, report = '/api/mobile/activity', '/api/mobile/report'
-            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
-            samples = '\n'.join(f'fictional interval {i}: Core' for i in range(29))
-            snapshot = '快照 睡眠\n' + samples
-            self.assertEqual(self.request(port, report, {'event': snapshot}, key='wrong')[0], 403)
-            self.assertEqual(self.request(port, report, {'event': snapshot}, key=key)[0], 200)
-            self.assertEqual(self.request(port, report, {'event': snapshot}, key=key)[0], 200)
-            self.assertEqual(self.request(port, report, {'event': '快照 步数 100'}, key=key)[0], 200)
-            rows = json.loads(self.request(port, admin)[2])['rows']
-            self.assertEqual(len(rows), 2)
-            self.assertNotIn('fictional interval', str(rows))
-            self.assertNotIn('fictional interval', query_history(root, {})[0])
-            index = query_history(root, {'topic': '睡眠'})[0]
-            self.assertIn('按日期展开详情', index)
-            self.assertNotIn('fictional interval', index)
-            details = query_history(root, {'topic': '睡眠', 'day': 'today'})[0]
-            self.assertIn('fictional interval 0: Core', details)
-            self.assertIn('fictional interval 28: Core', details)
-            self.assertNotIn('步数', details)
-            self.assertIn('100', query_history(root, {'topic': '步数', 'day': 'today'})[0])
-            self.assertEqual(self.request(port, report, {'event': '快照 睡眠 ' + 'x'*4097}, key=key)[0], 400)
-            self.assertEqual(self.request(port, report, {'event': '快照 睡眠 updated'}, key=key)[0], 200)
-            self.assertIn('updated', query_history(root, {'topic': '睡眠', 'day': 'today'})[0])
-            self.assertNotIn('fictional interval', query_history(root, {'topic': '睡眠', 'day': 'today'})[0])
-            self.assertEqual(len(json.loads(self.request(port, admin)[2])['rows']), 2)
-            self.assertEqual(calls, [])
-            self.assertEqual(self.request(port, admin, {'action': 'clear'})[0], 200)
-            self.assertNotIn('updated', query_history(root, {'topic': '睡眠', 'day': 'today'})[0])
-
-    def test_health_snapshot_date_index_only_expands_selected_day(self):
-        now = datetime(2026, 6, 12, 12)
-        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
-            root = Path(folder) / 'fixture'
-            admin, report = '/api/mobile/activity', '/api/mobile/report'
-            with patch('veil.phone_activity.time', **{'time.return_value': now.timestamp()}):
-                key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
-            for days in range(8, -1, -1):
-                when = now - timedelta(days=days)
-                with patch('veil.phone_activity.time', **{'time.return_value': when.timestamp()}):
-                    result = self.request(port, report, {'event': '快照 健康\n'
-                        f'今日步数：{days + 100}\n'
-                        '虚构测试阶段\n2026年6月1日 01:00→2026年6月1日 02:00 Core\n'
-                        '2026年6月1日 02:00→2026年6月1日 02:15 Awake'}, key=key)
-                    self.assertEqual(result[0], 200)
-                    self.assertEqual(self.request(port, report, {'event': '前台 测试'}, key=key)[0], 200)
-            with patch('veil.phone_activity.time', **{'time.return_value': now.timestamp()}):
-                index = query_history(root, {'topic': '健康'})[0]
-                self.assertIn('2026-06-06', index)
-                self.assertIn('2026-06-12', index)
-                self.assertNotIn('2026-06-05', index)
-                self.assertIn('已记录睡眠 1 小时', index)
-                self.assertNotIn('虚构测试阶段', index)
-                self.assertNotIn('01:00→', index)
-                detail = query_history(root, {'topic': '健康', 'day': '2026-06-08'})[0]
-                self.assertIn('虚构测试阶段', detail)
-                self.assertIn('104', detail)
-                self.assertNotIn('100', detail)
-                self.assertNotIn('虚构测试阶段', query_history(root, {})[0])
-                rows = json.loads(self.request(port, admin)[2])
-                self.assertEqual(len(rows['yesterday']), 2)
-                self.assertEqual(len(rows['rows']), 2)
-                self.assertEqual(calls, [])
-
-    def test_health_batch_keeps_each_topic_independently_queryable(self):
-        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
-            root = Path(folder) / 'fixture'
-            admin, report = '/api/mobile/activity', '/api/mobile/report'
-            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
-            payload = ('快照 睡眠\n睡眠心率：57–88 次/分\n虚构睡眠段\n'
-                       '快照 心率\n最近心率：72 次/分，测量时间 08:15\n'
-                       '快照 步数\n今日步数：1234')
-            self.assertEqual(self.request(port, report, {'event': payload}, key=key)[0], 200)
-            self.assertEqual(len(json.loads(self.request(port, admin)[2])['rows']), 3)
-            sleep = query_history(root, {'topic': '睡眠'})[0]
-            self.assertIn('睡眠心率：57–88', sleep)
-            self.assertNotIn('虚构睡眠段', sleep)
-            self.assertNotIn('1234', sleep)
-            self.assertIn('虚构睡眠段', query_history(root, {'topic': '睡眠', 'day': 'today'})[0])
-            heart = query_history(root, {'topic': '心率'})[0]
-            self.assertIn('最近心率：72', heart)
-            self.assertNotIn('57–88', heart)
-            self.assertIn('1234', query_history(root, {'topic': '步数'})[0])
-            self.assertNotIn('1234', query_history(root, {})[0])
-            self.assertEqual(calls, [])
-
-    def test_sleep_heart_range_excludes_awake_and_discards_raw_samples(self):
-        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
-            root = Path(folder) / 'fixture'
-            admin, report = '/api/mobile/activity', '/api/mobile/report'
-            key = json.loads(self.request(port, admin, {'action': 'pair'})[2])['key']
-            stages = ('快照 睡眠\n2026年6月1日 01:00→2026年6月1日 02:00 Core\n'
-                      '2026年6月1日 02:00→2026年6月1日 02:15 Awake\n'
-                      '2026年6月1日 02:15→2026年6月1日 03:00 Deep\n睡眠心率样本\n')
-            samples = ('2026年6月1日 01:10|61\n2026年6月1日 02:05|123\n'
-                       '2026年6月1日 02:23|79\n2026年6月1日 03:10|150')
-            self.assertEqual(self.request(port, report, {'event': stages + samples}, key=key)[0], 200)
-            index = query_history(root, {'topic': '睡眠'})[0]
-            self.assertIn('睡眠心率：61–79 次/分', index)
-            raw = (root / 'phone-activity.json').read_text(encoding='utf-8')
-            self.assertNotIn('|123', raw)
-            self.assertNotIn('|61', raw)
-            self.assertNotIn('睡眠心率样本', raw)
-            self.assertEqual(self.request(port, report, {'event': stages}, key=key)[0], 200)
-            self.assertIn('暂无可匹配的样本', query_history(root, {'topic': '睡眠'})[0])
-            self.assertNotIn('61–79', query_history(root, {'topic': '睡眠'})[0])
-            self.assertEqual(calls, [])
-
-    def test_shortcuts_lock_samples_are_not_app_exits(self):
-        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
-            root = Path(folder) / 'fixture'
-            key = json.loads(self.request(port, '/api/mobile/activity', {'action': 'pair'})[2])['key']
-
-            def send(event, **extra):
-                return self.request(port, '/api/mobile/report', dict(event=event, **extra), key=key)[0]
-
-            self.assertEqual(send('打开 相册', locked=False), 200)
-            self.assertEqual(send('离开 前台'), 200)
-            self.assertEqual(send('锁屏 否'), 200)
-            self.assertNotIn('已解锁', query_history(root, {'limit': 20})[0])
-            self.assertEqual(send('锁屏 True'), 200)
-            self.assertEqual(send(True), 200)
-            self.assertEqual(send('锁屏 未知'), 400)
-            self.assertEqual(send('打开 地图', locked='0'), 200)
-            self.assertEqual(send('锁屏 false'), 200)
-            rows = json.loads(self.request(port, '/api/mobile/activity')[2])['rows']
-            self.assertEqual([row['title'] for row in reversed(rows) if row['kind'] == '锁屏采样'],
-                             ['手机未锁定', '手机已锁定', '手机已解锁'])
-            self.assertIn('打开 地图', query_history(root, {'limit': 20})[0])
-            self.assertIn('手机已解锁', query_history(root, {})[0])
-            self.assertEqual(calls, [])
-
     def test_foreground_exit_before_and_after_a_new_launch(self):
         from veil.phone_activity import activity
 
@@ -526,7 +392,7 @@ class MobileLanTest(TestCase):
                 events = [(60, '打开 相册'), (40, '打开 地图'), (39.99, '离开 前台'),
                           (20, '离开 前台'), (19.99, '打开 邮件'), (6, '离开 前台'), (1, '离开 前台')]
                 report = '\n'.join(f'{(now-timedelta(seconds=sec)).isoformat()}|{item}' for sec, item in events)
-                activity(root, 'report', device='fixture', key=key, report=report)
+                activity(root, 'report', device='fixture', key=key, body={'event': report})
                 for name, duration in (('相册', '20 秒'), ('地图', '20 秒'), ('邮件', '13 秒')):
                     self.assertIn('按前台切换估算 ' + duration, query_history(root, {'app': name})[0])
                 self.assertIn('离开 前台', query_history(root, {'limit': 20})[0])
@@ -572,19 +438,20 @@ class MobileLanTest(TestCase):
             self.assertEqual(len(manage('list')['rows']), 131)
             self.assertNotEqual(manage('pair')['key'], key)
             self.assertEqual(self.request(port, report, {'event':'开始充电'}, key=key)[0], 403)
-            path = root / 'phone-activity.json'
-            path.write_text('{', encoding='utf8')
+            with life_metrics.database(root, write=True) as db:
+                life_metrics.save(db, 'phone', 'damaged')
             self.assertTrue(manage('list')['damaged'])
             self.assertFalse(manage('list')['rows'])
             self.assertEqual(manage('clear')['rows'], [])
-            self.assertFalse(path.exists())
+            self.assertFalse(life_metrics.paired(root))
             key = manage('pair')['key']
             send('打开 邮件', '离开 邮件', '打开 邮件')
             self.assertIn('未收到离开记录', query_history(root, {})[0])
-            path.write_text('{', encoding='utf8')
+            with life_metrics.database(root, write=True) as db:
+                life_metrics.save(db, 'phone', 'damaged')
             manage('disable')
             self.assertEqual(manage('clear')['rows'], [])
-            self.assertFalse(path.exists())
+            self.assertFalse(life_metrics.paired(root))
 
     @skipUnless(os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1', 'requires a local browser')
     def test_phone_pairing_survives_page_reload(self):
@@ -664,7 +531,8 @@ class MobileLanTest(TestCase):
                     and (response.request.post_data_json or {}).get('view') == 'chat') as observed:
                 page.goto(f'http://127.0.0.1:{port}/mobile/?view=chat&t={KEY}')
             self.assertEqual(observed.value.status, 200)
-            data = json.loads((Path(folder)/'fixture'/'phone-activity.json').read_text(encoding='utf-8'))
+            with life_metrics.database(Path(folder) / 'fixture') as db:
+                data = life_metrics.get(db, 'activity')
             self.assertIn('app', [row[1] for row in data['pwa']])
             self.assertIn('chat', [row[1] for row in data['pwa']])
             browser.close()
@@ -672,6 +540,7 @@ class MobileLanTest(TestCase):
     def test_phone_background_migration_is_read_only_and_role_bound(self):
         from base64 import b64encode
         from io import BytesIO
+
         from PIL import Image
 
         with TemporaryDirectory() as folder, self.phone(folder) as (port, _):
@@ -716,9 +585,10 @@ class MobileLanTest(TestCase):
             self.assertNotEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
             with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'peter')) as legacy:
                 self.assertEqual(self.request(legacy, asset, key=None)[2], self.request(port, '/mobile/assets/pep.png')[2])
+            import re
             from base64 import b64encode
             from io import BytesIO
-            import re
+
             from PIL import Image
 
             upload = '/api/mobile/notification-icon'
@@ -974,15 +844,18 @@ class MobileLanTest(TestCase):
             self.assertEqual(row['tools'], ['fixture_tool'])
             self.assertNotIn(b'private_fixture', raw)
             self.assertNotIn('command', row)
+            self.assertNotIn('trusted_reads', row)
             switch = {'id': 'fixture', 'enabled': False, 'permission': 'ask'}
             payload = {'enabled': True, 'revision': 7, 'services': [switch]}
             self.assertEqual(self.request(port, path, payload)[0], 200)
             forwarded = calls[-1][2]['services'][0]
             self.assertEqual(forwarded['args'], ['private_fixture'])
+            self.assertEqual(forwarded['trusted_reads'], {'fixture_tool': 'a' * 40})
             self.assertFalse(forwarded['enabled'])
             self.assertEqual(self.request(port, path, {**payload, 'revision': 6})[0], 409)
             for row in ({**switch, 'command': 'not_an_installed_program'},
                         {**switch, 'permission': 'direct'}, {**switch, 'direct_grant': True},
+                        {**switch, 'trusted_reads': {'fixture_tool': 'b' * 40}},
                         {**switch, 'id': 'new'}):
                 self.assertEqual(self.request(port, path, {**payload, 'services': [row]})[0], 400)
                 self.assertEqual(calls[-1][0], 'GET')

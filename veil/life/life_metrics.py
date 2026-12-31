@@ -5,24 +5,24 @@ import json
 import re
 import sqlite3
 from bisect import bisect_left, bisect_right
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
-from itertools import groupby
+from itertools import groupby, islice
 from operator import itemgetter
 from pathlib import Path
 from statistics import mean
 
 from veil.life.phone_health import (
+    TEXT_SOURCE,
     instant,
     merge_sleep,
     number,
     select_period,
-    snapshot_measurements,
     structured_sleep,
     valid_source,
 )
 
-DB_NAME = 'life-metrics.db'
+DB_NAME = 'footprints.db'
 NAMES = {'sleep': '睡眠', 'steps': '步数', 'heart': '心率', 'usage': '使用情况'}
 TOPICS = {**{v: k for k, v in NAMES.items()}, '屏幕使用时间': 'usage', 'App': 'usage', **{k: k for k in NAMES}}
 UNITS = {'sleep': 's', 'heart': 'bpm', 'steps': 'count', 'usage': 's'}
@@ -42,30 +42,28 @@ def day_of(text):
 @contextmanager
 def database(root, *, write=False):
     path = Path(root) / DB_NAME
-    if not write and (not path.is_file() or not path.stat().st_size):
+    if write:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    elif not path.is_file() or not path.stat().st_size:
         yield None
         return
     try:
         db = sqlite3.connect(path, timeout=5)
-    except sqlite3.Error as exc:
-        raise OSError('无法打开生活数据') from exc
-    db.row_factory = sqlite3.Row
-    try:
-        with db:
+        db.row_factory = sqlite3.Row
+        with closing(db), db:
             if write:
-                db.execute('CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)')
-                db.execute("""CREATE TABLE IF NOT EXISTS daily (
+                db.execute('PRAGMA secure_delete=ON')
+            db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+            if write and not db.execute('PRAGMA user_version').fetchone()[0]:
+                db.execute('CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)')
+                db.execute("""CREATE TABLE daily (
                     metric TEXT, day TEXT, source TEXT, version REAL, observed TEXT, received REAL,
                     complete INTEGER, body TEXT, segments TEXT, PRIMARY KEY(metric,day,source))""")
-                db.execute('CREATE TABLE IF NOT EXISTS excluded (metric TEXT, day TEXT, PRIMARY KEY(metric,day))')
-                db.execute('BEGIN IMMEDIATE')
-            else:
-                db.execute('BEGIN')
+                db.execute('CREATE INDEX settled_day ON daily(metric,day) WHERE complete=1')
+                db.execute('PRAGMA user_version=1')
             yield db
     except sqlite3.Error as exc:
         raise OSError('生活数据读写失败') from exc
-    finally:
-        db.close()
 
 
 def get(db, key, default=None):
@@ -78,6 +76,21 @@ def save(db, key, value):
     db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (key, json.dumps(value, ensure_ascii=False)))
 
 
+def binding(db):
+    phone = get(db, 'phone')
+    if phone is not None and (not isinstance(phone, dict) or not re.fullmatch('[0-9a-f]{32}', str(phone.get('nonce')))):
+        raise ValueError('手机配对记录损坏')
+    return phone or {}
+
+
+def paired(root):
+    try:
+        with database(root) as db:
+            return bool(binding(db))
+    except (OSError, ValueError):
+        return False
+
+
 def prefs(db):
     return {'enabled': [], 'paused': False, 'care': False, 'apps': False, 'sources': {}, **get(db, 'prefs', {})}
 
@@ -85,13 +98,6 @@ def prefs(db):
 def paused(root):
     with database(root) as db:
         return prefs(db)['paused']
-
-
-def prune(db, today):
-    db.execute(
-        'UPDATE daily SET segments=NULL WHERE metric=? AND segments IS NOT NULL AND day<?',
-        ('sleep', str(today - 6 * DAY)),
-    )
 
 
 def normalize(row, now):
@@ -118,15 +124,12 @@ def normalize(row, now):
             body['incomplete'] = '睡眠尚未结算'
         complete = complete and 'incomplete' not in body and bool(body)
     elif kind == 'steps':
-        if type(value) is not int or value < 0 or value > 10000000:
+        if type(value) is not int or not 0 <= value <= 10000000:
             raise ValueError('步数需要非负整数')
         body = {'count': value}
     else:
-        if (
-            not isinstance(value, dict)
-            or not value
-            or not value.keys() <= {'min', 'max', 'avg', 'latest', 'count', 'measured_at'}
-        ):
+        fields = {'min', 'max', 'avg', 'latest', 'count', 'measured_at'}
+        if not isinstance(value, dict) or not value.keys() <= fields:
             raise ValueError('心率请传日统计或最近一次测量')
         body = {
             k: number(v, ceiling=1000 if k != 'count' else 10000000, allow_zero=False)
@@ -140,97 +143,100 @@ def normalize(row, now):
             body['measured_at'] = measured.isoformat()
         if 'count' in value and type(value['count']) is not int:
             raise ValueError('心率样本数需要整数')
-        if not ('latest' in value or {'min', 'max'} <= value.keys()) or ('min' in value) != ('max' in value):
+        if ('min' in body) != ('max' in body) or not body.keys() & {'latest', 'min'}:
             raise ValueError('心率需要最近值或完整范围')
-        if 'min' in value and not value['min'] <= value.get('avg', value['min']) <= value['max']:
+        if 'min' in body and not all(
+            body['min'] <= body[k] <= body['max'] for k in body.keys() & {'min', 'avg', 'latest'}
+        ):
             raise ValueError('心率范围错误')
-    if kind in ('steps', 'heart'):
-        complete = complete and day < observed.date() and (kind == 'steps' or body is None or 'min' in body)
+        complete = complete and 'min' in body
+    if kind != 'sleep':
+        complete = complete and day < observed.date()
     return kind, day.isoformat(), source, observed, complete, body
 
 
-def allowed_date(settings, kind, day):
-    return day >= settings.get('from', {}).get(kind, '') or day in settings.get('restored', {}).get(kind, [])
+def excluded(settings, kind, day):
+    # A day override is either a deletion (None) or explicit permission at a given time.
+    days = settings.get('overrides', {}).get(kind, {})
+    return days[day] is None if day in days else day < settings.get('from', {}).get(kind, '')
 
 
-def excluded(db, settings, kind, day):
-    return not allowed_date(settings, kind, day) or (
-        db is not None
-        and db.execute('SELECT 1 FROM excluded WHERE metric=? AND day=?', (kind, day)).fetchone() is not None
-    )
-
-
-def _phone_stamp(d):
-    return f'{d.year:04}年{d.month:02}月{d.day:02}日 {d.hour:02}:{d.minute:02}'
-
-
-def _heart_excluded(db, settings, period):
+def _heart_excluded(settings, period):
     # A sleep range has no individual timestamps left. Keep it only if all its dates are allowed.
     first, last = day_of(period['start'][:10]), day_of(period['end'][:10])
-    return any(excluded(db, settings, 'heart', str(first + i * DAY)) for i in range((last - first).days + 1))
+    return any(excluded(settings, 'heart', str(first + i * DAY)) for i in range((last - first).days + 1))
 
 
 def upsert(db, settings, kind, day, source, observed, complete, body, now):
     def receipt(status, settled=False):
         return dict(metric=kind, day=day, status=status, complete=bool(settled))
 
-    if excluded(db, settings, kind, day):
+    if excluded(settings, kind, day):
         return receipt('excluded')
     if kind == 'sleep' and body:
         for period in body.get('choices', [body]):
             wake = period.get('end', day)[:10]
-            if 'sleep_hr' in period and ('heart' not in settings['enabled'] or _heart_excluded(db, settings, period)):
+            if 'sleep_hr' in period and ('heart' not in settings['enabled'] or _heart_excluded(settings, period)):
                 period.pop('sleep_hr', None)
             if wake == day:
                 continue
-            if excluded(db, settings, 'sleep', wake):
+            if excluded(settings, 'sleep', wake):
                 return receipt('excluded')
-            prior = db.execute(
-                "SELECT body FROM daily WHERE metric='sleep' AND day=? AND source=?", (wake, source)
+            selected = db.execute(
+                """SELECT 1 FROM daily WHERE metric='sleep' AND day=? AND source=?
+                   AND json_extract(body,'$.batch_day')=? AND json_extract(body,'$.start')=?
+                   AND json_extract(body,'$.end')=? AND json_extract(body,'$.seconds')=?""",
+                (wake, source, day, period['start'], period['end'], period['seconds']),
             ).fetchone()
-            if prior and prior[0]:
-                selected = json.loads(prior[0])
-                if selected.get('batch_day') == day and all(
-                    selected[k] == period[k] for k in ('start', 'end', 'seconds')
-                ):
-                    day = wake
-                    return receipt('duplicate', True)
+            if selected:
+                day = wake
+                return receipt('duplicate', True)
     key = kind, day, source
-    previous = db.execute('SELECT * FROM daily WHERE metric=? AND day=? AND source=?', key).fetchone()
+    previous = dict(db.execute('SELECT * FROM daily WHERE metric=? AND day=? AND source=?', key).fetchone() or ())
+    old = json.loads(previous['body']) if previous.get('body') and kind in ('heart', 'sleep') else {}
     version = observed.timestamp()
-    segments = body.pop('segments', None) if body else None
-    if day < str(datetime.fromtimestamp(now).date() - 6 * DAY):
-        segments = None
-    if previous:
-        if version < previous['version']:
-            return receipt('older', previous['complete'])
-        if kind == 'heart' and previous['body'] and body and 'min' in body and 'latest' not in body:
-            sample = json.loads(previous['body'])
-            if sample.get('measured_at') and body['min'] <= sample['latest'] <= body['max']:
-                body.update(latest=sample['latest'], measured_at=sample['measured_at'])
-        if kind == 'sleep' and previous['body'] and body and (complete or 'choices' in body):
-            merged = merge_sleep(
-                json.loads(previous['body']),
-                json.loads(previous['segments'] or 'null'),
-                body,
-                segments,
-                legacy=source == 'legacy',
-            )
-            if merged is None:
-                return receipt('older', True)
-            body, segments = merged
-            complete = 'end' in body
-        if body is not None and previous['complete'] and not complete and 'choices' not in body:
-            return receipt('partial', True)
+    segments = (body or {}).pop('segments', None)
+    same_version = version == previous.get('version')
+    if kind == 'heart' and old and body and ('measured_at' in old or 'measured_at' in body):
+        # Measurement time orders points. Upload time only orders the daily range.
+        prior = instant(old['measured_at']) if 'measured_at' in old else None
+        sample = instant(body['measured_at']) if 'measured_at' in body else None
+        if prior and sample == prior and old['latest'] != body['latest']:
+            raise ValueError('同一测量时间心率不同')
+        point = body if sample and (not prior or sample > prior) else old
+        if 'min' not in body and point is old:
+            return receipt('duplicate' if sample == prior else 'older', previous['complete'])
+        if 'min' in old and ('min' not in body or version < previous['version'] or complete < previous['complete']):
+            if point is old:
+                return receipt('older', previous['complete'])
+            body, complete = old, previous['complete']
+            observed, version = instant(previous['observed']), previous['version']
+        if 'min' in body and not body['min'] <= point['latest'] <= body['max']:
+            raise ValueError('最近心率与范围冲突，请同步全天范围')
+        body.update(latest=point['latest'], measured_at=point['measured_at'])
+        same_version = same_version and 'min' in old and (
+            complete != previous['complete'] or any(body.get(k) != old.get(k) for k in ('min', 'max', 'avg', 'count'))
+        )
+    elif previous and version < previous['version']:
+        return receipt('older', previous['complete'])
+    if kind == 'sleep' and body and (complete or 'choices' in body):
+        prior = previous.get('segments')
+        merged = merge_sleep(old, prior and json.loads(prior), body, segments)
+        if merged is None:
+            return receipt('older', True)
+        body, segments = merged
+        complete = 'end' in body
+    if previous.get('complete') and body is not None and not complete and kind != 'usage' and 'choices' not in body:
+        return receipt('partial', True)
     content = json.dumps(body, ensure_ascii=False, sort_keys=True) if body is not None else None
-    detail = json.dumps(segments) if segments else None
+    detail = json.dumps(segments) if segments and day >= str(datetime.fromtimestamp(now).date() - 6 * DAY) else None
     if previous:
-        same = content == previous['body'] and complete == previous['complete'] and detail == previous['segments']
-        if same and (source == 'legacy' or kind == 'usage' or version == previous['version']):
+        same = (content, complete, detail) == (previous['body'], previous['complete'], previous['segments'])
+        if same and (source == TEXT_SOURCE or kind == 'usage' or version == previous['version']):
             return receipt('duplicate', complete and body)
-        # The old Shortcut timestamps single samples to the minute, without a revision number.
-        provisional = source == 'legacy' and body and ('choices' in body or body.get('unverified'))
-        if version == previous['version'] and kind != 'usage' and not provisional:
+        # Text uploads timestamp single samples to the minute, without a revision number.
+        provisional = source == TEXT_SOURCE and body and ('choices' in body or body.get('unverified'))
+        if same_version and kind != 'usage' and not provisional:
             raise ValueError(f'{day} 同一采集版本内容不同')
     db.execute(
         'INSERT OR REPLACE INTO daily VALUES (?,?,?,?,?,?,?,?,?)',
@@ -239,67 +245,44 @@ def upsert(db, settings, kind, day, source, observed, complete, body, now):
     return receipt('updated' if previous else 'added', complete and body)
 
 
-def import_snapshots(db, settings, events, now, *, parsed=None):
-    """Consume authorized measurements once. Keep other snapshots in the short-term file."""
+SNAPSHOTS = {'睡眠': ('sleep',), '步数': ('steps',), '心率': ('heart',), '心率步数': ('steps', 'heart'), '健康': ('sleep', 'steps', 'heart')}
+
+
+def import_snapshots(db, settings, events, now):
+    """Move only authorized facts out of short storage. Never reparse a display string."""
     kept, accepted = [], []
-    topics = {'睡眠': ('sleep',), '步数': ('steps',), '心率': ('heart',), '心率步数': ('steps', 'heart'), '健康': NAMES}
-    for index, (at, kind, value) in enumerate(events):
-        label, _, content = value.partition(' ')
-        if kind != '快照' or label not in topics:
-            kept.append((at, kind, value))
+    for event in events:
+        at, kind, value = event
+        if kind != '快照' or value[0] not in SNAPSHOTS:
+            kept.append(event)
             continue
-        try:
-            items = list(snapshot_measurements(label, content, at, parsed.get(index) if parsed else None))
-        except (ValueError, OverflowError):
-            if parsed is not None:
-                raise
-            # An old free-text snapshot must not prevent pairing, opt-in or deletion.
-            items = []
-        if not items:
-            day = str(datetime.fromtimestamp(at).date())
-            if not any(excluded(db, settings, k, day) for k in topics[label]):
-                kept.append((at, kind, value))
-            continue
-        pending_steps = []
-        for metric, day, source, measured, complete, body in items:
-            if metric in settings['enabled']:
-                accepted.append(upsert(db, settings, metric, day, source, measured, complete, body, now))
-            elif excluded(db, settings, metric, day):
+        label, items, content = value
+        day = str(datetime.fromtimestamp(at).date())
+        if any(excluded(settings, k, day) for k in SNAPSHOTS[label]):
+            content = ''
+        pending = []
+        redact = label == '睡眠' and not items and excluded(settings, 'heart', day)
+        for item in items:
+            metric, day, source, measured, complete, body = item
+            # The mixed Health snapshot has never authorized long-term sleep import.
+            if metric in settings['enabled'] and not (label == '健康' and metric == 'sleep'):
+                accepted.append(upsert(db, settings, metric, day, source, instant(measured), complete, body, now))
+                continue
+            if excluded(settings, metric, day):
                 accepted.append(dict(metric=metric, day=day, status='excluded', complete=False))
-            elif metric == 'sleep':
-                if any(_heart_excluded(db, settings, p) for p in body.get('choices', [body])):
-                    content = '；'.join(v for v in content.split('；') if not v.strip().startswith('睡眠心率'))
-                if not any(excluded(db, settings, 'sleep', v['end'][:10]) for v in body.get('choices', [])):
-                    kept.append((at, kind, label + ' ' + content))
-            elif metric == 'heart':
-                kept.append((at, kind, f'心率 心率时间：{_phone_stamp(measured)}；心率：{body["latest"]:g}'))
-            else:
-                pending_steps.append((day, source, measured, body['count']))
-        if pending_steps:
-            days, source, measured, counts = zip(*pending_steps)
-            head = '' if source[0] == 'legacy' else f'日结来源：{source[0]}；采集时间：{_phone_stamp(measured[0])}；'
-            stamps = [
-                _phone_stamp(d if str(d.date()) == day else datetime.fromisoformat(day))
-                for day, d in zip(days, measured)
-            ]
-            kept.append((at, kind, f'{label} {head}步数日期：{"；".join(stamps)}；步数：{"；".join(map(str, counts))}'))
+                continue
+            if metric == 'sleep':
+                for period in body.get('choices', [body]):
+                    if _heart_excluded(settings, period):
+                        period.pop('sleep_hr', None)
+                        redact = True
+            pending.append(item)
+        if redact:
+            content = '；'.join(v for v in content.split('；') if not v.strip().startswith('睡眠心率'))
+        if pending or not items and content:
+            kept.append((at, kind, (label, pending, content if len(pending) == len(items) else '')))
     events[:] = kept
     return accepted
-
-
-def recent_snapshots(directory, today):
-    with database(directory) as db:
-        if db is None:
-            return []
-        rows = db.execute(
-            """SELECT day,metric,MAX(observed) FROM daily WHERE metric IN ('heart','steps','sleep') AND body IS NOT NULL
-                           AND day BETWEEN ? AND ? GROUP BY day,metric ORDER BY day""",
-            (str(today - 6 * DAY), str(today)),
-        )
-        return [
-            (datetime.combine(day_of(day), instant(at).astimezone().time()).timestamp(), '快照', NAMES[metric])
-            for day, metric, at in rows
-        ]
 
 
 def ingest(db, settings, rows, now):
@@ -322,8 +305,7 @@ def ingest(db, settings, rows, now):
     return result
 
 
-def _dates(db, settings, kind, source, today, request):
-    automatic = not request.keys() & {'date_from', 'date_to'}
+def _dates(db, settings, kind, today, request, automatic):
     end = today - DAY if automatic and kind != 'sleep' else day_of(request.get('date_to', str(today)))
     refresh = today - 3 * DAY if automatic and request['metric'] == 'daily' else end - 2 * DAY
     restored = set()
@@ -331,21 +313,20 @@ def _dates(db, settings, kind, source, today, request):
         start = day_of(settings.get('since', {}).get(kind, str(today - 29 * DAY)))
         if request['metric'] == 'daily':
             start = min(start, refresh)
-        restored.update(d for d in settings.get('restored', {}).get(kind, []) if d <= str(end))
+        restored.update(d for d, at in settings.get('overrides', {}).get(kind, {}).items() if at and d <= str(end))
     else:
         start = day_of(request.get('date_from', str(end - 29 * DAY)))
         if start > end or end > today or (end - start).days > 365:
             raise ValueError('请分年补录')
     dates = {str(start + i * DAY) for i in range((end - start).days + 1)} | restored
-    dates.difference_update(r[0] for r in db.execute('SELECT day FROM excluded WHERE metric=?', (kind,)))
     dates.difference_update(
         r[0]
         for r in db.execute(
             'SELECT day FROM daily WHERE metric=? AND source=? AND day>=? AND day<? AND (complete OR body IS NULL)',
-            (kind, source, min(dates, default=str(start)), str(refresh)),
+            (kind, request['source'], min(dates, default=str(start)), str(refresh)),
         )
     )
-    return sorted(d for d in dates if allowed_date(settings, kind, d))
+    return sorted(d for d in dates if not excluded(settings, kind, d))
 
 
 def _daily_job(day, kind, source, now):
@@ -358,75 +339,66 @@ def _daily_job(day, kind, source, now):
     )
 
 
-def sync_plan(root, request, now):
+def sync_plan(db, settings, request, now):
     """Refresh recent days first. Rotate older gaps so one missing night cannot starve later dates."""
     if not isinstance(request, dict) or not valid_source(request.get('source')):
         raise ValueError('需要同步来源')
     kind, source, today = request.get('metric'), request['source'], now.date()
-    automatic = kind == 'daily' and not request.keys() & {'date_from', 'date_to'}
-    with database(root, write=automatic) as db:
-        settings = prefs(db)
-        enabled = set(settings['enabled']) - {'usage'}
-        if settings['paused'] or not enabled or kind not in ('daily', *enabled):
-            raise ValueError('未开启该指标')
-        if kind != 'daily':
-            return {'dates': _dates(db, settings, kind, source, today, request)}
-        dates = sorted(
-            (day, metric)
-            for metric in enabled
-            for day in _dates(db, settings, metric, source, today, request)
-            if metric == 'sleep' or day < str(today)
-        )
-        if automatic and len(dates) > DAILY_BATCH:
-            cut = bisect_left(dates, (str(today - 3 * DAY),))
-            older, recent = dates[:cut], dates[cut:]
-            cursor = bisect_right(older, tuple(get(db, 'backfill', [])))
-            page = (older[cursor:] + older[:cursor])[: DAILY_BATCH - len(recent)]
-            save(db, 'backfill', page[-1])
-            batch = [*reversed(recent), *page]
-        else:
-            batch = reversed(dates)
-        return {'jobs': [_daily_job(day, metric, source, now) for day, metric in batch]}
+    automatic = not request.keys() & {'date_from', 'date_to'}
+    enabled = set(settings['enabled']) - {'usage'}
+    if not enabled or kind not in ('daily', *enabled):
+        raise ValueError('未开启该指标')
+    if kind != 'daily':
+        return {'dates': _dates(db, settings, kind, today, request, automatic)}
+    dates = sorted(
+        (day, metric)
+        for metric in enabled
+        for day in _dates(db, settings, metric, today, request, automatic)
+        if metric == 'sleep' or day < str(today)
+    )
+    if automatic and len(dates) > DAILY_BATCH:
+        cut = bisect_left(dates, (str(today - 3 * DAY),))
+        older, recent = dates[:cut], dates[cut:]
+        cursor = bisect_right(older, tuple(get(db, 'backfill', [])))
+        page = (older[cursor:] + older[:cursor])[: DAILY_BATCH - len(recent)]
+        save(db, 'backfill', page[-1])
+        batch = [*reversed(recent), *page]
+    else:
+        batch = reversed(dates)
+    return {'jobs': [_daily_job(day, metric, source, now) for day, metric in batch]}
 
 
-def records(db, kind, start, end, settings, *, detail=False):
+def records(db, kind, start, end, settings, *, detail=False, received=False):
     """Resolve one day at a time, newest first, including when a caller only needs the latest day."""
-    if db is None:
-        return
-    changes = sorted(settings['sources'].get(kind, {}).items())
+    sources = settings['sources'].get(kind, {})
+    changes = sorted(sources)
     cursor = db.execute(
-        """SELECT day,source,complete,observed,body,CASE WHEN ? THEN segments END AS segments
+        """SELECT day,source,complete,observed,received,body,CASE WHEN ? THEN segments END AS segments
            FROM daily WHERE metric=? AND day BETWEEN ? AND ? AND body IS NOT NULL ORDER BY day DESC,source""",
         (detail, kind, str(start), str(end)),
     )
     for day, candidates in groupby(cursor, itemgetter('day')):
-        candidates = list(candidates)
-        while changes and changes[-1][0] > day:
-            changes.pop()
-        chosen = changes[-1][1] if changes else None
-        if chosen:
-            eligible = [r for r in candidates if r['source'] == chosen]
+        candidates = {r['source']: r for r in candidates}
+        if pos := bisect_right(changes, day):
+            chosen = sources[changes[pos - 1]]
+            eligible = {chosen: candidates[chosen]} if chosen in candidates else {}
         else:
-            # A provisional reading must not hide a settled day, in either upload order.
-            eligible = (
-                [r for r in candidates if r['complete']]
-                or [r for r in candidates if r['source'] != 'legacy']
-                or candidates
-            )
-            # The automatic import may repeat the same night from the old Shortcut,
-            # with different confirmation metadata or optional heart-rate samples.
-            if kind == 'sleep' and len(eligible) == 2 and any(r['source'] == 'legacy' for r in eligible):
-                bodies = [json.loads(r['body']) for r in eligible]
-                for body in bodies:
-                    body.pop('confirmed', None)
-                    body.pop('sleep_hr', None)
-                    if body.get('nap_seconds') == 0:
-                        body.pop('nap_seconds')
-                if bodies[0] == bodies[1]:
-                    eligible = [r for r in eligible if r['source'] != 'legacy']
-        result = dict(day=day, complete=False, sources=[r['source'] for r in eligible])
+            # Prefer complete days, then structured readings over provisional text.
+            eligible = {k: r for k, r in candidates.items() if r['complete']}
+            if not eligible:
+                eligible = {k: r for k, r in candidates.items() if k != TEXT_SOURCE} or candidates
+            if kind == 'sleep' and len(eligible) == 2 and TEXT_SOURCE in eligible:
+                # Confirmation and optional pulse data do not change the recorded night.
+                left, right = (json.loads(r['body']) for r in eligible.values())
+                for facts in (left, right):
+                    facts.pop('confirmed', None)
+                    facts.pop('sleep_hr', None)
+                    facts.setdefault('nap_seconds', 0)
+                if left == right:
+                    del eligible[TEXT_SOURCE]
+        result = dict(day=day, complete=False, sources=list(eligible))
         if len(eligible) == 1:
-            row = eligible[0]
+            row = next(iter(eligible.values()))
             result.update(json.loads(row['body']), complete=bool(row['complete']), observed_at=row['observed'])
             if kind == 'usage' and not settings['apps']:
                 result.pop('apps', None)
@@ -440,32 +412,44 @@ def records(db, kind, start, end, settings, *, detail=False):
                         and instant(result['start']) <= instant(p[0])
                         and instant(p[1]) <= instant(result['end'])
                     ]
-                if not result.get('confirmed') or any(p[1] == result['end'] for p in parts):
+                if not result.get('confirmed') or (
+                    any(p[0] == result['start'] for p in parts) and any(p[1] == result['end'] for p in parts)
+                ):
                     result['segments'] = parts
         else:
             result['incomplete'] = '来源冲突' if eligible else '所选来源无记录'
         if len(candidates) > 1 or not eligible:
-            result['available_sources'] = [r['source'] for r in candidates]
+            result['available_sources'] = list(candidates)
+        if received:
+            result['received'] = max(r['received'] for r in (eligible or candidates).values())
         yield result
 
 
+def find_complete(db, kind, start, end, settings, *, goal=None):
+    """Find the latest complete day, or any night meeting the agreed goal. Resolve sources before accepting."""
+    days = db.execute(
+        """SELECT DISTINCT day FROM daily WHERE metric=? AND complete=1 AND day BETWEEN ? AND ?
+           AND body IS NOT NULL AND (? IS NULL OR json_extract(body,'$.seconds')>=?) ORDER BY day DESC""",
+        (kind, str(start), str(end), goal, goal),
+    )
+    for day, in days:
+        row = next(records(db, kind, day, day, settings))
+        if row['complete'] and (goal is None or row['seconds'] >= goal):
+            return row
+    return None
+
+
 def sleep_end(db, today):
-    # Until the morning report arrives the last recorded night is yesterday.
-    if db is not None:
-        row = db.execute(
-            "SELECT MAX(day) FROM daily WHERE metric='sleep' AND body IS NOT NULL AND day>=? AND day<=?",
-            (str(today - DAY), str(today)),
-        ).fetchone()
-        if row[0]:
-            return day_of(row[0])
-    return today
+    # Without a report today, anchor on yesterday only when it actually has evidence.
+    yesterday = today - DAY
+    row = db.execute("SELECT MAX(day) FROM daily WHERE metric='sleep' AND body IS NOT NULL AND day BETWEEN ? AND ?",
+                     (str(yesterday), str(today))).fetchone()
+    return yesterday if row[0] == str(yesterday) else today
 
 
 def streak(rows, end, settings):
     count = 0
     for row in rows:
-        if row['day'] > str(end):
-            continue
         if row['day'] != str(end) or not row['complete'] or row['seconds'] >= (goal_for(settings, row['day']) or 0):
             break
         count += 1
@@ -475,7 +459,7 @@ def streak(rows, end, settings):
 
 def period_bounds(args, today):
     period = args.get('period')
-    if 'date_from' in args or 'date_to' in args:
+    if args.keys() & {'date_from', 'date_to'}:
         if 'period' in args:
             raise ValueError('日期范围与 period 不能同时使用')
         start, end = day_of(args.get('date_from')), day_of(args.get('date_to'))
@@ -522,60 +506,61 @@ def aggregate(rows, kind, start, end, settings, app=None):
     valid = [v for v in rows if v['complete']]
     dates = {r['day'] for r in valid}
     span = (end - start).days + 1
-    missing = [str(start + i * DAY) for i in range(span) if str(start + i * DAY) not in dates]
+    calendar_days = (str(start + i * DAY) for i in range(span))
     result = dict(
         start=str(start),
         end=str(end),
         days=span,
         valid=len(valid),
         unit=UNITS[kind],
-        missing=missing[:31],
-        missing_count=len(missing),
+        missing=list(islice((d for d in calendar_days if d not in dates), 31)),
+        missing_count=span - len(valid),
         sources=sorted({s for r in rows for s in r['sources']}),
         latest=max((r['observed_at'] for r in rows if 'observed_at' in r), key=instant, default=None),
     )
-    if kind == 'heart':
-        sample = max((r for r in rows if 'latest' in r), key=lambda r: r['day'], default=None)
-        if sample:
-            result['last_sample'] = dict(
-                bpm=sample['latest'],
-                day=sample['day'],
-                measured_at=sample.get('measured_at'),
-                sources=sample['sources'],
-            )
+    if kind == 'heart' and (sample := next((r for r in rows if 'latest' in r), None)):
+        result['last_sample'] = dict(
+            bpm=sample['latest'], day=sample['day'], measured_at=sample.get('measured_at'), sources=sample['sources']
+        )
     if not valid:
         return result
     if kind == 'sleep':
         nights = [r for r in valid if 'awakenings' in r]
         result['awakening_nights'] = len(nights)
         if nights:
+            wakes = sum(r['awakenings'] for r in nights)
             result.update(
-                awakenings=sum(r['awakenings'] for r in nights),
-                mean_awakenings=round(mean(r['awakenings'] for r in nights), 2),
+                awakenings=wakes,
+                mean_awakenings=round(wakes / len(nights), 2),
                 mean_awake_seconds=round(mean(r['night_awake'] for r in nights)),
                 longest_awake_seconds=max(r['longest_awake'] for r in nights),
             )
-        times = [bedtime(r) for r in valid]
-        goals = [(r, goal_for(settings, r['day'])) for r in valid]
+        times = list(map(bedtime, valid))
+        total = sum(r['seconds'] for r in valid)
+        goals = [(r['seconds'], g) for r in valid if (g := goal_for(settings, r['day']))]
         result.update(
-            mean_seconds=round(mean(r['seconds'] for r in valid)),
-            total_seconds=sum(r['seconds'] for r in valid),
+            mean_seconds=round(total / len(valid)),
+            total_seconds=total,
             mean_bedtime=as_clock(mean(times)) if max(times) - min(times) < 720 else None,
             goal_seconds=goal_for(settings, str(end)),
-            goal_nights=sum(bool(g) for _, g in goals),
-            below=sum(r['seconds'] < g for r, g in goals if g),
+            goal_nights=len(goals),
+            below=sum(seconds < goal for seconds, goal in goals),
             streak=streak(rows, end, settings),
         )
     if kind == 'steps':
-        result.update(total=sum(r['count'] for r in valid), mean=round(mean(r['count'] for r in valid), 1))
+        total = sum(r['count'] for r in valid)
+        result.update(total=total, mean=round(total / len(valid), 1))
     if kind == 'heart':
         result.update(min=min(r['min'] for r in valid), max=max(r['max'] for r in valid))
-        if all('avg' in r and 'count' in r for r in valid):
-            result['avg'] = round(sum(r['avg'] * r['count'] for r in valid) / sum(r['count'] for r in valid), 1)
+        if all({'avg', 'count'} <= r.keys() for r in valid):
+            total = sum(r['avg'] * r['count'] for r in valid)
+            result['avg'] = round(total / sum(r['count'] for r in valid), 1)
     if kind == 'usage':
+        covered = [r for r in valid if r['veil_seconds'] is not None]
         result.update(
-            veil_seconds=sum(r['veil_seconds'] for r in valid),
-            chat_seconds=sum(r['chat_seconds'] for r in valid),
+            pwa_days=len(covered),
+            veil_seconds=sum(r['veil_seconds'] for r in covered) if covered else None,
+            chat_seconds=sum(r['chat_seconds'] for r in covered) if covered else None,
             recorded_seconds=sum(r['recorded_seconds'] for r in valid),
             basis='仅已记录的完整区间，非系统屏幕时间',
         )
@@ -590,14 +575,16 @@ def aggregate(rows, kind, start, end, settings, app=None):
                 covered_days=len(covered),
                 days=len(found),
                 opens=sum(a['opens'] for a in found),
-                seconds=sum(a['seconds'] or 0 for a in found) if any(a['seconds'] is not None for a in found) else None,
+                seconds=sum(a['seconds'] for a in found if a['seconds'] is not None) or None,
             )
     return result
 
 
-def summary(root, args, today, *, mobile=False):
-    with database(root) as db:
-        return report(db, prefs(db), args, today, mobile=mobile)
+def page(args, default):
+    offset, limit = args.get('offset', 0), args.get('limit', default)
+    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError('请选择非负偏移量和 1–20 条记录。')
+    return offset, limit
 
 
 def report(db, settings, args, today, *, mobile):
@@ -608,48 +595,42 @@ def report(db, settings, args, today, *, mobile):
     app = args.get('app')
     if app and (kind != 'usage' or not isinstance(app, str) or len(app) > 48):
         raise ValueError('仅使用情况可以指定 App')
-    limit, offset = args.get('limit', 7), args.get('offset', 0)
-    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 20:
-        raise ValueError('分页无效')
+    offset, limit = page(args, 7)
     rolling = not args.keys() & {'date_from', 'date_to'} and args.get('period') in (None, '7d', '30d')
     anchor = sleep_end(db, today) if kind == 'sleep' and rolling else today
     start, end, before, until = period_bounds(args, anchor)
     detail = kind == 'sleep' and start == end and start >= today - 6 * DAY
     rows = list(records(db, kind, start, end, settings, detail=detail))
     current = aggregate(rows, kind, start, end, settings, app)
-    prev = list(records(db, kind, before, until, settings))
-    prior = aggregate(prev, kind, before, until, settings, app)
+    prior = aggregate(list(records(db, kind, before, until, settings)), kind, before, until, settings, app)
     out = dict(metric=kind, current=current, previous=prior)
-    if kind == 'usage' or args.get('compare') in ('usage', '使用情况'):
-        out['usage_tracking'] = dict(
-            enabled='usage' in settings['enabled'],
-            paused=settings['paused'],
+    out['sync'] = dict(enabled=kind in settings['enabled'], paused=settings['paused'])
+    compare = args.get('compare')
+    if kind == 'usage' or compare in ('usage', '使用情况'):
+        tracking = out['sync']
+        if kind != 'usage':
+            tracking = out['usage_tracking'] = dict(enabled='usage' in settings['enabled'], paused=settings['paused'])
+        tracking.update(
             since=settings.get('since', {}).get('usage'),
             basis='只统计已结算日，今天未结算。今昨的短期明细另查 view=stats，不自动补存开启前的记录。',
         )
-    if mobile:
-        recent = records(db, kind, '', today, settings)
-        latest = next((row['day'] for row in recent if row['complete']), None)
-        out['sync'] = dict(
-            attempted_at=get(db, 'attempt:' + kind),
-            accepted_at=get(db, 'sync:' + kind),
-            last_complete=latest,
-            error=get(db, 'error:' + kind),
-        )
-    compare = args.get('compare')
+    issues = {r['day']: r['incomplete'] for r in rows if r.get('incomplete') and r['day'] in current['missing']}
+    if issues:
+        out['sync']['issues'] = issues
+    latest = find_complete(db, kind, '', today, settings)
+    out['sync'].update(get(db, 'sync:' + kind, {}), last_complete=latest and latest['day'])
     if compare is not None:
         if kind != 'sleep' or compare not in ('usage', 'steps', '使用情况', '步数'):
             raise ValueError('睡眠可对照步数或使用情况')
         other = TOPICS[compare]
         # Compare sleep ending on day D with activity before sleep, not after waking.
-        values = {r['day']: r for r in records(db, other, start - DAY, end - DAY, settings)}
+        values = {r['day']: r for r in records(db, other, start - DAY, end - DAY, settings) if r['complete']}
         pairs = []
         field = 'count' if other == 'steps' else 'recorded_seconds'
         for row in rows:
             day = row['day']
             prior_day = str(day_of(day) - DAY)
-            value = values.get(prior_day)
-            if row['complete'] and value and value['complete']:
+            if row['complete'] and (value := values.get(prior_day)):
                 pairs.append([day, row['seconds'], prior_day, value[field], as_clock(bedtime(row))])
         out['overlap'] = dict(
             metric=other,
@@ -658,7 +639,7 @@ def report(db, settings, args, today, *, mobile):
             basis='醒来日、睡眠秒、前一日、前一日值、入睡时间。仅含双方都有完整记录的日期。',
             pairs=pairs[offset : offset + limit],
         )
-    if mobile or 'limit' in args or 'offset' in args or start == end:
+    if mobile or args.keys() & {'limit', 'offset'} or start == end:
         out['rows'] = rows[offset : offset + limit]
         if offset + limit < len(rows):
             out['next_offset'] = offset + limit
@@ -681,13 +662,11 @@ def confirm_sleep(db, body, today):
     wake = selected['end'][:10]
     if (
         wake > str(today)
-        or excluded(db, settings, 'sleep', wake)
+        or excluded(settings, 'sleep', wake)
         or wake != day
         and db.execute("SELECT 1 FROM daily WHERE metric='sleep' AND day=?", (wake,)).fetchone()
     ):
         raise ValueError('醒来日已有记录或已排除，请先核对')
-    if _heart_excluded(db, settings, selected):
-        selected.pop('sleep_hr', None)
     if wake != day:
         selected['batch_day'] = day
     db.execute(
@@ -697,10 +676,12 @@ def confirm_sleep(db, body, today):
     return {'ok': True, 'day': wake}
 
 
-def configure(db, s, body, today):
+def configure(db, s, body, now):
+    today = datetime.fromtimestamp(now).date()
     action = body['action']
     kind = body.get('metric')
     if action == 'metrics_settings':
+        previous = s['apps'] if 'usage' in s['enabled'] else None
         for key in ('care', 'paused', 'apps'):
             if key in body:
                 if type(body[key]) is not bool:
@@ -710,23 +691,25 @@ def configure(db, s, body, today):
             keys = body['enabled']
             if not isinstance(keys, list) or any(not isinstance(k, str) or k not in NAMES for k in keys):
                 raise ValueError('请选择有效指标')
-            if 'usage' in keys and 'usage' not in s['enabled']:
-                limits = s.setdefault('from', {})
-                limits['usage'] = max(limits.get('usage', ''), str(today))
             for metric in set(keys) - set(s['enabled']):
                 s.setdefault('since', {}).setdefault(metric, str(today))
             s['enabled'] = sorted(set(keys))
+        current = s['apps'] if 'usage' in s['enabled'] else None
+        if current != previous:
+            windows = s.setdefault('usage_windows', [])
+            cutoff = datetime.combine(today - DAY, datetime.min.time()).timestamp()
+            windows[:] = [w for w in windows if w[1] is None or w[1] > cutoff]
+            if previous is not None:
+                windows[-1][1] = now
+            if current is not None:
+                windows.append([now, None, current])
         if 'source' in body:
             source = body['source']
-            if not isinstance(kind, str) or kind not in NAMES or not valid_source(source, allow_legacy=True):
+            if not isinstance(kind, str) or kind not in NAMES or not isinstance(source, str):
                 raise ValueError('数据来源无效')
             since = day_of(body.get('day', str(today)))
-            if (
-                since > today
-                or not db.execute(
-                    'SELECT 1 FROM daily WHERE metric=? AND source=? AND body IS NOT NULL LIMIT 1', (kind, source)
-                ).fetchone()
-            ):
+            known = 'SELECT 1 FROM daily WHERE metric=? AND source=? AND body IS NOT NULL LIMIT 1'
+            if since > today or not db.execute(known, (kind, source)).fetchone():
                 raise ValueError('请选择已有来源和生效日期')
             s['sources'].setdefault(kind, {})[str(since)] = source
     elif action in ('metrics_delete', 'metrics_restore'):
@@ -736,61 +719,53 @@ def configure(db, s, body, today):
         if 'day' in body:
             if day_of(day) > today:
                 raise ValueError('日期无效')
-            exceptions = s.setdefault('restored', {}).setdefault(kind, [])
-            if action == 'metrics_delete':
-                if day in exceptions:
-                    exceptions.remove(day)
+            days = s.setdefault('overrides', {}).setdefault(kind, {})
+            days[day] = now if action == 'metrics_restore' else None
+            if days[day] is None:
                 db.execute('DELETE FROM daily WHERE metric=? AND day=?', (kind, day))
-                db.execute('INSERT OR IGNORE INTO excluded VALUES (?,?)', (kind, day))
-            else:
-                db.execute('DELETE FROM excluded WHERE metric=? AND day=?', (kind, day))
-                if day not in exceptions and day < max(s.get(k, {}).get(kind, '') for k in ('since', 'from')):
-                    exceptions.append(day)
         elif action == 'metrics_delete':
             db.execute('DELETE FROM daily WHERE metric=?', (kind,))
             s.setdefault('from', {})[kind] = str(today + DAY)
-            s.get('restored', {}).pop(kind, None)
+            # Restoring the whole range later must still respect individual deletions.
+            days = s.setdefault('overrides', {}).get(kind, {})
+            s['overrides'][kind] = {day: None for day, at in days.items() if at is None}
             s['enabled'] = [k for k in s['enabled'] if k != kind]
+            if kind == 'usage':
+                s.pop('usage_windows', None)
             s['sources'].pop(kind, None)
             s.get('since', {}).pop(kind, None)
         else:
             s.setdefault('from', {}).pop(kind, None)
-        if action == 'metrics_delete':
-            save(db, 'error:' + kind, None)
-            if day is None:
-                save(db, 'sync:' + kind, None)
-                save(db, 'attempt:' + kind, None)
-        if action == 'metrics_delete' and day and kind == 'sleep':
+        if action != 'metrics_delete':
+            return
+        progress = get(db, 'sync:' + kind, {}) if day else {}
+        progress.pop('error', None)
+        save(db, 'sync:' + kind, progress)
+        if day and kind == 'sleep':
             db.execute(
                 """DELETE FROM daily WHERE metric='sleep' AND EXISTS (
                           SELECT 1 FROM json_each(body, '$.choices')
                           WHERE substr(json_extract(value,'$.end'),1,10)=?)""",
                 (day,),
             )
-        if kind == 'heart' and action == 'metrics_delete':
+        if kind == 'heart':
             for row in db.execute(
                 """SELECT rowid,body FROM daily WHERE metric='sleep' AND body LIKE '%"sleep_hr"%'
                    AND (? IS NULL OR day >= ?)""",
                 (day, day),
             ):
                 sleep = json.loads(row['body'])
-                changed = False
                 for option in sleep.get('choices', [sleep]):
                     if 'sleep_hr' in option and (not day or option['start'][:10] <= day <= option['end'][:10]):
                         del option['sleep_hr']
-                        changed = True
-                if not changed:
-                    continue
                 db.execute(
                     'UPDATE daily SET body=? WHERE rowid=?',
                     (json.dumps(sleep, ensure_ascii=False, sort_keys=True), row['rowid']),
                 )
 
 
-def clear(root, now):
-    if (root / DB_NAME).is_file():
-        with database(root, write=True) as db:
-            for table in ('daily', 'settings', 'excluded'):
-                db.execute('DELETE FROM ' + table)
-            tomorrow = str(datetime.fromtimestamp(now).date() + DAY)
-            save(db, 'prefs', {'cleared_at': now, 'from': {k: tomorrow for k in NAMES if k != 'usage'}})
+def clear(db, now):
+    for table in ('daily', 'settings'):
+        db.execute('DELETE FROM ' + table)
+    tomorrow = str(datetime.fromtimestamp(now).date() + DAY)
+    save(db, 'prefs', {'cleared_at': now, 'from': {k: tomorrow for k in NAMES if k != 'usage'}})

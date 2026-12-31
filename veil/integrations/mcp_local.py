@@ -136,7 +136,7 @@ def validate_service(raw):
     enabled = raw.get('enabled', True)
     if type(enabled) is not bool:
         raise MCPConfigError('服务开关无效。')
-    result = {'id': raw['id'], 'command': command.strip(), 'args': args, 'cwd': cwd,
+    result = {'id': raw['id'], 'command': command.strip(), 'args': args.copy(), 'cwd': cwd,
               'enabled': enabled and (managed != 'nowhere' or direct_grant), 'permission': permission}
     if managed:
         result['managed'] = managed
@@ -145,6 +145,19 @@ def validate_service(raw):
         if managed or not local_script(result) or permission != 'ask':
             raise MCPConfigError('本地扩展必须使用角色自己的脚本，调用权限为每次询问。')
         result['package'] = package_metadata(raw['package'], installed=True)
+    if 'trusted_reads' in raw:
+        grants = raw['trusted_reads']
+        if (not isinstance(grants, dict) or len(grants) > 512 or any(
+                not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', name)
+                or not isinstance(signature, str) or not re.fullmatch(r'[0-9a-f]{40}', signature)
+                for name, signature in grants.items())):
+            raise MCPConfigError('可信只读工具配置无效。')
+        if grants and (managed or result.get('package') or local_script(result)):
+            raise MCPConfigError('此服务使用原有专用权限，不支持单独授予可信只读工具。')
+        if grants:
+            result['trusted_reads'] = grants.copy()
+        else:
+            result['trusted_reads'] = {}
     return result
 
 

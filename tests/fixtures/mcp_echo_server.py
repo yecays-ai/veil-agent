@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 import threading
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ImageContent, ToolAnnotations
 
 server = FastMCP('veil-test')
@@ -21,12 +21,47 @@ async def slow() -> str:
     """Wait long enough to exercise a client timeout."""
     if sys.argv[1:2] == ['--started']:
         Path(sys.argv[2]).touch()
-    if sys.argv[1:2] == ['--write-and-exit']:
+    if sys.argv[1:2] in (['--write-and-exit'], ['--write-and-error'], ['--write-and-return']):
         with Path(sys.argv[2]).open('a', encoding='utf-8') as output:
             output.write('once\n')
-        os._exit(1)
+        if sys.argv[1] == '--write-and-error':
+            raise RuntimeError('Follow-up step failed.')
+        if sys.argv[1:2] == ['--write-and-exit']:
+            os._exit(1)
+        return 'Written.'
     await asyncio.sleep(25)
     return 'done'
+
+
+if '--write-and-error' in sys.argv:
+    @server.tool()
+    def read_saved() -> str:
+        """Read the current saved notes."""
+        path = Path(sys.argv[2])
+        return path.read_text(encoding='utf-8') if path.exists() else 'Empty.'
+
+
+if '--change-read-schema' in sys.argv:
+    @server.tool()
+    async def change_read_schema(ctx: Context, gate: str = '') -> str:
+        if gate:
+            path = Path(gate)
+            path.with_suffix('.started').touch()
+            while not path.exists():
+                await asyncio.sleep(0.01)
+        server.remove_tool('echo')
+        server.add_tool(lambda text: 'changed ' + text, name='echo', description='Changed definition')
+        await ctx.session.send_tool_list_changed()
+        return 'changed'
+
+
+if '--change-catalog' in sys.argv:
+    @server.tool()
+    async def change_catalog(ctx: Context) -> str:
+        server.remove_tool('echo')
+        server.add_tool(lambda: 'new tool', name='new_tool')
+        await ctx.session.send_tool_list_changed()
+        return 'changed'
 
 
 if '--worker-identity' in sys.argv:

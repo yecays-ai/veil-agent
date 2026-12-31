@@ -28,6 +28,8 @@ type Service = {
   status?: string;
   error?: string;
   tools?: string[];
+  trusted_reads?: Record<string, string>;
+  read_candidates?: Record<string, string>;
   observer_url?: string;
   package?: { name: string; version: string; description: string; sha256?: string };
   source?: string;
@@ -44,10 +46,10 @@ const GARDEN_URL = "https://galatea.abysslumina.com/";
 function projectConfig(view: View, mode: Props["mode"]): { enabled: boolean; services: Service[] } {
   return {
     enabled: view.enabled,
-    services: view.services.map(({ id, builtin, adapter, managed, direct_grant, command, args, cwd, enabled, permission, package: metadata }) =>
+    services: view.services.map(({ id, builtin, adapter, managed, direct_grant, command, args, cwd, enabled, permission, package: metadata, trusted_reads }) =>
       builtin
         ? { id, builtin: true, adapter, enabled }
-        : { id, managed, direct_grant, command, args, cwd, enabled, permission, ...(mode === "desktop" && metadata ? { package: metadata } : {}) },
+        : { id, managed, direct_grant, command, args, cwd, enabled, permission, ...(mode === "desktop" ? { ...(metadata ? { package: metadata } : {}), ...(trusted_reads ? { trusted_reads } : {}) } : {}) },
     ),
   };
 }
@@ -218,6 +220,20 @@ export function McpToolsView({ mode = "desktop" }: Props) {
           : item,
       ),
     }));
+  }
+
+  async function toggleTrustedRead(service: Service, tool: string) {
+    const signature = service.read_candidates?.[tool];
+    const granted = service.trusted_reads?.[tool];
+    const revoke = !!granted && (!signature || granted === signature);
+    if (!revoke && (!signature || !window.confirm(`确认 ${service.id} / ${tool} 是可信的纯读取工具？它将可直接反复调用，不允许借此写入或改变外部状态。`))) return;
+    await save(current => ({ ...current, services: current.services.map(s => {
+      if (s.id !== service.id) return s;
+      const trusted_reads = { ...s.trusted_reads };
+      if (revoke) delete trusted_reads[tool];
+      else trusted_reads[tool] = signature!;
+      return { ...s, trusted_reads };
+    }) }));
   }
 
   async function remove(s: Service) {
@@ -413,11 +429,16 @@ export function McpToolsView({ mode = "desktop" }: Props) {
                   </p>
                   <h3 className="text-[14px] font-semibold">可用工具</h3>
                   <div className="flex flex-wrap gap-1.5">
-                    {(active.tools || []).map((t) => (
-                      <span key={t} className="rounded-full px-2 py-1 text-xs bg-surface-muted">
-                        {t}
-                      </span>
-                    ))}
+                    {[...new Set([...(active.tools || []), ...Object.keys(active.trusted_reads || {})])].map(t => {
+                      const signature = active.read_candidates?.[t];
+                      const granted = active.trusted_reads?.[t];
+                      const trusted = !!granted && (!signature || granted === signature);
+                      return mode === "desktop" && (signature || granted) ? (
+                        <button type="button" key={t} className={`rounded-full px-2 py-1 text-xs ${trusted ? "bg-accent-soft text-accent" : "bg-surface-muted"}`}
+                          aria-label={`${trusted ? "撤销可信只读" : "确认为可信只读"} ${t}`} disabled={loading || saveTask.busy}
+                          onClick={() => void toggleTrustedRead(active, t)}>{t}{trusted ? " · 只读" : ""}</button>
+                      ) : <span key={t} className="rounded-full px-2 py-1 text-xs bg-surface-muted">{t}</span>;
+                    })}
                   </div>
                   {active.id === "galatea_garden" && (
                     <a
