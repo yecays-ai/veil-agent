@@ -145,7 +145,7 @@ def _recall_query(history, wake_reason, task, prev, clues):
     if task and task['status'] != 'completed':
         lines.append(f"Long task ({task['status']}): {task['title'][:80]}")
     if clues:
-        lines.append('Due life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues[:3]))
+        lines.append('Due life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues))
     if not any(r['role'] == 'user' for r in tail):
         prior_user = next((r for r in reversed(history) if r['role'] == 'user'), None)
         if prior_user:

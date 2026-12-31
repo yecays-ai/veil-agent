@@ -112,7 +112,7 @@ class LongTaskStore:
         task = self.read()
         return bool(task and task['status'] == 'paused' and task.get('updated_by') == 'user'
                     and (not starting_task or task['task_id'] != starting_task['task_id']
-                         or starting_task['status'] != 'paused'))
+                         or task.get('edit_revision', 0) != starting_task.get('edit_revision', 0)))
 
     def _save(self, task):
         if not self._valid(task):

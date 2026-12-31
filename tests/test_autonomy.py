@@ -1969,11 +1969,12 @@ daily_budget_cny = "2"
         self.assertEqual(row['tools'][0]['state'], '待确认')
 
     def test_user_pause_during_model_request_stops_the_returned_tool_call(self):
+        from veil.life.life_records import desktop_records, edit_desktop_record
         from veil.tools.tools_agent import FilesystemTools
 
         create = {'action': 'create', 'title': 'Finish the fixture', 'goal': 'Write HTML'}
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
-        for existing in ('active', 'blocked', None):
+        for existing in ('active', 'blocked', 'paused', None):
             with self.subTest(existing=existing):
                 root = self.root / str(existing)
                 store = Store(root / 'data')
@@ -1981,12 +1982,21 @@ daily_budget_cny = "2"
 
                 def model(messages, **kwargs):
                     names = {tool['function']['name'] for tool in kwargs['tools']}
-                    if not (goal := chat.long_tasks.read()):
+                    if chat.model.call_count == 1 and existing != 'active':
                         self.assertIn('quest_update', names)
-                        return _tool_message(('create', 'quest_update', create)), 20, 5, 0
+                        if not existing:
+                            return _tool_message(('create', 'quest_update', create)), 20, 5, 0
+                        marker = 'Current long-task state: '
+                        body = next(m['content'] for m in messages if marker in str(m.get('content')))
+                        task, _ = json.JSONDecoder().raw_decode(body.split(marker, 1)[1])
+                        update = dict(action='update', task_id=task['task_id'], status='active')
+                        return _tool_message(('resume', 'quest_update', update)), 20, 5, 0
                     self.assertIn(create['title'], str(messages))
                     self.assertIn('scribble', names)
-                    chat.long_tasks.edit_from_desktop(goal['task_id'], {'state': 'paused'})
+                    row = next(r for r in desktop_records(chat)['records'] if r.get('source') == 'long_task_update')
+                    self.assertEqual(row['state'], 'active')
+                    status, _ = edit_desktop_record(chat, dict(id=row['id'], state='paused', expected_revision=row['revision']))
+                    self.assertEqual(status, 200)
                     return _tool_message(('write', 'scribble', {'path': 'lab/progress.html', 'content': 'draft'})), 20, 5, 0
 
                 chat = Chat(cfg, store, Budget(store), Mock(side_effect=model), **file_tool_options(files))
@@ -2006,7 +2016,7 @@ daily_budget_cny = "2"
                 self.assertEqual(chat.long_tasks.read()['status'], 'paused')
                 self.assertFalse((files.lab / 'progress.html').exists())
                 self.assertEqual(controller.rows[-1]['result'], '被打断')
-                self.assertEqual(chat.model.call_count, 1 if existing else 2)
+                self.assertEqual(chat.model.call_count, 1 if existing == 'active' else 2)
 
     def test_long_previous_wake_tool_list_does_not_block_the_next_wake(self):
         tools = [{'tool': 'read_notes', 'path': 'lab/' + 'x' * 150 + str(i), 'state': '成功'} for i in range(120)]

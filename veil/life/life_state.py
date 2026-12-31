@@ -1,5 +1,6 @@
 """Shared calendar and task facts for chat and autonomous wakes."""
 from datetime import date as calendar_date, datetime, timedelta
+from itertools import islice
 
 from veil import prompts
 from veil.core.agent_types import identity_fields, identity_text, is_shared_chat_message, semantic_role
@@ -287,7 +288,7 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
     weekly = list(_weekly_open(rows, today, checks, reference))
     todos.extend(weekly)
     if recall_clues is not None:
-        recall_clues.extend(_due_life_clues(rows, weekly, today))
+        recall_clues.extend(islice(_due_life_clues(rows, weekly, today), 3))
     if todos:
         todos.sort(key=todo_order)
         titles = ', '.join(_todo_text(row, today) for row in todos[:MAX_OPEN_TODOS])
