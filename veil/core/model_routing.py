@@ -485,7 +485,7 @@ class ModelRouter:
             raise ModelStopped('Autonomous activity yielded before retry.')
 
     def dispatch_step(self, chat, *, role, messages, tools, request_id, autonomy, tool_turn, precomputed_tokens=None,
-                      reservation=None, previous_usage=(None, None), prepare_step=None,
+                      reservation=None, previous_usage=(None, None), prepare_step=None, record_attempt=None,
                       voice_listener=None):
         attempted, failed, hold = [], [], reservation
         budget_err = prov_fail = not_sent_err = None
@@ -529,10 +529,10 @@ class ModelRouter:
                     if hold and reserved is None:
                         chat.budget.release_not_sent(hold)
                         hold = None
-                    cand_cfg, tokens = fit_attempt_output(
+                    cand_cfg, reserve_tokens = fit_attempt_output(
                         chat, cand_cfg, role, model_msgs, tools, tool_turn=tool_turn, reserved=reserved,
                         input_tokens=tokens)
-                    attempt_res, _ = chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens, hold=hold)
+                    attempt_res, _ = chat.budget.reserve(cand_cfg, estimated_input_tokens=reserve_tokens, hold=hold)
                     hold = None
                 except BudgetExceeded as exc:
                     failed.append((cid, 'budget_insufficient'))
@@ -549,18 +549,23 @@ class ModelRouter:
                 chat.turn.actual_model = _model_info(cand)
                 opts = (dict(tools=tools, message_output=True, detail=True, max_tokens=cand_cfg.max_output_tokens)
                         if tool_turn else ({'detail': True} if chat.turn.regeneration_parent_message_id else {}))
+                sent = True
                 try:
                     resp, lat, err = _run_reserved_call(
                         chat.budget, chat.model, model_msgs, cand_cfg, role, attempt_res, router=self, route_id=cid, source=source, run_id=run_id,
                         request_id=request_id, stopped=None if autonomy else chat.user_stop.is_set, input_bytes=sent_bytes or None,
                         previous_usage=previous_usage if tool_turn and same else (None, None), accept_unknown_usage=not tool_turn, **opts)
                 except RequestNotSent:
+                    sent = False
                     attempted.pop()
                     chat.turn.actual_model = previous_model
                     if closing or not autonomy or not has_real or len(ordered) == 1:
                         raise
                     failed.append((cid, 'not_sent'))
                     continue
+                finally:
+                    if record_attempt:
+                        record_attempt(model_msgs, cand_cfg, sent, tokens)
                 if err:
                     exc, kind, allow = err
                     prov_fail = (kind, request_failed(chat, exc, cand_cfg.provider, kind, len(attempted)))
@@ -581,7 +586,7 @@ class ModelRouter:
                 if (override := getattr(self.turn, 'override', None)) and override['id'] != cid:
                     self.turn.override = None
                 self.turn.candidate_id, self.turn.route_key = cid, route_key
-                return resp, cand_cfg, sent_bytes, lat, model_msgs, bool(previous_route and not same)
+                return resp, cand_cfg, sent_bytes, lat, model_msgs, bool(previous_route and not same), tokens
         finally:
             if hold:
                 chat.budget.release_not_sent(hold)

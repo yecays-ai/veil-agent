@@ -187,23 +187,26 @@ class ToolTurn:
             rows = self.context.rows
         self.context.sync_response_directive(self.chat, incoming)
         _bind_voice_delivery([incoming], rows)
-        if not self.tools_enabled:
-            self.context.refit_plain_input()
 
     def _prepare_model_step(self, messages, model_messages, cfg):
         if callable(stage := getattr(self.context.memory, 'stage_recall_attempt', None)):
             stage(messages, self.turn.request_id, getattr(self.context, 'experience_message', None),
                   getattr(self.context, 'experience_entries', ()))
         self.snapshot_step_no += 1
-        steered_ids = self.pending_steer[2] if self.pending_steer else self.turn.steered_message_ids
-        self.snapshots.step(self.snapshot_step_no, model_messages, self.offered, cfg=cfg, message_ids=steered_ids or None)
-        processing.mark_input_read(self.chat)
         return request_byte_size(model_messages, self.offered)
+
+    def _record_attempt(self, model_messages, cfg, sent, estimate):
+        steered_ids = self.pending_steer[2] if self.pending_steer else self.turn.steered_message_ids
+        self.snapshots.step(self.snapshot_step_no, model_messages, self.offered, cfg=cfg, sent=sent,
+                            estimated_tokens=estimate, message_ids=steered_ids or None)
+        if not self.tools_enabled:
+            self.chat._log_context(self.snapshots.kind, self.turn.request_id, self.context, sent=sent, estimate=estimate)
 
     def _confirm_delivery(self, model_messages):
         chat = self.chat
         if chat.turn is not self.turn:
             return
+        processing.mark_input_read(chat)
         self.turn.model_received_input = True
         self.accept_read_receipts(model_messages)
         if (not self.turn.autonomy and self.context.work_checkpoint and chat.investigation.pending_work_injection
@@ -284,8 +287,9 @@ class ToolTurn:
                 self.chat.trim_noted = True
             if self.turn.next_reservation:
                 self.chat.budget.release_not_sent(self.turn.next_reservation)
-            if self.tools_enabled and not self.snapshot_step_no:
-                self.snapshots.step(1, self.context.messages, self.context.tool_schema, sent=False)
+            if not self.snapshot_step_no:
+                self.snapshots.step(1, self.messages, self.offered, sent=False,
+                                    estimated_tokens=self.context.request_size(self.offered))
             processing.finish_steer(self.chat, failed=sys.exc_info()[0] is not None or self.turn.autonomy_interrupted)
 
     def _request_step(self, step):
@@ -294,7 +298,7 @@ class ToolTurn:
         if step and not self.turn.autonomy and (update := self.chat.user_notices.chat_context(jobs_only=True)):
             self.messages.append({'role': 'system', 'content': update})
         self.context.fit_decoration(self.offered)
-        estimated = self.context.fit_old_tool_results(self.offered) if self.tools_enabled else self.context.request_size(self.offered)
+        estimated = self.context.fit_step(self.offered)
         if (self.context.role == 'autonomy' and (self.offered or self.turn.closing_wake)
                 and not self.chat.model_router.wake_tool_route_fits(
                     self.chat, self.context.cfg, self.messages, self.offered)):
@@ -302,11 +306,11 @@ class ToolTurn:
             return None
         try:
             hold, self.turn.next_reservation = self.turn.next_reservation, None
-            response, step_cfg, sent_bytes, latency, model_messages, switched = self.chat.model_router.dispatch_step(
+            response, step_cfg, sent_bytes, latency, model_messages, switched, estimated = self.chat.model_router.dispatch_step(
                 self.chat, role=self.context.role, messages=self.messages, tools=self.offered, request_id=self.turn.request_id,
                 autonomy=self.turn.autonomy, tool_turn=self.tools_enabled, precomputed_tokens=estimated, reservation=hold,
                 previous_usage=(self.context.measured_tokens, self.context.measured_bytes),
-                prepare_step=self._prepare_model_step,
+                prepare_step=self._prepare_model_step, record_attempt=self._record_attempt,
                 voice_listener=partial(interaction.record_character_voice_listen, self.chat))
         except TooLong:
             self._log_step_context(self.offered, step, estimated, sent=False, usage_status='preflight',

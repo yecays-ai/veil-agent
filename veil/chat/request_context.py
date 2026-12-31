@@ -525,11 +525,9 @@ class TurnContext:
                      cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens,
                      history_allowance=history_allowance, auxiliary_allowance=auxiliary_allowance,
                      auxiliary=self.auxiliary_context, search_evidence=search_evidence)
+        self._label_recall()
         if self.defer_recall:
-            self.labels.update(self.memory.recall_labels)
             self.dedup_experience(self.runtime_required)
-        else:
-            self.labels.update({id(m): 'memory.recalled' for m in self.recalled_memories})
         def fmt_usage(comps, pos):
             parts = [f'{n}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
                      for n, items in comps]
@@ -560,6 +558,12 @@ class TurnContext:
                 self.history.insert(pos, self.heart_message)
         self.labels.setdefault(id(self.user), 'user')
         self.messages = self.payload()
+
+    def _label_recall(self):
+        if self.defer_recall:
+            self.labels.update(self.memory.recall_labels)
+        else:
+            self.labels.update({id(m): 'memory.recalled' for m in self.recalled_memories})
 
     def diagnostic_modules(self):
         kept = {id(m) for m in self.messages}
@@ -595,25 +599,23 @@ class TurnContext:
             messages.insert(idx, repl)
             self.labels[id(repl)] = 'memory.experience'
 
-    def refit_plain_input(self):
-        messages = self.messages
-        history = [m for m in self.history if not is_private_heart(m)]
-        optional = {id(m) for m in (*self.auxiliary_context, self.background_message)}
-        aux = [m for m in messages if id(m) in optional]
-        eligible = {id(m) for m in (*history, *aux)}
-
-        def current():
-            removed = eligible.difference(map(id, history), map(id, aux))
-            return [m for m in messages if id(m) not in removed]
-
-        def over_limit(items):
-            return estimate_request_tokens(items, calibration=self.calibration, image_tokens=self.image_tokens) > self.limit
-
-        fit_messages(history, 0, len(history), lambda: over_limit(current()), cfg=self.cfg,
-                     ratio=self.calibration, image_tokens=self.image_tokens, auxiliary=aux)
-        messages[:] = current()
-        self._fit_private_context(messages, lambda: over_limit(messages))
-        self.history, self.auxiliary_context = history, aux
+    def fit_step(self, offered):
+        # A supplement may reintroduce background that did not fit the initial request.
+        size = self.request_size(offered)
+        if size <= self.limit:
+            return size
+        optional = {id(m) for m in self.auxiliary_context}
+        for index in reversed(range(len(self.messages))):
+            if id(self.messages[index]) in optional:
+                del self.messages[index]
+                size = self.request_size(offered)
+                if size <= self.limit:
+                    return size
+        size = self.fit_old_tool_results(offered)
+        if size > self.limit:
+            self._fit_private_context(self.messages, lambda: self.request_size(offered) > self.limit)
+            size = self.request_size(offered)
+        return size
 
     def refresh_quote_targets(self, rows):
         messages = self.messages
@@ -629,9 +631,12 @@ class TurnContext:
                 self.refresh_quote_targets(self.rows)
         replaced = {id(m) for m in (*self.recalled_memories, self.background_message) if m is not None}
         sent_messages[:] = [m for m in sent_messages if id(m) not in replaced]
-        self.background_message, _ = background_context(self.cfg.background, self.current_text, history)
+        for key in replaced:
+            self.labels.pop(key, None)
+        self.auxiliary_context = [m for m in self.auxiliary_context if m is not self.background_message]
+        self.background_message, self.background_details = background_context(self.cfg.background, self.current_text, history)
         if self.background_message:
-            self.labels[id(self.background_message)] = 'background'
+            self.add(self.auxiliary_context, ('background', self.background_message))
             sent_messages.insert(len(sent_messages) - 1, self.background_message)
         if self.memory and not self.skip_recall:
             self.recalled_memories = self._recall(self.current_text, history)
@@ -645,7 +650,7 @@ class TurnContext:
                                                                    calibration=self.calibration, request_id=self.turn.request_id, read_tools=self.read_tools)
                 self.dedup_experience(sent_messages, insert_at=len(sent_messages) - 1)
             self.bind_recall_request()
-            self.labels.update({id(m): 'memory.recalled' for m in self.recalled_memories})
+            self._label_recall()
             sent_messages[-1:-1] = self.recalled_memories
 
     def history_slice(self):
@@ -678,7 +683,7 @@ class TurnContext:
                                           cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens, keep_hearts=True,
                                           exchange_role='assistant' if self.turn.dream else 'user')
         if self.history_count < before and not self.trim_note:
-            self.trim_note = (f'（工具调用后的上下文估算为 {self.request_size(offered)} / {self.limit} tokens，'
+            self.trim_note = (f'（本步上下文估算为 {self.request_size(offered)} / {self.limit} tokens，'
                               f'已裁到最近 {sum(m["role"] == "user" for m in self.history_slice())} 轮；完整聊天仍保存在本机。）')
 
     def fit_old_tool_results(self, offered, protected=None):

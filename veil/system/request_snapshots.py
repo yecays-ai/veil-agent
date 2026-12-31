@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from veil.paths import atomic_write_bytes
-from veil.chat.request_context import estimate_request_tokens, is_private_heart
+from veil.chat.request_context import is_private_heart
 from veil.core.agent_types import identity_text, UserError, now
 from veil.system.diagnostics import redact_text
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool
@@ -415,7 +415,7 @@ class TurnSnapshots:
         self.request_id = request_id
         self.kind = kind
 
-    def step(self, step, messages, tools, sent=True, cfg=None, message_ids=None):
+    def step(self, step, messages, tools, *, estimated_tokens, sent=True, cfg=None, message_ids=None):
         chat, context = self.chat, self.context
         try:
             systems = [context.labels[id(m)] for m in context.messages
@@ -430,7 +430,7 @@ class TurnSnapshots:
                 model=(cfg or context.cfg).provider.get('model'), sent=sent,
                 message_ids=context.mids if message_ids is None else message_ids,
                 autonomy_run_id=chat.bg.run_id if chat.bg else None,
-                estimated_tokens=estimate_request_tokens(messages, tools, context.calibration, image_tokens=context.image_tokens),
+                estimated_tokens=estimated_tokens,
                 cache_prefix=len(context.head), trim_note=context.trim_note or '',
                 memory_ids=refs if isinstance(refs, list) else chat.turn.memory_refs, tools=tools,
                 created_at=now(), cfg=chat.cfg,
