@@ -237,7 +237,11 @@ class LongTaskStore:
                 return str(exc), '被拒绝', '长期任务'
 
     def for_thought(self, idea):
-        return {t['task_id']: t['status'] for t in self.read_all().values() if idea and t.get('thought_id') == idea}
+        if not idea:
+            return {}
+        tasks = self._latest_tasks(self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl'))
+        tasks.update(self.read_all())
+        return {key: t['status'] for key, t in tasks.items() if t.get('thought_id') == idea and self._valid(t)}
 
     def find(self, task_id):
         task = self.read(task_id)

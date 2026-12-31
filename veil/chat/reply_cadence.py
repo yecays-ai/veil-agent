@@ -114,6 +114,9 @@ def _schedule(chat, args):
     parent = turn.followup if not turn.force_reply else None
     target = None
     if 'id' in args:
+        # The ID shown at wake-up still names its one renewal for the rest of this turn.
+        if parent and args['id'] == parent['id'] and parent.get('renewed_id'):
+            args = {**args, 'id': parent['renewed_id']}
         target = next((r for r in pending if r.get('id') == args['id']), None)
         if not target and parent and args['id'] == parent['id']:
             if args == {'id': parent['id'], 'complete': True} or args == {'id': parent['id'], 'cancel': True}:
@@ -178,7 +181,7 @@ def _schedule(chat, args):
         {
             'id': uuid.uuid4().hex,
             'batch_id': batch, 'depth': depth,
-            **changes, 'after_reply': turn.sent_since_input,
+            **changes, 'deferred': False,
             'source': turn.input_message_ids[-1] if turn.input_message_ids else None,
             'created_at': current.isoformat(),
             'state': 'pending',
@@ -188,6 +191,8 @@ def _schedule(chat, args):
     )
     _save_reply_later(chat, saved)
     turn.reply_later_called = rows[-1]['id']
+    if parent and 'id' in args:
+        parent['renewed_id'] = turn.reply_later_called
     return f"Saved {turn.reply_later_called} for {due.isoformat()}. Your turn continues.", '成功', 'reply_later'
 
 
@@ -200,12 +205,14 @@ def stay_silent(chat):
         msg = identity_text('{user_name} pressed Request Reply, so this turn needs actual message text.', chat.cfg)
         return msg, '被拒绝', 'stay_silent'
     turn = chat.turn
-    if turn.regeneration_replaced_ids and turn.reply_later_called and not turn.delivered:
-        # Only an explicitly deferred replacement still depends on the old answer.
+    if turn.reply_later_called and turn.input_message_ids:
+        # Remember an explicit deferral even if an earlier bubble already reached the user.
         saved = _read_reply_later(chat)
         for row in saved['pending']:
             if row.get('id') == turn.reply_later_called:
-                row['regenerate'] = min(turn.regeneration_replaced_ids)
+                row['deferred'] = True
+                if turn.regeneration_replaced_ids and not turn.delivered:
+                    row['regenerate'] = min(turn.regeneration_replaced_ids)
                 _save_reply_later(chat, saved)
                 break
     chat.turn.ending = 'silent'
@@ -400,11 +407,21 @@ def request_reply(chat, queued, output):
     if 'last_reply' in queued and processing.latest_reply_message_id(chat) != queued['last_reply']:
         return
     try:
-        pending = _pending_reply_later(chat)
-        batches = processing.processing_batches(chat) if pending else {}
-        deferred = next((r for r in reversed(pending) if r.get('after_reply', True)
-                         or batches.get(r.get('batch_id'), {}).get('state') != 'replied'), None)
-        request = _reply_request(chat, identity_text('{user_name} pressed Request Reply.', chat.cfg), deferred)
+        text = identity_text('{user_name} pressed Request Reply.', chat.cfg)
+        request = _reply_request(chat, text)
+        current = request.get('retry_batch')
+        for row in reversed(_pending_reply_later(chat)):
+            # A local deferred reply stays local even if QQ was the last sender.
+            if current and row['batch_id'] != current['batch_id']:
+                if request['reply_route'][0] != 'qq' or row.get('reply_route', [row.get('reply_source')])[0]:
+                    continue
+            # Legacy deferrals predate private reminders and have no after_reply flag.
+            if not (row.get('deferred', 'after_reply' not in row) or row.get('regenerate')
+                    or (current and current['state'] == 'reply_later' and row['batch_id'] == current['batch_id'])):
+                continue
+            request = _reply_request(chat, text, row)
+            break
+        deferred = request['followup']
         notice = identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg)
         if deferred:
             notice += f'\nYour reply_later note: {deferred.get("note")}'

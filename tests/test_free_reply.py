@@ -504,6 +504,37 @@ class FreeReplyTests(ChatTestCase):
         self.assertEqual(chat_cadence.reply_later(chat, cancel)[1], '被拒绝')
         self.assertEqual([r['id'] for r in chat_cadence._pending_reply_later(chat)], [second['id']])
 
+    def test_request_reply_targets_new_silent_input_not_an_older_side_reminder(self):
+        for autonomous in (False, True):
+            key = 'drink' + str(autonomous)
+            first = [] if autonomous else [('first', 'bubble_up', dict(text='Checking.'))]
+            model, seen = _model_script(
+                _tool_message(*first, ('later', 'reply_later', dict(minutes=5, note='game', ref='garden:7'))),
+                _text_message('Okay.'), _tool_message(('quiet', 'stay_silent', {})), _text_message('Tea.'))
+            chat = Chat(self.cfg, self.store, Budget(self.store), model)
+            chat.send('board', autonomy=autonomous, persist_user=not autonomous, message_id='board' + key)
+            chat.send('Tea or coffee?', message_id=key)
+            chat_cadence.request_reply(chat, {}, Mock())
+            self.assertEqual(self.store.read(chat.path)[-1]['input_message_ids'], [key])
+            self.assertEqual(processing.processing_batches(chat)[key]['state'], 'replied')
+            self.assertNotIn('Your reply_later note: game', str(seen[-1][0]))
+            self.assertEqual(chat_cadence.cancel_reply_later(chat), 1)
+
+    def test_due_id_edits_and_cancels_one_successor(self):
+        self.seed_due_reply_later()
+        model, seen = _model_script(
+            _tool_message(('a', 'reply_later', dict(id='rl-1', minutes=4)),
+                          ('b', 'reply_later', dict(id='rl-1', minutes=7))),
+            _tool_message(('cancel', 'reply_later', dict(id='rl-1', cancel=True))),
+            _text_message('Done.'))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model)
+        chat_cadence.reply_later_due(chat, chat.claim_due_reply_later(), Mock())
+        results = [m['content'] for m in seen[-1][0] if m['role'] == 'tool']
+        new_id = results[0].split()[1]
+        self.assertIn('Updated ' + new_id, results[1])
+        self.assertIn(new_id, results[2])
+        self.assertFalse(chat_cadence._pending_reply_later(Chat(self.cfg, self.store, Budget(self.store), model)))
+
     def test_one_immediate_reply_keeps_siblings_and_can_add_a_followup(self):
         model, seen = _model_script(
             _tool_message(('a', 'reply_later', dict(minutes=5, note='food')),
@@ -580,6 +611,21 @@ class FreeReplyTests(ChatTestCase):
         self.assertGreater(after['revision'], before['revision'])
         self.assertEqual(life.invoke(dict(action='reply', id=row['id'], content='old'), revisions=revisions)[1], '被拒绝')
 
+    def test_sticky_reply_tracks_own_changes_but_requires_a_current_read(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        life = chat.life_records
+        key = life.write(dict(kind='sticky', content='Tea?'), 'user')['id']
+        revisions = {}
+        life.invoke(dict(action='list', kind='sticky'), revisions=revisions)
+        args = dict(action='reply', id=key, content='Green tea')
+        reply = json.loads(life.invoke(args, revisions=revisions)[0])
+        undo = dict(action='delete_reply', id=key, reply_id=reply['id'])
+        self.assertEqual(life.invoke(undo, revisions=revisions)[1], '成功')
+        self.assertEqual(life.invoke(args, revisions=revisions)[1], '成功')
+        life.write(dict(id=key, content='Coffee?'), 'user')
+        self.assertEqual(life.invoke(args, revisions=revisions)[1], '被拒绝')
+        self.assertEqual(life.invoke(args, revisions={})[1], '被拒绝')
+
     def test_task_and_thought_references_survive_restart_and_task_completion(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
         idea = chat.thoughts.invoke(dict(action='create', text='a surprise', keep=True))[0].split()[1]
@@ -598,7 +644,10 @@ class FreeReplyTests(ChatTestCase):
                                                    progress_update='card made'))
         done = linked('task:' + key)['current']
         self.assertEqual((done['thought_id'], done['completion_evidence']), (idea, 'card made'))
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
         self.assertEqual(linked('thought:' + idea)['open_idea'], 'a surprise')
+        self.assertEqual(linked('thought:' + idea)['tasks'][key], 'completed')
+        self.assertIn(key, manage_thought(chat, dict(action='detail', thought_id=idea))[0])
 
     def test_second_postponement_succeeds_without_chat_error(self):
         model = Mock(side_effect=[

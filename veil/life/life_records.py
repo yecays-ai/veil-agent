@@ -568,19 +568,20 @@ class LifeRecords(CalendarDB):
     def visible_sticky_replies(row):
         return [reply for reply in row['replies'] if not reply.get('removed_at')]
 
-    def delete_sticky_reply(self, key, reply_id):
+    def delete_sticky_reply(self, key, reply_id, expected=None):
         if not isinstance(reply_id, str) or not reply_id:
             raise ValueError('Provide the reply ID from list sticky.')
         # Only the role tool writes sticky replies; the owner writes the sticky itself.
         with self.transaction() as db:
             row = record(db, key)
             if row and row.get('kind') == 'sticky':
+                _check_revision(row, expected)
                 for reply in row['replies']:
                     if reply['id'] == reply_id and not reply.get('removed_at'):
                         reply['removed_at'] = now()
                         row['revision'] += 1
                         save_record(db, row)
-                        return
+                        return row['revision']
         raise ValueError('Sticky note reply not found.')
 
     def sticky_directory(self):
@@ -601,7 +602,7 @@ class LifeRecords(CalendarDB):
                 row['replies'].append(reply)
                 row['revision'] += 1
                 save_record(db, row)
-                return reply
+                return {**reply, 'revision': row['revision']}
         raise ValueError('Sticky note not found.')
 
     def _followup(self, args, expected):
@@ -717,7 +718,7 @@ class LifeRecords(CalendarDB):
                 result = manage(self.path.parent, args, datetime.fromisoformat(now()))
                 return json.dumps(result, ensure_ascii=False), '成功', '睡眠约定'
             expected = args.get('expected_revision')
-            if action in ('update', 'delete', 'followup') and revisions is not None:
+            if action in ('update', 'delete', 'followup', 'reply', 'delete_reply') and revisions is not None:
                 if not isinstance(key, str) or (expected is None and key not in revisions):
                     raise ValueError('Read the record by id first or supply its expected_revision.')
                 if expected is None:
@@ -740,10 +741,14 @@ class LifeRecords(CalendarDB):
             elif action == 'followup':
                 result, summary = self._followup(args, expected)
             elif action == 'reply':
-                result = self.reply_to_sticky(key, args.get('content'), (revisions or {}).get(key, expected))
+                result = self.reply_to_sticky(key, args.get('content'), expected)
+                if revisions is not None:
+                    revisions[key] = result['revision']
                 summary = 'sticky note reply'
             elif action == 'delete_reply':
-                self.delete_sticky_reply(key, args.get('reply_id'))
+                revision = self.delete_sticky_reply(key, args.get('reply_id'), expected)
+                if revisions is not None:
+                    revisions[key] = revision
                 return 'Withdrawn.', '成功', 'sticky note reply'
             elif action == 'mood':
                 day = args.get('date') or now()[:10]
