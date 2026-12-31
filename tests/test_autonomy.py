@@ -254,7 +254,7 @@ daily_budget_cny = "2"
         dream = self.chat.consolidation
         self.assertEqual(dream._read_activities(), [])
         restarted = AutonomyController(self.chat, self.hub)
-        self.assertNotIn(restarted.rows[-1]['decision'], restarted._context())
+        self.assertNotIn(restarted.rows[-1]['decision'], restarted._context().text)
         history = json.loads(activity_history(self.store, self.cfg))['items'][0]
         self.assertEqual((history['decision'], history['next_step']), ('', ''))
         self.assertIn('Failed', history['result'])
@@ -301,7 +301,7 @@ daily_budget_cny = "2"
         self.start_text_only_wake()
         self.hub.autonomy_interrupted.set()
 
-        with patch.object(self.controller, "_recall_query", side_effect=AssertionError("wake already stopped")):
+        with patch.object(self.controller, "_context", side_effect=AssertionError("wake already stopped")):
             self.controller.run()
 
         self.model.assert_not_called()
@@ -696,13 +696,38 @@ daily_budget_cny = "2"
                 {'role': 'user', 'content': 'unread', 'time': stamp.isoformat(),
                  'source': 'phone', 'delivery_rejected': 'blocked'}]
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
-        text = self.controller._context()
+        text = self.controller._context().text
         self.assertIn('about 6 hours', text)
         self.assertIn('last chat message from desktop', text)
         # Phase 2B: her last visible messages are already in the included chat history.
         self.assertNotIn('going to sleep', text)
         self.assertNotIn('sleep after that message is unknown', text)
         self.assertIn('on your own 1 time(s)', text)
+
+    @patch('veil.autonomy.autonomy.datetime', wraps=datetime)
+    def test_b1_recall_query_keeps_last_user_wake_reason_and_life_clues(self, clock):
+        clock.now.return_value = datetime.fromisoformat("2026-12-26T10:00:00+08:00")
+        life_rows = [
+            {'id': 'w1', 'kind': 'note', 'title': '📦 打包快递', 'date': '2026-12-25', 'repeat': 'weekly', 'state': 'active'},
+            {'id': 'w2', 'kind': 'note', 'title': '🚚 快递发货', 'date': '2026-12-26', 'repeat': 'weekly', 'state': 'active'},
+        ]
+        self.chat.model_history_events = [
+            {'role': 'user', 'content': '我昨晚胃有点不舒服还没吃饭'},
+            *({'role': 'assistant', 'content': f'checking vpn status {i}'} for i in range(3)),
+        ]
+        life = self.chat.life_records
+        with (patch.object(life, 'read', return_value=life_rows) as read,
+              patch.object(life, 'daily_checks', wraps=life.daily_checks) as checks,
+              patch.object(self.chat.long_tasks, 'read', wraps=self.chat.long_tasks.read) as tasks):
+            text, q = self.controller._context('9:00 PM bedtime check')
+        read.assert_called_once_with()
+        checks.assert_called_once_with(life_rows)
+        tasks.assert_called_once_with()
+        self.assertIn('快递发货', text)
+        self.assertIn('Last user message: 我昨晚胃有点不舒服还没吃饭', q)
+        self.assertIn('Wake reason: 9:00 PM bedtime check', q)
+        self.assertIn('Due life items:', q)
+        self.assertIn('快递发货', q)
 
     def test_wake_recall_only_uses_visible_chat_after_restart(self):
         for role, hint in [('user', 'paper'), ('assistant', 'ink')]:
@@ -713,7 +738,7 @@ daily_budget_cny = "2"
             self.store.append(self.chat.path, {'role': 'assistant', 'content': f'follow-up {i}'})
         chat, model = self.autonomous_message_chat([])
         controller = AutonomyController(chat, self.hub)
-        query = controller._recall_query()
+        query = controller._context().memory_query
         self.assertIn('Last user message: [Sealed whisper chat:paper] Hint: paper', query)
         self.assertIn('assistant: [Sealed whisper chat:ink] Hint: ink', query)
         self.assertNotIn('sealed-body', query)
@@ -1194,7 +1219,7 @@ daily_budget_cny = "2"
         lab.mkdir()
         (lab / 'notes.md').write_text('Newest idea: a cursor-stealing pet.', encoding='utf-8')
         self.chat.files = SimpleNamespace(workspace=workspace, lab=lab)
-        context = self.controller._context()
+        context = self.controller._context().text
         self.assertIn('Lab directory (workspace-relative): "lab". Browse with case_the_lab.', context)
         self.assertNotIn('Newest idea: a cursor-stealing pet.', context)
 
@@ -1213,7 +1238,7 @@ daily_budget_cny = "2"
         })
         controller = AutonomyController(self.chat, self.hub)
 
-        context = controller._context()
+        context = controller._context().text
 
         self.assertIn('System record | Last autonomous activity | Occurred at: 2099-01-01T00:00:00+00:00', context)
         self.assertIn('Historical execution data from that activity; current state is unknown.', context)
@@ -1233,7 +1258,7 @@ daily_budget_cny = "2"
         self.assertEqual(state, '成功')
 
         restarted = AutonomyController(self.chat, self.hub)
-        context = restarted._context()
+        context = restarted._context().text
         self.assertIn(task_id, context)
         self.assertIn('Part one is saved in lab/part-one.md.', context)
         self.assertIn('Write part two.', context)
@@ -1244,7 +1269,7 @@ daily_budget_cny = "2"
         self.chat.long_tasks.invoke('quest_update', {
             'action': 'update', 'task_id': task_id, 'status': 'completed',
             'progress_update': 'All three verified parts are present in lab/part-one.md through part-three.md.'})
-        self.assertNotIn(task_id, restarted._context())
+        self.assertNotIn(task_id, restarted._context().text)
 
     def test_cost_display_counts_autonomy_for_every_character(self):
         peter = replace(self.cfg, id='peter', name='Peter')
@@ -1409,7 +1434,7 @@ daily_budget_cny = "2"
         self.hub.autonomy = self.controller
         self.assertIs(self.hub.input_fn(), AUTONOMY_WAKE)
         self.assertEqual(self.controller.claimed_wake_reason, alarm['reason'])
-        self.assertIn(alarm['reason'], self.controller._context(self.controller.claimed_wake_reason))
+        self.assertIn(alarm['reason'], self.controller._context(self.controller.claimed_wake_reason).text)
         self.assertEqual(self.controller._read_alarms()[-1]['state'], 'consumed')
 
         restarted = AutonomyController(self.chat, self.hub)
@@ -1756,7 +1781,7 @@ daily_budget_cny = "2"
         self.controller.run()
         self.assertEqual(self.controller.rows[-1]['note'], 'Felt quiet tonight, just rested.')
         restarted = AutonomyController(self.chat, self.hub)
-        self.assertIn('Felt quiet tonight, just rested.', restarted._recall_query())
+        self.assertIn('Felt quiet tonight, just rested.', restarted._context().memory_query)
         self.assertEqual(self.controller.rows[-1]['next_step'], '')
 
 
@@ -1766,9 +1791,9 @@ daily_budget_cny = "2"
         self.controller.rows = [{'started_at': (now - timedelta(hours=4-i)).isoformat(),
                                  'result': '已结束', 'lab_files_changed': [path] if i == 0 else [],
                                  'next_step': '', 'tools': []} for i in range(4)]
-        self.assertIn(path, self.controller._context())
+        self.assertIn(path, self.controller._context().text)
         self.chat.cfg.autonomy['threads'] = False
-        self.assertNotIn(path, self.controller._context())
+        self.assertNotIn(path, self.controller._context().text)
 
     def test_crash_recovery_restores_only_this_wakes_confirmed_tools_and_cost(self):
         when = datetime.fromisoformat(self.budget.clock())
@@ -1813,13 +1838,13 @@ daily_budget_cny = "2"
         self.assertGreater(self.budget.wake_cost('test', later), Decimal(0))
         self.assertEqual(Decimal(row['cost_cny']), self.budget.wake_cost('test', run_id))
         self.assertEqual(row['next_step'], '')
-        text = recovered._context()
+        text = recovered._context().text
         self.assertIn('"state": "unconfirmed"', text)
         row['next_step'] = '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。'
         self.store.append('test/tools.jsonl', dict(receipts[-1], request_id=request_id, call_id='wake:4',
                                                    autonomy_run_id=run_id, state='已核实执行', verified_by='user'))
-        self.assertNotIn('"state": "unconfirmed"', recovered._context())
-        self.assertNotIn('先核实所有', recovered._context())
+        self.assertNotIn('"state": "unconfirmed"', recovered._context().text)
+        self.assertNotIn('先核实所有', recovered._context().text)
         self.assertIn('verified by user', str(activity_history(self.store, self.cfg, 1)))
         self.assertIn('lab/saved.md', text)
         self.assertIn('lab/progress.md', text)
@@ -1937,7 +1962,7 @@ daily_budget_cny = "2"
                     chat.long_tasks._save(goal)
                     view = json.loads(chat.long_tasks.invoke('quest_check', {})[0])
                     self.assertEqual((view['status'], view['updated_at']), ('active', goal['updated_at']))
-                    self.assertIn(create['title'], controller._recall_query())
+                    self.assertIn(create['title'], controller._context().memory_query)
                 controller.run()
                 self.assertEqual(chat.long_tasks.read()['status'], 'paused')
                 self.assertFalse((files.lab / 'progress.html').exists())
@@ -1950,7 +1975,7 @@ daily_budget_cny = "2"
             'started_at': '2099-01-01T00:00:00+00:00', 'finished_at': '2099-01-01T00:01:00+00:00',
             'decision': 'd', 'reason': 'r', 'tools': tools, 'lab_files_changed': [], 'result': '完成',
             'result_reason': 'ok', 'current_focus': 'f', 'next_step': 'n', 'cost_cny': '0'})
-        context = AutonomyController(self.chat, self.hub)._context()
+        context = AutonomyController(self.chat, self.hub)._context().text
         self.assertIn('activity_id', context)
         self.assertNotIn('lab/' + 'x' * 150, context)
         card, = json.loads(activity_history(self.store, self.cfg, 1))['items']
@@ -1987,7 +2012,7 @@ daily_budget_cny = "2"
         restarted = Chat(cfg, store, Budget(store), model, tools=_directory(tools), output=lambda _: None)
         recovered = AutonomyController(restarted, self.hub)
         self.assertEqual(recovered.status()['activity_history'][-1]['result'], '被打断')
-        self.assertIn('lab/progress.md', recovered._context())
+        self.assertIn('lab/progress.md', recovered._context().text)
         self.assertEqual(recovered.rows[-1]['lab_files_changed'], ['lab/progress.md'])
         receipt = recovered.rows[-1]['tools'][-1]
         self.assertEqual((receipt['state'], receipt['result_state']), ('成功', '已截断'))
@@ -2182,12 +2207,23 @@ daily_budget_cny = "2"
         memory.context.return_value = []
         memory.bind_recall_request.side_effect = lambda req_id: req_id
         chat = Chat(self.cfg, self.store, self.budget, self.model, memory=memory)
+        note = chat.life_records.write({
+            'kind': 'note', 'title': 'Collect parcel', 'date': datetime.now().astimezone().date().isoformat(),
+        }, 'user')
         self.model.return_value = ('Autonomous summary.', 100, 20, 0)
         controller = AutonomyController(chat, self.hub)
         self.activity.set(True)
         controller.run()
+        self.assertIn('Collect parcel [today]', str(self.model.call_args.args[0]))
+        self.assertIn('Collect parcel (today)', memory.context.call_args.args[0])
         self.assertEqual(memory.confirm_delivery.call_count, 1)
         self.assertEqual(memory.rollback_recall.call_count, 0)
+
+        chat.life_records.write({'id': note['id'], 'state': 'completed'}, 'user')
+        controller.run()
+        self.assertEqual(memory.context.call_count, 2)
+        self.assertNotIn('Collect parcel [today]', str(self.model.call_args.args[0]))
+        self.assertNotIn('Collect parcel (today)', memory.context.call_args.args[0])
 
     def test_failed_wake_before_send_does_not_leak_previous_turn_stop_reason_or_model(self):
         self.activity.set(True)

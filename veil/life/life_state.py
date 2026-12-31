@@ -269,7 +269,8 @@ def _checked_today(rows, today, checks, reference):
         yield _short(title) + when
 
 
-def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, cfg=None, checks=None):
+def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, cfg=None, checks=None,
+                *, recall_clues=None):
     reference = _today_reference(today, reference)
     rows = [effective(identity_fields(r), today) for r in life_rows
             if isinstance(r, dict) and isinstance(r.get('title'), str) and r.get('kind') in ('event', 'note', 'plan')]
@@ -283,7 +284,10 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
         return (0 if day == today else 1 if day and day < today else 3, day)
 
     todos = [r for r in rows if r['kind'] == 'note' and r.get('state') == 'active' and r.get('repeat') != 'weekly']
-    todos.extend(_weekly_open(rows, today, checks, reference))
+    weekly = list(_weekly_open(rows, today, checks, reference))
+    todos.extend(weekly)
+    if recall_clues is not None:
+        recall_clues.extend(_due_life_clues(rows, weekly, today))
     if todos:
         todos.sort(key=todo_order)
         titles = ', '.join(_todo_text(row, today) for row in todos[:MAX_OPEN_TODOS])
@@ -309,16 +313,13 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
     return prompts.fill(prompts.text('life.state.brief'), {'lines': '\n'.join(lines)})
 
 
-def due_life_clues(life_rows, today, *, checks=None, reference=None):
-    """Compact due/carryover life items for autonomous memory recall queries."""
-    rows = [effective(r, today) for r in life_rows if isinstance(r, dict) and isinstance(r.get('title'), str)]
-    clues = [f"{r['title']} ({'unconfirmed from yesterday' if r['_carryover'] else 'today'})"
-             for r in _weekly_open(rows, today, checks, _today_reference(today, reference))
-             if r['_followup'] != 'snoozed']
+def _due_life_clues(rows, weekly, today):
+    for row in weekly:
+        if row['_followup'] != 'snoozed':
+            yield f"{row['title']} ({'unconfirmed from yesterday' if row['_carryover'] else 'today'})"
     for r in rows:
         if r.get('kind') == 'note' and r.get('state') == 'active' and r.get('repeat') not in ('daily', 'weekly') and r.get('date') == today:
-            clues.append(f"{r['title']} (today)")
+            yield f"{r['title']} (today)"
         elif r.get('kind') == 'event' and r.get('state', 'active') == 'active' and r.get('date') == today:
             when = f" {r['time']}" if r.get('time') else ''
-            clues.append(f"{r['title']} ({today}{when})")
-    return clues
+            yield f"{r['title']} ({today}{when})"

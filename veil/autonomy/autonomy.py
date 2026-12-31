@@ -19,20 +19,14 @@ from veil.core.agent_types import (
     RequestNotSent,
     TooLong,
     UserError,
-    character_chat_text,
     identity_text,
     now,
 )
 from veil.core.facts import (
     ACTIVITY_RESULTS,
     activity_deliveries,
-    activity_note,
-    activity_view,
     daily_activity_stats,
     tool_state,
-)
-from veil.core.facts import (
-    short_activity_text as _short_context_value,
 )
 from veil.core.model_settings import activity_paused
 from veil.paths import atomic_write_bytes
@@ -597,43 +591,6 @@ class AutonomyController:
             'quiet_hours': self.quiet_text() or None, 'quiet_enabled': self.quiet_enabled(),
         }
 
-    def _recall_query(self, wake_reason=None):
-        stamp = datetime.now().astimezone()
-        today = stamp.date().isoformat()
-
-        def snippet(row, limit):
-            return character_chat_text(row['content'], row.get('message_id')).strip()[:limit]
-
-        history = [r for r in self.chat.model_history_events
-                   if r.get('role') in ('user', 'assistant') and not r.get('recalled') and isinstance(r.get('content'), str)]
-        tail = history[-3:]
-        recent = '\n'.join(f'{r["role"]}: {snippet(r, 65)}' for r in tail) or '(none)'
-        last_user = ''
-        if not any(r['role'] == 'user' for r in tail):
-            prior_user = next((r for r in reversed(history) if r['role'] == 'user'), None)
-            if prior_user:
-                last_user = f'\nLast user message: {snippet(prior_user, 80)}'
-        task = self.chat.long_tasks.read()
-        active_task = task.get('title', '')[:80] if task and task.get('status') != 'completed' else '(none)'
-        prev = activity_view(self.rows[-1]) if self.rows else {}
-        focus = _short_context_value(prev.get('current_focus') or activity_note(prev), 80)
-        next_step = _short_context_value(prev.get('next_step'), 80)
-        reason_line = f'\nWake reason: {_short_context_value(wake_reason, 100)}' if wake_reason else ''
-        life_line = ''
-        try:
-            life_store = getattr(self.chat, 'life_records', None)
-            if life_store is not None:
-                from veil.life.life_state import due_life_clues
-                rows = life_store.read()
-                clues = due_life_clues(rows, today, checks=life_store.daily_checks(rows),
-                                       reference=stamp.isoformat())
-                if clues:
-                    life_line = '\nDue life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues[:3])
-        except (OSError, ValueError, AttributeError):
-            pass
-        return (f'Recent chat:\n{recent}{last_user}{reason_line}\nActive long task: {active_task}'
-                f'\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}{life_line}')[:800]
-
     def _capture_approval(self, prompt):
         bg = getattr(self.chat, 'bg', None)
         return approvals.capture_deferred_action(getattr(self.chat, 'pending_approvals', None), prompt, bg.run_id if bg else None)
@@ -727,8 +684,8 @@ class AutonomyController:
             if interrupted:
                 answer = ''
             else:
-                answer = self.chat.send(self._context(wake_reason), autonomy=True,
-                                        memory_query=self._recall_query(wake_reason=wake_reason))
+                context = self._context(wake_reason)
+                answer = self.chat.send(context.text, autonomy=True, memory_query=context.memory_query)
                 self._mark_missed_reported()
         except BudgetExceeded as exc:
             budget_exhausted = True

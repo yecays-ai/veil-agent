@@ -3,9 +3,10 @@ from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
+from typing import NamedTuple
 
 from veil import prompts
-from veil.core.agent_types import UserError, is_shared_chat_message
+from veil.core.agent_types import UserError, character_chat_text, is_shared_chat_message
 from veil.core.facts import (
     activity_context, activity_deliveries, activity_note,
     short_activity_text as _short_context_value,
@@ -126,22 +127,58 @@ def _earlier_activities(rows, *, include_paths):
     return prompts.text('autonomy.earlier.frame') + '\n' + '\n'.join(earlier) + '\n'
 
 
+class WakeContext(NamedTuple):
+    text: str
+    memory_query: str
+
+
+def _recall_query(history, wake_reason, task, prev, clues):
+    def snippet(row, limit):
+        return character_chat_text(row['content'], row.get('message_id')).strip()[:limit]
+
+    history = [r for r in history
+               if r.get('role') in ('user', 'assistant') and not r.get('recalled') and isinstance(r.get('content'), str)]
+    tail = history[-3:]
+    recent = '\n'.join(f'{r["role"]}: {snippet(r, 65)}' for r in tail) or '(none)'
+    last_user = ''
+    if not any(r['role'] == 'user' for r in tail):
+        prior_user = next((r for r in reversed(history) if r['role'] == 'user'), None)
+        if prior_user:
+            last_user = f'\nLast user message: {snippet(prior_user, 80)}'
+    active_task = task.get('title', '')[:80] if task and task.get('status') != 'completed' else '(none)'
+    focus = _short_context_value(prev.get('current_focus') or activity_note(prev), 80)
+    next_step = _short_context_value(prev.get('next_step'), 80)
+    reason_line = f'\nWake reason: {_short_context_value(wake_reason, 100)}' if wake_reason else ''
+    life_line = ''
+    if clues:
+        life_line = '\nDue life items: ' + '; '.join(_short_context_value(clue, 80) for clue in clues[:3])
+    return (f'Recent chat:\n{recent}{last_user}{reason_line}\nActive long task: {active_task}'
+            f'\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}{life_line}')[:800]
+
+
 def _life_wake_context(controller, stamp):
+    from veil.life.life_state import state_brief
+
     life_text = ''
+    clues = []
+    today, reference = stamp.date().isoformat(), stamp.isoformat()
     try:
-        from veil.life.life_state import state_brief
         life = controller.chat.life_records
         life_rows = life.read()
-        life_text = state_brief(life_rows=life_rows, today=stamp.date().isoformat(),
-                                moods=life.moods(), reference=stamp.isoformat(),
-                                cfg=controller.chat.cfg, checks=life.daily_checks(life_rows))
+        checks = life.daily_checks(life_rows)
+        try:
+            moods = life.moods()
+        except (OSError, ValueError, AttributeError):
+            moods = None
+        life_text = state_brief(life_rows=life_rows, today=today, moods=moods, reference=reference,
+                                cfg=controller.chat.cfg, checks=checks, recall_clues=clues)
         life_text = life_text + '\n' if life_text else ''
         from veil.life.life_care import wake_hint
         if hint := wake_hint(life.path.parent, stamp, controller.chat):
             life_text = hint + '\n' + life_text
     except (OSError, ValueError, AttributeError):
         pass
-    return life_text
+    return life_text, clues
 
 
 def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_bytes):
@@ -176,7 +213,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     if isinstance(lab, Path) and isinstance(workspace, Path):
         path = workspace_relative_path(workspace, lab).replace('\\', '/')
         lab_context = f'Lab directory (workspace-relative): {json.dumps(path, ensure_ascii=False)}. Browse with case_the_lab.\n'
-    life_text = _life_wake_context(controller, stamp)
+    life_text, clues = _life_wake_context(controller, stamp)
     missed_text = controller._missed_alarm_text()
     try:
         approvals_text = controller.chat.pending_approvals.context()
@@ -205,4 +242,5 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
             break
         size += len(replacement.encode('utf-8')) - len(sections[section].encode('utf-8'))
         sections[section] = replacement
-    return ''.join(sections.values())
+    query = _recall_query(controller.chat.model_history_events, wake_reason, task, recent[-1] if recent else {}, clues)
+    return WakeContext(''.join(sections.values()), query)

@@ -1164,7 +1164,7 @@ class CareFlowTests(unittest.TestCase):
         first = night(self.now - timedelta(seconds=4), 240)
         self.upload([first])
         cue = 'Sleep log updated'
-        self.assertIn(cue, self.controller._context())
+        self.assertIn(cue, self.controller._context().text)
         self.chat.model.side_effect = RequestNotSent('synthetic outage')
         self.controller.run()
         self.hub.autonomy = self.controller = AutonomyController(self.chat, self.hub)
@@ -1178,9 +1178,9 @@ class CareFlowTests(unittest.TestCase):
             self.assertNotIn('240 min', file.read_text(encoding='utf8'))
         self.assertNotIn('"seconds": 14400', visible)
         self.upload([dict(first, observed_at=(self.now - timedelta(seconds=2)).isoformat())])
-        self.assertNotIn(cue, self.controller._context())
+        self.assertNotIn(cue, self.controller._context().text)
         self.upload([night(self.now, 241)])
-        self.assertIn(cue, self.controller._context())
+        self.assertIn(cue, self.controller._context().text)
 
     def test_snoozed_commitment_does_not_hide_new_sleep(self):
         from veil.life import life_care
@@ -1317,7 +1317,7 @@ class CareFlowTests(unittest.TestCase):
             ),
             past,
         )
-        context = self.controller._context()
+        context = self.controller._context().text
         import re
 
         ref = re.search(r'care_ref=([a-f0-9]+)', context)[1]
@@ -1333,7 +1333,7 @@ class CareFlowTests(unittest.TestCase):
         )
         self.hub.autonomy = AutonomyController(self.chat, self.hub)
         with patch('veil.autonomy.phone_push.notify') as push:
-            self.assertNotIn('care_ref=', self.hub.autonomy._context())
+            self.assertNotIn('care_ref=', self.hub.autonomy._context().text)
             push.assert_not_called()
         rule = life_care.info(self.root, self.now)['rule']
         self.assertEqual(rule['last']['message_id'], 'saved-message')
@@ -1383,10 +1383,10 @@ class CareFlowTests(unittest.TestCase):
             self.assertNotIn('last', rule)
             self.upload([night(self.now, 450)])
             restarted = AutonomyController(self.chat, self.hub)
-            self.assertIn('Sleep commitment due', restarted._context())
-            self.assertIn('data available', restarted._context())
+            self.assertIn('Sleep commitment due', restarted._context().text)
+            self.assertIn('data available', restarted._context().text)
             push.assert_not_called()
-            self.assertNotIn('care_ref=', restarted._context())
+            self.assertNotIn('care_ref=', restarted._context().text)
             self.assertIsNone(life_care.info(self.root, self.now)['rule']['pending']['ref'])
 
             def model(messages, **kwargs):

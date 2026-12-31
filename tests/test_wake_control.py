@@ -132,7 +132,7 @@ class WakeControlTests(unittest.TestCase):
         self.controller._save_alarms(self.controller._read_alarms() + [self.past_alarm('a2', 1, 'Tell Lan good morning.')])
         self.assertTrue(self.controller.claim_due())
         self.assertEqual(self.controller.claimed_wake_reason, ['Check the poem.', 'Tell Lan good morning.'])
-        context = self.controller._context(self.controller.claimed_wake_reason)
+        context = self.controller._context(self.controller.claimed_wake_reason).text
         self.assertIn('Tell Lan good morning.', context)
         self.assertEqual(self.controller._pending_alarms(), [])
         self.assertFalse(AutonomyController(self.chat, self.controller.hub).claim_due())
