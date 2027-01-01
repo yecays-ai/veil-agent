@@ -139,6 +139,31 @@ class WakeControlTests(unittest.TestCase):
         self.assertFalse(self.controller.claim_due())
         self.assertEqual(self.controller._read_alarms()[-1]['missed_reason'], 'daily wake limit reached')
 
+    def test_tomorrow_alarm_visible_after_todays_limit_is_spent(self):
+        self.reservation_clock(limit=1)
+        self.record_wake(self.current - timedelta(hours=6))
+        at = self.current + timedelta(days=1)
+        self.schedule_alarm(at, 'Tomorrow')
+        self.assertEqual(self.controller.status()['next_wake_at'], at.isoformat())
+        self.assertFalse(self.controller.claim_due())
+
+    def test_accepted_garden_wake_survives_model_cooldown(self):
+        self.reservation_clock(limit=1)
+        self.record_wake(self.current - timedelta(hours=6))
+        router = self.chat.model_router
+        now = router._now()
+        primary = {'id': 'primary', 'key_set': True, 'provider': self.chat.cfg.provider}
+        with patch.object(self.controller, 'garden_wake_enabled', return_value=True), patch.object(
+                router, '_candidates_for_role', return_value=[primary]):
+            self.assertFalse(self.controller.queue_garden_wake('game_turn_required'))
+            router.record_failure('primary', 'timeout', TimeoutError(), cfg=self.chat.cfg)
+            self.assertFalse(self.controller.due())
+            self.assertFalse(self.controller.claim_due())
+            self.assertEqual(self.controller.garden_wake_pending, {'game_turn_required'})
+            with patch.object(router, '_now', return_value=now + timedelta(minutes=3)):
+                self.assertTrue(self.controller.claim_due())
+            self.assertEqual(self.controller.claimed_wake_reason['source'], 'garden')
+
     def test_same_time_long_notes_reserve_more_than_one_batch(self):
         self.reservation_clock(limit=3)
         self.record_wake(self.current - timedelta(hours=6))

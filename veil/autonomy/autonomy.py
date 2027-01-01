@@ -160,11 +160,9 @@ class AutonomyController:
         self.quiet_default = chat.cfg.autonomy.get('quiet_hours_enabled', self.quiet_hours is not None)
         self.started_at = datetime.fromisoformat(now())
         self.rows = chat.store.read(self.path)
-        claimed = {a['alarm_id'] for a in self._read_alarms() if a['state'] == 'claimed'}
-        if claimed:
-            # No active marker means the process never got to dispatch. Otherwise don't guess or replay.
-            reason = 'delivery unconfirmed after interruption' if self.active_path.exists() else 'wake stopped before model dispatch'
-            self._transition_alarms(claimed, 'missed', reason)
+        self._reconcile_claimed_alarms()
+        if (tasks := getattr(chat, 'paused_tasks', None)) is not None:
+            tasks.on_terminal_wake = self._finish_alarm_recovery
         self._recover_active()
         self._validate_rows()
         self._read_rhythm()
@@ -264,14 +262,43 @@ class AutonomyController:
         return sum(1 for _, group in groupby(slots, key=lambda a: max(current, self._local_time(a['at'])))
                    for _ in self._alarm_batches(group))
 
-    def _transition_alarms(self, ids, state, reason=None):
+    def _resumable_run_ids(self):
+        tasks = getattr(self.chat, 'paused_tasks', None)
+        return tasks.resumable_run_ids() if tasks is not None else set()
+
+    def _reconcile_claimed_alarms(self):
+        claimed = [a for a in self._read_alarms() if a['state'] == 'claimed']
+        if not claimed:
+            return
+        resumable = self._resumable_run_ids() if any(a.get('wake_id') for a in claimed) else set()
+        ids = {a['alarm_id'] for a in claimed if a.get('wake_id') not in resumable}
+        if ids:
+            reason = 'delivery unconfirmed after interruption' if self.active_path.exists() else 'wake stopped before model dispatch'
+            self._transition_alarms(ids, 'missed', reason)
+
+    def _finish_alarm_recovery(self, run_id, received=False):
+        # An initial wake still in flight resolves its own alarm receipt.
+        if not received and self.active and self.chat.bg and self.chat.bg.run_id == run_id:
+            return
+        ids = {a['alarm_id'] for a in self._read_alarms()
+               if a['state'] == 'claimed' and a.get('wake_id') == run_id}
+        if ids:
+            self._transition_alarms(ids, 'consumed' if received else 'missed',
+                                    None if received else 'wake recovery ended before model input')
+
+    def _transition_alarms(self, ids, state, reason=None, *, wake_id=None):
         try:
             alarms = self._read_alarms()
             for alarm in alarms:
                 if alarm['alarm_id'] in ids:
                     alarm['state'] = state
+                    if wake_id:
+                        alarm['wake_id'] = wake_id
                     if reason:
                         alarm['missed_reason'] = reason
+                    elif state == 'consumed':
+                        alarm.pop('missed_reason', None)
+                        alarm.pop('missed_reported', None)
             self._save_alarms(alarms)
         except OSError as exc:
             raise UserError('Scheduled wake state could not be updated safely; no wake was started. Keep the data folder intact.') from exc
@@ -452,7 +479,7 @@ class AutonomyController:
 
     def next_wake(self):
         state = self.activity.snapshot()
-        if not state['enabled'] or activity_paused(self.chat.cfg, 'autonomy') or self._eligible_count() >= self.daily_max_runs:
+        if not state['enabled'] or activity_paused(self.chat.cfg, 'autonomy'):
             return None
         current = datetime.now().astimezone()
         periodic = self._periodic_next_wake(state)
@@ -466,7 +493,8 @@ class AutonomyController:
                 periodic = None
         for alarm in pending:
             alarm_at = self._local_time(alarm['at'])
-            if self.in_quiet(alarm_at):
+            day = self._today(max(alarm_at, current))
+            if self.in_quiet(alarm_at) or self._eligible_count(day) >= self.activity.wake_limit(self.chat.cfg, day):
                 continue
             if periodic is None or alarm_at <= periodic:
                 return alarm_at
@@ -616,7 +644,7 @@ class AutonomyController:
         if quiet_ids := {a['alarm_id'] for a in due_alarms if self.in_quiet(self._local_time(a['at']))}:
             self._transition_alarms(quiet_ids, 'missed', 'night quiet hours')
             due_alarms[:] = [a for a in due_alarms if a['alarm_id'] not in quiet_ids]
-        return wake_context.routes_cooling(self.chat)
+        return False
 
     def garden_wake_enabled(self):
         return (self.chat.cfg.autonomy.get('garden_wake_enabled') is True and self.daily_max_runs > 0
@@ -648,6 +676,8 @@ class AutonomyController:
             self.garden_wake_pending.clear()
         if self._wake_blocked(current, alarms, garden=self.garden_wake_pending):
             self.garden_wake_pending.clear()
+            return False
+        if wake_context.routes_cooling(self.chat):
             return False
         if alarms:
             if claim:
@@ -791,6 +821,8 @@ class AutonomyController:
             if garden:
                 active['wake_source'] = 'garden'
             atomic_write_bytes(self.active_path, (json.dumps(active) + '\n').encode('utf-8'))
+            if ids:
+                self._transition_alarms(ids, 'claimed', wake_id=started_at)
             pending_approvals = getattr(self.chat, 'pending_approvals', None)
             if pending_approvals is not None and not self.should_yield():
                 grant = pending_approvals.take_next_budget_grant(self.should_yield, wake_id=started_at)
@@ -828,7 +860,7 @@ class AutonomyController:
                 turn = bg.turn if bg else None
                 if turn and turn.model_received_input:
                     self._transition_alarms(ids, 'consumed')
-                else:
+                elif started_at not in self._resumable_run_ids():
                     reason = 'delivery unconfirmed' if turn and turn.actual_model else 'wake stopped before model dispatch'
                     self._transition_alarms(ids, 'missed', reason)
             if not self.rows or self.rows[-1].get('started_at') != started_at:
@@ -846,6 +878,8 @@ class AutonomyController:
         record.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [started_at]).get(started_at, {}))
 
     def finish_resumed_wake(self, run_id, bg, answer=None, failure=None):
+        if bg.turn and bg.turn.model_received_input:
+            self._finish_alarm_recovery(run_id, received=True)
         index = next((i for i in reversed(range(len(self.rows))) if self.rows[i].get('started_at') == run_id), None)
         if index is None:
             return

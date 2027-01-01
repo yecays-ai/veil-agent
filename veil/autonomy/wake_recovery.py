@@ -29,6 +29,12 @@ class PausedTasks:
         self.budget, self.character_id = budget, character_id
         self.path = router.path
         self._claimed_task_id = None
+        self.on_terminal_wake = None
+
+    def _end_wake(self, task):
+        if (self.on_terminal_wake and task and task['status'] not in ('waiting', 'resuming')
+                and (run_id := task.get('autonomy_run_id'))):
+            self.on_terminal_wake(run_id)
 
     def paused_task(self, task_id=None):
         with self.store.mutex:
@@ -122,6 +128,12 @@ class PausedTasks:
         return next((task for task in tasks if task['status'] == 'resuming'),
                     next((task for task in tasks if task['status'] == 'waiting'), tasks[-1] if tasks else None))
 
+    def resumable_run_ids(self):
+        with self.store.mutex:
+            tasks = self._records(read_routing_state(self.path))
+        return {task['autonomy_run_id'] for task in tasks
+                if task.get('autonomy_run_id') and task['status'] in ('waiting', 'resuming')}
+
     def has_paused_tasks(self):
         try:
             state = read_routing_state(self.path)
@@ -133,7 +145,7 @@ class PausedTasks:
         """Cancel all pending runs unless a particular task or request was selected."""
         with self.store.mutex:
             state = read_routing_state(self.path)
-            changed = False
+            cancelled = []
             for task in self._records(state):
                 if task_id is not None and task['id'] != task_id:
                     continue
@@ -142,10 +154,13 @@ class PausedTasks:
                 if task['status'] in ('waiting', 'resuming'):
                     task.update(status='cancelled', cancel_reason=str(reason or 'user_cancelled')[:100],
                                 updated_at=self.router._now().isoformat())
-                    changed = True
-            if changed:
+                    cancelled.append(task)
+            if cancelled:
                 save_routing_state(self.path, state)
-            return changed
+                for task in cancelled:
+                    if task['id'] != self._claimed_task_id:
+                        self._end_wake(task)
+            return bool(cancelled)
 
     def is_paused_task_cancelled(self, task_id=None):
         with self.store.mutex:
@@ -160,6 +175,7 @@ class PausedTasks:
             if task_id == self._claimed_task_id:
                 self._claimed_task_id = None
             if not task or task['status'] != 'resuming':
+                self._end_wake(task)
                 return task
             if suspended:
                 task.update(status='waiting', resume_attempts=max(0, task['resume_attempts'] - 1))
@@ -177,6 +193,7 @@ class PausedTasks:
             if not completed and task['status'] == 'waiting':
                 task['resume_after'] = (self.router._now() + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS)).isoformat()
             save_routing_state(self.path, state)
+            self._end_wake(task)
             return task
 
     @staticmethod
@@ -205,17 +222,19 @@ class PausedTasks:
             waiting = [item for item in self._records(state) if item['status'] == 'waiting' and item.get('autonomy')]
             if not waiting:
                 return None
-            task, changed = None, False
+            task, cancelled = None, []
             for item in waiting:
                 goal = chat.long_tasks.find(item['task_id']) if item.get('task_id') else None
                 status = self._goal_status(item, goal)
                 if status in ('completed', 'replaced'):
                     item.update(status='cancelled', cancel_reason='goal_' + status, updated_at=now_dt.isoformat())
-                    changed = True
+                    cancelled.append(item)
                 elif status == 'active' and task is None and (_parse_iso(item.get('resume_after')) or now_dt) <= now_dt:
                     task = item
-            if changed:
+            if cancelled:
                 save_routing_state(self.path, state)
+                for item in cancelled:
+                    self._end_wake(item)
             if task is None:
                 return None
             if chat.autonomy_controller:
@@ -228,12 +247,14 @@ class PausedTasks:
                 task['cancel_reason'] = 'user_stop'
                 task['updated_at'] = self.router._now().isoformat()
                 save_routing_state(self.path, state)
+                self._end_wake(task)
                 return None
             if (task.get('role') == 'glance' or not _can_auto_resume(task.get('failed_candidates'))
                     or int(task.get('resume_attempts') or 0) >= int(task.get('max_resume_attempts') or DEFAULT_MAX_RESUME_ATTEMPTS)):
                 task['status'] = 'exhausted'
                 task['updated_at'] = now_dt.isoformat()
                 save_routing_state(self.path, state)
+                self._end_wake(task)
                 return None
             if ledger_recovery.is_unverified(chat.store.root):
                 return None
@@ -248,6 +269,7 @@ class PausedTasks:
                 task['cancel_reason'] = 'authorization_or_key_revoked'
                 task['updated_at'] = now_dt.isoformat()
                 save_routing_state(self.path, state)
+                self._end_wake(task)
                 return None
             ready = [c for c in eligible_any if not self.router.candidate_health(c['provider'], state)['in_cooldown']]
             if not ready:
@@ -266,9 +288,11 @@ class PausedTasks:
         task_id = task.get('id')
         if chat.user_stop.is_set() or self.is_paused_task_cancelled(task_id):
             self.cancel_paused_task('user_stop', task_id=task_id)
+            self._finish_claim(task, False)
             return
         if not task.get('autonomy'):
             self.cancel_paused_task('manual_retry_required', task_id=task_id)
+            self._finish_claim(task, False)
             return
 
         starting = chat.long_tasks.read_all()
@@ -286,6 +310,7 @@ class PausedTasks:
         status = self._goal_status(task, starting_task)
         if status in ('completed', 'replaced'):
             self.cancel_paused_task('goal_' + status, task_id=task_id)
+            self._finish_claim(task, False)
             return
         if status != 'active' or (runner and not runner.wake_allowed()):
             self._finish_claim(task, False, suspended=True)
@@ -293,6 +318,7 @@ class PausedTasks:
         reason = task.get('wake_reason')
         if isinstance(reason, dict) and reason.get('source') == 'garden' and not (runner and runner.garden_wake_enabled()):
             self.cancel_paused_task('garden_unavailable', task_id=task_id)
+            self._finish_claim(task, False)
             return
         if task.get('task_id'):
             task = {**task, 'goal': starting_task['goal']}

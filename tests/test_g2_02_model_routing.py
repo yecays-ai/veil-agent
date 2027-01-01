@@ -1283,6 +1283,60 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub.chat = chat
         return AutonomyController(chat, hub)
 
+    def _paused_alarm(self):
+        harness, recover = _offline_until_recovered("Done.")
+        self.now_dt = datetime.now().astimezone()
+        _, store, _, chat, _ = self._make_chat(harness)
+        runner = self._activity_runner(chat)
+        runner._save_alarms([dict(alarm_id='example', state='pending', reason='SYNTHETIC_ALARM_TEST',
+                                  at=(self.now_dt - timedelta(minutes=1)).isoformat())])
+        self.assertTrue(runner.claim_due())
+        runner.run()
+        task = chat.paused_tasks.paused_task()
+        self.assertEqual(task['status'], 'waiting')
+        self.assertEqual(runner._read_alarms()[0]['state'], 'claimed')
+        self.assertEqual(runner._missed_alarm_text(), '')
+        return harness, recover, store, chat, runner, task
+
+    def test_alarm_retry_only_consumes_once_after_restart_and_model_receives_note(self):
+        harness, recover, store, _, _, task = self._paused_alarm()
+        recover()
+        self._advance(3600)
+        _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
+        runner = self._activity_runner(restarted)
+        self.assertEqual(runner._read_alarms()[0]['state'], 'claimed')
+        due = restarted.paused_tasks.claim_due_paused_task(restarted)
+        self.assertIsNotNone(due)
+        resume_claimed(restarted, due, runner.hub.output, runner=runner)
+        self.assertEqual(restarted.paused_tasks.paused_task(task['id'])['status'], 'completed')
+        self.assertEqual(runner._read_alarms()[0]['state'], 'consumed')
+        self.assertEqual(len(store.read('test/autonomy.jsonl')), 1)
+        payload = str(harness.calls[-1]['messages'])
+        self.assertIn('Scheduled wake note:', payload)
+        self.assertNotIn('Scheduled wake report for', payload)
+        self.assertEqual(payload.count('SYNTHETIC_ALARM_TEST'), 1)
+
+    def test_cancelled_alarm_recovery_marks_missed_only_after_terminal_state(self):
+        _, _, _, chat, runner, task = self._paused_alarm()
+        chat.paused_tasks.cancel_paused_task(task_id=task['id'])
+        self.assertEqual(runner._read_alarms()[0]['state'], 'missed')
+        self.assertIn('wake recovery ended before model input', runner._missed_alarm_text())
+        self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
+
+    def test_alarm_recovery_exhaustion_preserves_claim_until_last_attempt(self):
+        _, _, store, chat, runner, task = self._paused_alarm()
+        for attempt in range(task['max_resume_attempts']):
+            self._advance(3600)
+            due = chat.paused_tasks.claim_due_paused_task(chat)
+            self.assertIsNotNone(due)
+            resume_claimed(chat, due, runner.hub.output, runner=runner)
+            status = chat.paused_tasks.paused_task(task['id'])['status']
+            self.assertEqual(runner._read_alarms()[0]['state'],
+                             'missed' if status == 'exhausted' else 'claimed')
+        self.assertEqual(status, 'exhausted')
+        self.assertEqual(len(store.read('test/autonomy.jsonl')), 1)
+        self.assertIn('wake recovery ended before model input', runner._missed_alarm_text())
+
     def test_backup_can_restore_a_file_but_cannot_replay_a_primary_append(self):
         def endpoint(req):
             step = len(harness.calls)
