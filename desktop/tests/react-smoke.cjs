@@ -33,7 +33,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   let mcpView={enabled:true,revision:8,services:[{id:'sample',enabled:true,permission:'ask',status:'connected',tools:['fixture-first-tool']},{id:'galatea_garden',builtin:true,enabled:true,status:'connected',tools:['fixture-garden-tool']} ]};
   let appAllowed=false; const appWrites=[];
   const modelWrites=[],external=[],relationshipWrites=[];
-  const instructionWrites=[],approvalWrites=[],activityWrites=[];
+  const instructionWrites=[],approvalWrites=[],activityWrites=[],diagnosticTraces=[];
   let instructionPage={generated_at:'2026-12-26T10:00:00Z',categories:[{title:'核心',entries:[
     {id:'inst-a',title:'指令A',kind:'prompt',text:'原文A',editable:true,overridden:false},
     {id:'inst-b',title:'指令B',kind:'prompt',text:'原文B',editable:true,overridden:true},
@@ -140,9 +140,14 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/diagnostics/overview') {
       const hours = u.searchParams.get('hours') || '72';
       data = {generated_at:'2026-12-26T10:02:00Z',service:{ready:true,model:'fixture-model'},
-              issues:[{id:'iss-'+hours,title:'异常-'+hours+'h',module_label:'chat',request_id:'tr-'+hours}]};
+              issues:[{id:'iss-'+hours,title:'异常-'+hours+'h',module_label:'tools',request_id:'tr-'+hours,
+                ...(hours==='72'?{run_id:'wake-72',call_id:'tool-call-72'}:{})}]};
     }
-    else if(u.pathname==='/api/diagnostics/trace') data={chain:{request_id:u.searchParams.get('request_id'),note:'trace-'+u.searchParams.get('request_id')}};
+    else if(u.pathname==='/api/diagnostics/trace') {
+      diagnosticTraces.push(Object.fromEntries(u.searchParams));
+      const request_id=u.searchParams.get('request_id'), call_id=u.searchParams.get('call_id');
+      data={chain:{request_id,note:'trace-'+request_id,tools:[{call_id:call_id||'unrelated-tool-call'}]}};
+    }
     else if(u.pathname==='/api/diagnostics/memory-review') data={items:[{ref:'r1',source_key:'k1',title:'核查草稿1',draft:'草稿正文',status:'pending',reason:'测试',message_count:2,time:'2026-12-26T10:00:00Z'}]};
     else if(u.pathname==='/api/brain/health/archive'){
       const issues=['2027-01-08-002','2027-01-01-001'];
@@ -347,8 +352,13 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await wait(()=>run('document.body.textContent.includes("异常-72h")'),'diagnostics issues not loaded');
   await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="查看这一轮").click()');
   await wait(()=>run('document.body.textContent.includes("trace-tr-72")'),'diagnostics trace not loaded');
+  assert.deepEqual(diagnosticTraces,[{request_id:'tr-72',run_id:'wake-72',call_id:'tool-call-72'}]);
+  assert.equal(await run('document.body.textContent.includes("tool-call-72") && !document.body.textContent.includes("unrelated-tool-call")'),true);
   await run(`(()=>{const s=document.querySelector("select");s.value="24";s.dispatchEvent(new Event("change",{bubbles:true}));})()`);
   await wait(()=>run('document.body.textContent.includes("异常-24h") && !document.body.textContent.includes("trace-tr-72")'),'diagnostics time filter did not refresh or clear trace');
+  await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="查看这一轮").click()');
+  await wait(()=>run('document.body.textContent.includes("trace-tr-24")'),'request-only diagnostics trace not loaded');
+  assert.deepEqual(diagnosticTraces[1],{request_id:'tr-24'});
   const instructionReads=()=>requests.filter(([method,url])=>method==='GET'&&url==='/api/instructions').length;
   const previousReads=instructionReads();
   await run('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("指令集")).click()');

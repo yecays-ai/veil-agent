@@ -8,18 +8,17 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from veil.core.facts import activity_actions, long_task_rows
 from veil.tools.recorded_tools import recorded_tool_name
-from veil.tools.tool_facts import tool_fact_rows, tool_fact_status
 from veil.autonomy import phone_push
 from veil.brain.consolidation_state import load_state as dream_state
 from veil.brain.content_safety import redact_text
 from veil.brain.recent_experiences import last_glance
 from veil.brain.memory_tool_protocol import NATIVE_TOOLS
 from veil.system.diagnostic_report import (
-    AUTONOMY_LOG, CHECKPOINT, CONSOLIDATION_STATE, CONTEXT_LOG,
+    AUTONOMY_LOG, CONSOLIDATION_STATE, CONTEXT_LOG,
     MEMORY_DIAGNOSTICS, PROVIDER_LOG, TOOLS_LOG,
     _guard, _json, _now, _parse_time,
     _dir_size as _dir_size, _git_info as _git_info, project_wakes,
-    _role_dir, _rows, _text, _time_text, format_report, provider_path as provider_path,
+    _role_dir, _rows, _text, _time_text, format_report, provider_path as provider_path, tool_evidence,
     service_error_path, service_info, trace as trace, valid_id as valid_id,
 )
 
@@ -138,7 +137,8 @@ def _diagnostic_history(root, role, *, failures_only=False):
     ended = [] if failures_only else [r for r in wakes if r.get('result') in ('已结束', '完成')]
     outcomes = ('失败',) if failures_only else ('失败', '部分完成', '搁置', '被打断')
     projected = project_wakes(base, (r for r in wakes if r.get('result') in outcomes))
-    return {TOOLS_LOG: _rows(base / TOOLS_LOG), PROVIDER_LOG: _rows(base / PROVIDER_LOG, 400),
+    return {TOOLS_LOG: list(tool_evidence(base, _rows(base / TOOLS_LOG), checkpoints=not failures_only)),
+            PROVIDER_LOG: _rows(base / PROVIDER_LOG, 400),
             CONTEXT_LOG: _rows(base / CONTEXT_LOG, 400),
             AUTONOMY_LOG: [*ended, *projected], 'glance': last_glance(base),
             CONSOLIDATION_STATE: dream_state(base / CONSOLIDATION_STATE),
@@ -182,12 +182,12 @@ def _report_modules(root, role, hub, history, health, now):
     base = _role_dir(root, role)
     chat = getattr(hub, 'chat', None)
     budget = getattr(chat, 'budget', None)
-    tools = [row for row, _ in tool_fact_rows(history[TOOLS_LOG])]
+    tools = history[TOOLS_LOG]
     def success(row):
-        return tool_fact_status(row) in ('succeeded', 'verified_executed')
+        return row['diagnostic_status'] in ('succeeded', 'verified_executed')
 
     def failure(row):
-        return tool_fact_status(row) == 'failed' and row.get('state') in ('出错', '失败', '超时')
+        return row['diagnostic_status'] == 'failed' and row.get('state') in ('出错', '失败', '超时')
 
     glance = history['glance']
     dream = history[CONSOLIDATION_STATE]
@@ -231,12 +231,13 @@ def _issue(time_value, module, kind, severity, title, detail='', request_id='', 
     parts = (time_value, module, kind, title, request_id, run_id, call_id, detail[:120])
     raw = 'stable|' + _text(stable_key) if stable_key else '|'.join(map(_text, parts))
     row_id = hashlib.sha1(raw.encode('utf-8', 'ignore')).hexdigest()[:12]
+    # A recorded request/run ties the incident to a turn, not to a successful execution.
     row = {'id': row_id,
            'time': _time_text(time_value), 'module': module,
            'module_label': MODULE_LABELS.get(module, module), 'kind': kind,
            'severity': severity, 'title': title, 'detail': detail,
            'request_id': request_id, 'run_id': run_id,
-           'call_id': call_id, 'confirmed': bool(request_id or run_id or call_id), 'recovery': 'unknown'}
+           'call_id': call_id, 'confirmed': bool(request_id or run_id), 'recovery': 'unknown'}
     if extra:
         row.update(extra)
     return row
@@ -248,11 +249,6 @@ def _recent(rows, cutoff, *keys):
         when = _parse_time(next((row.get(key) for key in keys if row.get(key)), None))
         if when is not None and when >= cutoff:
             yield when, row
-
-
-def _receipt_key(row):
-    key = row.get('request_id'), row.get('call_id'), recorded_tool_name(row)
-    return key if all(isinstance(value, str) and value for value in key) else None
 
 
 def _request_issues(base, history, cutoff, failures_only):
@@ -272,19 +268,15 @@ def _request_issues(base, history, cutoff, failures_only):
                       request_id=request_id, run_id=run_id,
                       extra={'model': row.get('model'), 'source': _text(row.get('kind')) or 'unknown',
                              'note': '' if (request_id or run_id) else '旧记录没有关联 id，无法确认属于哪一轮'})
-    receipts = set()
-    for row, orphaned in tool_fact_rows(history[TOOLS_LOG]):
-        if key := _receipt_key(row):
-            receipts.add(key)
-        when = _parse_time(row.get('time'))
-        if not when or when < cutoff:
-            continue
-        status = tool_fact_status(row, orphaned=orphaned)
+    for when, row in _recent(history[TOOLS_LOG], cutoff):
+        status = row['diagnostic_status']
         if failures_only and status != 'failed':
             continue
         detail = row.get('detail')
         if status in ('unconfirmed', 'in_progress'):
             kind, severity, title = 'unknown_side_effect', 'attention', '执行结果未确认'
+            if row['checkpoint_only']:
+                title, detail = '的结果没有确认', '副作用可能已经发生；请先核对目标。'
         elif status == 'confirmation_required':
             kind, severity, title = 'service_confirmation', 'notice', '服务要求确认'
         elif status == 'failed' and row.get('state') in ('出错', '失败', '超时'):
@@ -297,18 +289,6 @@ def _request_issues(base, history, cutoff, failures_only):
         yield _issue(when, 'tools', kind, severity, f'{recorded_tool_name(row)} {title}', detail=detail,
                      request_id=row.get('request_id'), run_id=row.get('autonomy_run_id'), call_id=row.get('call_id'),
                      extra={'note': '需要先核对目标，再决定是否重试'} if kind == 'unknown_side_effect' else None)
-    if not failures_only:
-        checkpoint = _json(base / CHECKPOINT, {})
-        evidence = checkpoint.get('evidence') if isinstance(checkpoint, dict) else None
-        for when, item in _recent((r for r in evidence or () if isinstance(r, dict)), cutoff):
-            # Checkpoints are historical fallback evidence, not a second outcome for a ledger call.
-            if (_receipt_key(item) in receipts or item.get('read_only') is True
-                    or tool_fact_status(item) != 'unconfirmed'):
-                continue
-            yield _issue(when, 'tools', 'unknown_side_effect', 'attention', f"{recorded_tool_name(item)} 的结果没有确认",
-                         detail='副作用可能已经发生；程序已阻止自动重试。',
-                         request_id=item.get('request_id'), call_id=item.get('call_id'),
-                         extra={'note': '需要先核对目标，再决定是否重试'})
     for when, row in _recent(history[AUTONOMY_LOG], cutoff, 'finished_at', 'started_at'):
         result = row.get('result')
         if result != '失败' and (failures_only or result not in ('部分完成', '搁置', '被打断')):

@@ -207,6 +207,34 @@ def service_error_path(root):
     return Path(root) / 'web_service_error.txt'
 
 
+def tool_evidence(base, rows, *, checkpoints=True):
+    """One outcome per ledger call; an old checkpoint can fill a missing receipt, not override it."""
+    from veil.core.facts import tool_fact_rows, tool_fact_status
+
+    def identity(row):
+        key = row.get('request_id'), row.get('call_id'), recorded_tool_name(row)
+        return key if all(isinstance(v, str) and v for v in key) else None
+
+    seen = set()
+    for row, orphaned in tool_fact_rows(rows):
+        if checkpoints and (key := identity(row)):
+            seen.add(key)
+        yield {**row, 'diagnostic_status': tool_fact_status(row, orphaned=orphaned), 'checkpoint_only': False}
+    if not checkpoints:
+        return
+    saved = _json(base / CHECKPOINT, {})
+    if not isinstance(saved, dict) or not isinstance(saved.get('evidence'), list):
+        return
+    for row in saved['evidence']:
+        if not isinstance(row, dict) or row.get('read_only') is True or tool_fact_status(row) != 'unconfirmed':
+            continue
+        if key := identity(row):
+            if key in seen:
+                continue
+            seen.add(key)
+        yield {**row, 'diagnostic_status': 'unconfirmed', 'checkpoint_only': True}
+
+
 def project_wakes(base, rows):
     from veil.core.facts import ToolHistory, project_activity_rows
     return project_activity_rows(rows, lambda: read_observations(base / 'chat.jsonl')[0],
@@ -222,12 +250,13 @@ def trace(root, role, request_id='', run_id='', call_id=''):
     contexts = _rows(base / CONTEXT_LOG, 400)
     failures = _rows(base / PROVIDER_LOG, 400)
 
+    evidence = list(tool_evidence(base, tools))
+    checkpoint = [row for row in evidence if row['checkpoint_only']]
     conflict = False
     if call_id:
-        from veil.core.facts import tool_fact_rows
         owners = [(_text(row.get('request_id')), _text(row.get('autonomy_run_id')))
-                  for row, _ in tool_fact_rows(r for r in tools if r.get('call_id') == call_id)
-                  if (not request_id or row.get('request_id') == request_id)
+                  for row in evidence if row.get('call_id') == call_id
+                  and (not request_id or row.get('request_id') == request_id)
                   and (not run_id or not row.get('autonomy_run_id') or row['autonomy_run_id'] == run_id)]
         if len(owners) == 1:
             request_id, recorded_run = owners[0]
@@ -236,7 +265,7 @@ def trace(root, role, request_id='', run_id='', call_id=''):
             conflict = True
 
     selected_request = request_id
-    ids = dict.fromkeys(_text(row['request_id']) for row in (*tools, *contexts, *failures)
+    ids = dict.fromkeys(_text(row['request_id']) for row in (*evidence, *contexts, *failures)
                         if run_id and row.get('request_id') and (row.get('autonomy_run_id') or row.get('run_id')) == run_id)
     if request_id:
         conflict = conflict or bool(run_id and request_id not in ids)
@@ -322,6 +351,10 @@ def trace(root, role, request_id='', run_id='', call_id=''):
         chain['tools'] = [tool_row(row) for row in tools if matches(row) and (not call_id or row.get('call_id') == call_id)]
     else:
         chain['tools'] = [tool_row(row) for row in tools if _text(row.get('call_id')) == call_id]
+    for row in checkpoint:
+        if (not call_id or row.get('call_id') == call_id) and (matches(row) if ids or run_id else call_id):
+            chain['tools'].append({'time': _time_text(row.get('time')), 'tool': recorded_tool_name(row),
+                                   'call_id': row.get('call_id'), 'source': 'checkpoint', 'state': '结果未确认'})
     if run_id.startswith('glance:'):
         from veil.brain.recent_experiences import last_glance
         glance = last_glance(base)

@@ -180,6 +180,22 @@ class IssueTests(Base):
         self.assertNotIn('Fictional permission check', report)
         self.assertNotIn('Fixture transport disconnected', report)
 
+    def test_checkpoint_only_issue_traces_the_same_uncertain_call_without_private_evidence(self):
+        item = {'time': iso(3), 'request_id': 'req-old', 'call_id': 'call-old', 'tool': 'scribble',
+                'state': '结果未知', 'read_only': False, 'evidence': 'private checkpoint content'}
+        write_json(self.role_root / 'investigation-checkpoint.json', {'evidence': [item, item]})
+        issue, = overview(self.root, self.role)['issues']
+        for ids in ({'request_id': issue['request_id']}, {'call_id': issue['call_id']}):
+            chain = diagnostics.trace(self.root, self.role, **ids)
+            self.assertTrue(chain['confirmed'])  # Association only; the action is still unconfirmed.
+            receipt, = chain['tools']
+            self.assertEqual((receipt['source'], receipt['state']), ('checkpoint', '结果未确认'))
+            self.assertNotIn('private', json.dumps(chain))
+        item.pop('request_id')
+        write_json(self.role_root / 'investigation-checkpoint.json', {'evidence': [item]})
+        self.assertFalse(overview(self.root, self.role)['issues'][0]['confirmed'])
+        self.assertFalse(diagnostics.trace(self.root, self.role, call_id='call-old')['confirmed'])
+
     def test_checkpoint_uses_latest_exact_terminal_tool_receipt(self):
         unknown = {'time': iso(8), 'tool': 'write_file', 'call': 'saved-signature', 'state': '结果未知',
                    'source': 'Lab/demo', 'evidence': 'started', 'read_only': False}
@@ -398,6 +414,8 @@ class ReviewFixTests(Base):
         write_rows(self.role_root / 'provider-errors.jsonl',
                    [{'time': iso(5), 'request_id': 'older', 'status': 503}] +
                    [{'time': iso(4), 'request_id': 'recent', 'status': 503}] * 400)
+        write_json(self.role_root / 'investigation-checkpoint.json', {'evidence': 123})
+        self.assertTrue(diagnostics.trace(self.root, self.role, request_id='recent')['confirmed'])
         outside = diagnostics.trace(self.root, self.role, request_id='older')
         self.assertFalse(outside['confirmed'])
         self.assertIn('记录窗口', outside['note'])

@@ -69,13 +69,15 @@ export function WorkbenchDiagnosticsPane({
   }, [issues.length, onStatus, overview, task.busy]);
 
   async function showTrace(issue: Issue) {
-    const key = issue.request_id ? "request_id" : issue.run_id ? "run_id" : "call_id";
-    const value = issue.request_id || issue.run_id || issue.call_id;
-    if (!value) return;
+    const params = new URLSearchParams();
+    for (const key of ["request_id", "run_id", "call_id"] as const) {
+      if (issue[key]) params.set(key, issue[key]);
+    }
+    if (!params.size) return;
     setTrace(null);
     await task.runLatest(
       traceVersion,
-      () => api<{ chain: Record<string, unknown>; snapshots?: unknown[] }>(`/api/diagnostics/trace?${new URLSearchParams({ [key]: value })}`),
+      () => api<{ chain: Record<string, unknown>; snapshots?: unknown[] }>(`/api/diagnostics/trace?${params}`),
       (res) => setTrace({ id: issue.id, data: { ...res.chain, snapshots: res.snapshots } }),
     );
   }

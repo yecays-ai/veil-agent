@@ -84,6 +84,23 @@ class RuntimeReceiptTests(unittest.TestCase):
         self.assertEqual(diagnostics.trace(self.store.root, 'fixture', request_id='req-failure')['snapshots'],
                          data['snapshots'])
 
+    def test_diagnostics_tool_issue_traces_only_the_clicked_call(self):
+        from urllib.parse import urlencode
+
+        hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
+        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store)
+        request = self._start_fixture_http(hub)
+        for req, call, tool in [('aa', 'cc', 'target'), ('aa', 'dd', 'sibling'), ('bb', 'cc', 'other')]:
+            self.store.append('fixture/tools.jsonl', {'time': now(), 'tool': tool, 'state': '失败',
+                              'request_id': req, 'call_id': call, 'autonomy_run_id': 'wake'})
+        chosen = next(row for row in request('/api/diagnostics/overview?failures=1')['issues']
+                      if row['title'].startswith('target'))
+        query = urlencode({key: chosen[key] for key in ('request_id', 'run_id', 'call_id')})
+        chain = request('/api/diagnostics/trace?' + query)['chain']
+        self.assertTrue(chain['confirmed'])
+        self.assertEqual([row['tool'] for row in chain['tools']], ['target'])
+        self.assertEqual(chain['request_ids'], ['aa'])
+
     def test_diagnostics_trace_matches_only_exact_glance_and_dream_fact(self):
         from veil.system import diagnostics
 
