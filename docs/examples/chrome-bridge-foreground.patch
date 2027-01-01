@@ -1,0 +1,38 @@
+--- a/extension/background.js
++++ b/extension/background.js
+@@ -382,3 +382,15 @@
+       if (command.group !== false) await groupAgentTab(tab.id);
+-      return handle({ type: "attach", tabId: tab.id }, clientId);
++      const attached = await handle({ type: "attach", tabId: tab.id }, clientId);
++      if (command.showWindow !== true || command.active === false) return attached;
++      try {
++        const current = await chrome.tabs.get(tab.id);
++        if (!current.active) return { ...attached, windowFocused: false };
++        const win = await chrome.windows.get(current.windowId);
++        if (win.state === "minimized") await chrome.windows.update(current.windowId, { state: "normal" });
++        const shown = await chrome.windows.update(current.windowId, { focused: true });
++        return { ...attached, windowFocused: shown.focused && shown.state !== "minimized" };
++      } catch {
++        // The tab was opened; a failed window activation is not a failed navigation.
++        return { ...attached, windowFocused: false };
++      }
+     }
+--- a/src/tools.ts
++++ b/src/tools.ts
+@@ -498,3 +498,3 @@
+         url: z.string().describe("URL to open, e.g. https://example.com"),
+-        background: z.boolean().optional().describe("Open without focusing the tab. Defaults to false."),
++        background: z.boolean().optional().describe("True: open a background tab. Explicit false: show the Chrome window. Omit: select tab without changing window visibility."),
+       },
+@@ -502,5 +502,9 @@
+     guard(async ({ url, background }) => {
+-      const info = await browser.command<{ id: number }>("newTab", { url, active: !background });
++      const info = await browser.command<{ id: number; windowFocused?: boolean }>("newTab", {
++        url, active: !background, showWindow: background === false,
++      });
+       await browser.settle(500);
+-      return snapshot(`Opened ${url} in tab ${info.id}.`);
++      const visibility = background !== false ? "" : info.windowFocused
++        ? " Chrome window was focused." : " Chrome window visibility was not confirmed; the tab is already open.";
++      return snapshot(`Opened ${url} in tab ${info.id}.${visibility}`);
+     }),
