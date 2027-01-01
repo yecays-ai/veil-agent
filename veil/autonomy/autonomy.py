@@ -6,6 +6,7 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import groupby
 
 from veil import prompts
 from veil.autonomy import wake_context, wake_record
@@ -235,6 +236,34 @@ class AutonomyController:
     def _local_time(value):
         return datetime.fromisoformat(value).astimezone()
 
+    @staticmethod
+    def _alarm_note(alarm):
+        return alarm['reason'] + (' ' + alarm['ref'] if alarm.get('ref') else '')
+
+    @staticmethod
+    def _alarm_note_bytes(note):
+        return len(json.dumps(note, ensure_ascii=False).encode()) + 2
+
+    def _alarm_batches(self, alarms):
+        # The original notes and references must fit in one wake; coalesce what fits.
+        batch, remaining = [], ALARM_CONTEXT_BYTES
+        for alarm in alarms:
+            size = self._alarm_note_bytes(self._alarm_note(alarm))
+            if batch and size > remaining:
+                yield batch
+                batch, remaining = [], ALARM_CONTEXT_BYTES
+            batch.append(alarm)
+            remaining -= size
+        if batch:
+            yield batch
+
+    def _reserved_alarm_slots(self, alarms, day, current):
+        # Already-due alarms share a wake; future alarms with the same time do too.
+        slots = (a for a in alarms if not self.in_quiet(self._local_time(a['at']))
+                 and self._today(max(current, self._local_time(a['at']))) == day)
+        return sum(1 for _, group in groupby(slots, key=lambda a: max(current, self._local_time(a['at'])))
+                   for _ in self._alarm_batches(group))
+
     def _transition_alarms(self, ids, state, reason=None):
         try:
             alarms = self._read_alarms()
@@ -295,8 +324,14 @@ class AutonomyController:
             return 'The scheduled wake could not be saved safely; the previous state was preserved.', '出错', 'set_my_alarm'
         day = self._today(scheduled)
         used, limit = self._eligible_count(day), self.activity.wake_limit(self.chat.cfg, day)
-        note = (f' All {limit} wakes for that day are already used, so it will not happen; choose a later day.' if used >= limit
-                else f' That day has {limit - used} of {limit} wakes left so far; regular wakes use them too.')
+        reserved = self._reserved_alarm_slots(self._pending_alarms(), day, current)
+        remaining = max(limit - used, 0)
+        note = (f' All {limit} wakes for that day are already used, so it will not happen unless more slots become available.'
+                if not remaining else
+                f' That day has {remaining} of {limit} wakes left, with {min(reserved, remaining)} '
+                'reserved for scheduled wakes before natural wakes.')
+        if reserved > remaining > 0:
+            note += ' There are more scheduled wake slots than remaining; earlier alarms have priority.'
         return (f'Wake {alarm["alarm_id"]} is scheduled for {scheduled.isoformat()}. Your note: {reason}{note}'
                 ' It rings even if your natural rhythm is set to quiet or off.', '成功', f'{scheduled.isoformat()} | {reason}')
 
@@ -419,12 +454,19 @@ class AutonomyController:
         state = self.activity.snapshot()
         if not state['enabled'] or activity_paused(self.chat.cfg, 'autonomy') or self._eligible_count() >= self.daily_max_runs:
             return None
+        current = datetime.now().astimezone()
         periodic = self._periodic_next_wake(state)
-        if periodic is not None and self.quiet_enabled() and (bounds := self._quiet_bounds(max(periodic, datetime.now().astimezone()))):
+        if periodic is not None and self.quiet_enabled() and (bounds := self._quiet_bounds(max(periodic, current))):
             periodic = max(periodic, bounds[1])
-        for alarm in self._pending_alarms():
+        pending = self._pending_alarms()
+        if periodic is not None:
+            day = self._today(max(periodic, current))
+            reserved = self._reserved_alarm_slots(pending, day, current)
+            if self._eligible_count(day) + reserved >= self.activity.wake_limit(self.chat.cfg, day):
+                periodic = None
+        for alarm in pending:
             alarm_at = self._local_time(alarm['at'])
-            if self.quiet_enabled() and self._quiet_bounds(alarm_at):
+            if self.in_quiet(alarm_at):
                 continue
             if periodic is None or alarm_at <= periodic:
                 return alarm_at
@@ -609,19 +651,17 @@ class AutonomyController:
             return False
         if alarms:
             if claim:
-                ids, notes = set(), []
-                remaining = ALARM_CONTEXT_BYTES
-                for alarm in alarms:
-                    note = alarm['reason']
+                batch = next(self._alarm_batches(alarms))
+                ids = {a['alarm_id'] for a in batch}
+                notes = [self._alarm_note(a) for a in batch]
+                spare = ALARM_CONTEXT_BYTES - sum(map(self._alarm_note_bytes, notes))
+                for index, alarm in enumerate(batch):
                     if alarm.get('ref'):
-                        note = followup_context.describe_followup(self.chat, alarm)
-                        if len(json.dumps(note, ensure_ascii=False).encode()) + 2 > ALARM_CONTEXT_BYTES:
-                            note = alarm['reason'] + ' ' + alarm['ref']
-                    remaining -= len(json.dumps(note, ensure_ascii=False).encode()) + 2
-                    if remaining < 0:
-                        break
-                    ids.add(alarm['alarm_id'])
-                    notes.append(note)
+                        detail = followup_context.describe_followup(self.chat, alarm)
+                        extra = self._alarm_note_bytes(detail) - self._alarm_note_bytes(notes[index])
+                        if extra <= spare:
+                            notes[index] = detail
+                            spare -= extra
                 self._transition_alarms(ids, 'claimed')
                 self.claimed_alarm_ids = ids
                 self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
