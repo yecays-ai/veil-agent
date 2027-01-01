@@ -105,11 +105,11 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             self.assertEqual(state, '成功', listing)
             row = json.loads(listing.split('\n', 1)[1])['windows'][0]
             ids = {k: row[k] for k in ('app_id', 'window_id')}
-            result, state, _ = tools.invoke('herd_window', dict(ids, action='activate', observe='force'), owner_task=True)
+            result, state, _ = tools.invoke('herd_window', dict(ids, action='activate', observe='force'))
             self.assertEqual(state, '成功', result)
             frame = json.loads(result.split('\n', 1)[1])['observation']['screenshot_frame']
             click_args = dict(ids, action='visual_click', frame_id=frame['frame_id'], x=10, y=10)
-            result, state, _ = tools.invoke('poke_control', click_args, owner_task=True)
+            result, state, _ = tools.invoke('poke_control', click_args)
             self.assertNotEqual(state, '成功')
             self.assertIn('target changed', result)
             dispatched.assert_not_called()
@@ -164,7 +164,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             res1, st1, _ = tools.invoke('poke_control', {
                 'app_id': 'player', 'window_id': mini_wid, 'action': 'visual_click',
                 'frame_id': 'a' * 24, 'x': 10, 'y': 10, 'observe': 'force',
-            }, owner_task=True)
+            })
             self.assertEqual(st1, '成功', res1)
             d1 = json.loads(res1.split('\n', 1)[1])
             self.assertTrue(d1['after']['window_unavailable'])
@@ -175,7 +175,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             res2, st2, _ = tools.invoke('poke_control', {
                 'app_id': 'player', 'window_id': main_wid, 'action': 'visual_double_click',
                 'frame_id': 'a' * 24, 'x': 20, 'y': 20,
-            }, owner_task=True)
+            })
             self.assertEqual(st2, '成功', res2)
             d2 = json.loads(res2.split('\n', 1)[1])
             self.assertEqual(d2['after']['window']['title'], 'Track B')
@@ -192,7 +192,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             res3, st3, _ = tools.invoke('poke_control', {
                 'app_id': 'player', 'window_id': main_wid, 'action': 'visual_click',
                 'frame_id': 'a' * 24, 'x': 20, 'y': 20, 'observe': 'force',
-            }, owner_task=True)
+            })
             self.assertEqual(st3, '成功', res3)
             d3 = json.loads(res3.split('\n', 1)[1])
             self.assertNotIn('observation', d3)
@@ -212,15 +212,14 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             (root / 'characters/test').mkdir(parents=True)
             cfg = write_chat_character(
                 root, input_tokens=32768, persona='Persona',
-                config='[windows_observation]\nenabled = true\n[windows_interaction]\nenabled = true\napps_file = "legacy.toml"',
+                config='[windows_observation]\nenabled = true\n[windows_interaction]\nenabled = true',
             )
             launcher = r'C:\Program Files\FixtureLaunch\StartEditor.exe'
-            (root / 'characters/test/legacy.toml').write_text(
-                f"[applications.local_editor]\nlabel = 'Local Editor'\nlaunch_path = '{launcher}'\nprocess_paths = ['{NOTEPAD_PATH}']\n", encoding='utf-8')
-            cfg = replace(cfg, tools={'enabled': True, 'max_steps': 8})
+            cfg = replace(cfg, tools={'enabled': True, 'max_steps': 10})
             store, files = Store(root / 'data'), FilesystemTools(root, cfg, Store(root / 'data'))
             backend = FakeInteractionBackend()
             window = backend.windows.pop()
+            window['process_path'] = launcher
             backend.read_controls = lambda _sel, _stop: [backend.control]
             applied = {'type': 'ButtonControl', 'name': 'Apply', 'parent_type': 'PaneControl', 'ancestor_labels': ('Settings',)}
 
@@ -253,14 +252,15 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                  patch('veil.tools.tools_agent.WindowsInteractionBackend', return_value=backend), \
                  patch('veil.windows.windows_interaction.DesktopInputMonitor', return_value=FakeInputMonitor()):
                 directory, windows, interaction, _ = open_tool_services(stack, files, None, None, None)
-            interaction.discovery.discover_raw_candidates = lambda: []
+            interaction.discovery.discover_raw_candidates = lambda: [
+                {'name': 'Local Editor', 'target': launcher, 'args': '', 'source': 'start_menu'}]
             interaction.discovery.backend.file_exists = lambda path: path == launcher
             interaction.discovery.backend.resolve_executable = lambda path: path
             seen = []
 
             def model(messages, **kwargs):
                 seen.append(list(messages))
-                available = {spec['function']['name'] for spec in kwargs['tools']}
+                available = {spec['function']['name'] for spec in kwargs.get('tools') or ()}
                 receipts = [m['content'] for m in messages if m.get('role') == 'tool']
                 frame = {}
                 if receipts and '{' in receipts[-1]:
@@ -286,22 +286,33 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                     self.assertIn('not approve', receipts[-1])
                     name = 'scribble'
                     args = {'path': 'drawing.svg', 'content': '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>'}
+                elif turn == 6:
+                    name, args = 'read_notes', {'path': 'drawing.svg'}
+                elif turn == 7:
+                    self.assertIn('<circle cx="10" cy="10" r="8"/>', receipts[-1])
+                    name, args = 'scribble', {'path': 'drawing.svg', 'operation': 'edit',
+                                             'edits': [{'oldText': 'r="8"', 'newText': 'r="6"'}]}
+                elif turn == 8:
+                    name, args = 'read_notes', {'path': 'drawing.svg'}
                 else:
-                    self.assertIn('drawing.svg', receipts[-1])
+                    self.assertIn('<circle cx="10" cy="10" r="6"/>', receipts[-1])
                     return _text_message('Done.'), 130, 10, 0, 'stop'
-                self.assertIn(name, available)
+                self.assertIn(name, available, f'model step {turn}')
                 return tool_response([_call(name, args, f'c{turn}')]), 120, 20, 0, 'stop'
 
             approval = Mock(return_value='n')
             chat = Chat(cfg, store, Budget(store), model, tools=directory, files=files, approval=approval, output=lambda _: None)
             self.addCleanup(chat.mcp_services.close)
             self.assertEqual(chat.send('Open the local editor, apply display settings, ask before payment, and save an SVG drawing'), 'Done.')
-            self.assertEqual(len(seen), 6)
+            self.assertEqual(len(seen), 9)
             approval.assert_called_once()
             self.assertIn('Total $88', approval.call_args.args[0])
             self.assertEqual(backend.actions, [])
             backend.start_application.assert_called_once()
-            self.assertIn('<circle cx="10" cy="10" r="8"/>', (files.workspace / 'drawing.svg').read_text(encoding='utf-8'))
+            reopened = FilesystemTools(root, cfg, Store(root / 'data'))
+            drawing, state, _ = reopened.invoke('read_notes', {'path': 'drawing.svg'})
+            self.assertEqual(state, '成功')
+            self.assertIn('<circle cx="10" cy="10" r="6"/>', drawing)
             images = [p['image_url']['url'] for m in seen[2] if m.get('role') == 'user' and isinstance(m.get('content'), list)
                       for p in m['content'] if p.get('type') == 'image_url']
             self.assertEqual(images, [png])

@@ -73,7 +73,7 @@ def _tool_approval(chat, name, autonomy):
     approval, should_stop = turn_approval(chat, autonomy), _stop_check(chat, autonomy)
     bg = chat.bg if autonomy else None
     if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
-            and not chat.turn.dream and (name == 'poke_control' or (name.startswith('mcp__')
+            and not chat.turn.dream and (name in ('poke_control', 'shell') or (name.startswith('mcp__')
             and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge')))):
         wake_stop = should_stop
         def should_stop():
@@ -282,7 +282,7 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
             chat.cfg, chat.budget, chat.model, args,
             role='glance' if (chat.bg and chat.bg.is_glance) else 'autonomy' if autonomy else CHAT_MODEL_SLOT,
             messages=messages, tools=offered, autonomy=chat.turn.autonomy, actual_model=chat.turn.actual_model,
-            find_paused_task=chat.paused_tasks.find, hold=chat.turn.next_reservation),
+            find_paused_task=chat.paused_tasks.paused_task, hold=chat.turn.next_reservation),
         'my_log': lambda: read_activity(chat, args),
         'request_approval': lambda: approval_requests.request(chat, args),
         'thought': lambda: reply_text.manage_thought(chat, args),
@@ -340,8 +340,7 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                 visual = name in WINDOWS_DESKTOP_TOOL_NAMES or name == 'test_drive'
                 approval, should_stop = _tool_approval(chat, name, autonomy)
                 kw = {'should_stop': should_stop}
-                if (name in ('poke_control', 'herd_window', 'open_app')
-                        or (not visual and getattr(chat.files, 'host_execution_enabled', False) is True)):
+                if not visual and getattr(chat.files, 'host_execution_enabled', False) is True:
                     kw['owner_host_turn'] = not autonomy and chat.host_turn.host_access()
                 result, state, summary = chat.tools.invoke(name, args, approval, **kw)
                 if visual:

@@ -222,16 +222,9 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
         idle_seconds = positive_int(windows_interaction.get('idle_seconds', 3))
         if not 1 <= idle_seconds <= 30:
             raise ValueError('windows_interaction.idle_seconds must be from 1 to 30')
-        apps_file = windows_interaction.get('apps_file', 'windows-apps.toml')
-        character_root = (Path(root) / 'characters' / character_id).resolve()
-        if isinstance(apps_file, str) and Path(apps_file).name == apps_file and apps_file.endswith('.toml'):
-            apps_path = (character_root / apps_file).resolve()
-        else:
-            apps_path = None
         windows_interaction = {
             'enabled': enabled,
             'idle_seconds': idle_seconds,
-            'apps_path': apps_path if apps_path and apps_path.is_relative_to(character_root) else None,
         }
     screen_pop = cfg.get('screen_pop')
     if screen_pop is not None:
@@ -270,7 +263,6 @@ def load_character(root, character_id):
         autonomy = dict(cfg.get('autonomy', {}))
         interval = positive_int(autonomy.get('interval_minutes', 180))
         daily_runs = positive_int(autonomy.get('daily_max_runs', 6))
-        min_alarm_gap = positive_int(autonomy.get('min_alarm_gap_minutes', 15))
         autonomy_daily = price(autonomy.get('daily_budget_cny', '2'))
         quiet_hours = parse_quiet_hours(autonomy.get('quiet_hours', ''))
         quiet_enabled = autonomy.get('quiet_hours_enabled', quiet_hours is not None)
@@ -286,7 +278,6 @@ def load_character(root, character_id):
         max_tool_steps = autonomy.get('max_tool_steps')
         autonomy = {'interval_minutes': interval, 'daily_max_runs': daily_runs,
                     'daily_budget_cny': autonomy_daily,
-                    'min_alarm_gap_minutes': min_alarm_gap,
                     'quiet_hours': quiet_hours, 'quiet_hours_enabled': quiet_enabled,
                     'threads': threads, 'garden_wake_enabled': garden_wake}
         if autonomy_input is not None:

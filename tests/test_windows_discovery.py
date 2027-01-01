@@ -325,7 +325,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
         self.assertTrue(is_unsafe_text_input({'name': 'Command', 'automation_id': 'cmdLine'}))
         self.assertFalse(is_unsafe_text_input({'name': '输入文件路径', 'automation_id': 'EditBox'}))
 
-        self.assertFalse(is_unsafe_text_input({'name': 'Canvas Text', 'automation_id': 'TextArea'}))
+        self.assertFalse(is_unsafe_text_input({'name': 'Editor Text', 'automation_id': 'TextArea'}))
         self.assertFalse(is_unsafe_text_input({'name': 'Display', 'automation_id': 'CalculatorResults'}))
 
     @unittest.skipUnless(os.name == 'nt', 'Windows-only real discovery test')
@@ -370,7 +370,7 @@ class VendorFolderIdentityTests(unittest.TestCase):
         self.assertTrue(is_blocked_window_exe('C:\\x\\cmd.exe'))
         self.assertFalse(is_blocked_window_exe('C:\\x\\office6\\wps.exe'))
 
-    def test_search_boxes_are_allowed_while_path_and_url_inputs_stay_blocked(self):
+    def test_search_path_and_url_inputs_are_ordinary_text_fields(self):
         from veil.windows.windows_discovery import is_unsafe_text_input
         self.assertFalse(is_unsafe_text_input({'name': '搜索', 'automation_id': 'search_box', 'ancestor_labels': ()}))
         self.assertFalse(is_unsafe_text_input({'name': 'Search', 'automation_id': 'query', 'ancestor_labels': ('Filter',)}))

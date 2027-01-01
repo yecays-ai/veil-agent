@@ -37,8 +37,6 @@ from veil.windows.windows_discovery import (
     sensitive_control_label,
 )
 
-MAX_KEYBOARD_FALLBACK_CHARS = 200
-
 
 class InteractionError(RuntimeError):
     pass
@@ -277,8 +275,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 return readback(lambda: self._control_value(control, kind) == text, 'value_readback')
             if '\n' in text or '\r' in text:
                 raise ObservationError('Keyboard fallback is refused for multiline text; this control needs a settable ValuePattern.')
-            if len(text) > MAX_KEYBOARD_FALLBACK_CHARS:
-                raise ObservationError(f'Keyboard fallback is limited to {MAX_KEYBOARD_FALLBACK_CHARS} characters; this control needs a settable ValuePattern.')
             hwnd = int(meta.get('window_handle', 0))
             if self._foreground_window() != hwnd:
                 raise InteractionPaused('Keyboard fallback requires the verified target window to be in front.')
@@ -331,7 +327,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         return SimpleNamespace(
             IsWindow=win32gui.IsWindow, IsIconic=win32gui.IsIconic, IsZoomed=_is_zoomed,
             ShowWindow=win32gui.ShowWindow, SetForegroundWindow=set_foreground,
-            GetClientRect=win32gui.GetClientRect, ClientToScreen=win32gui.ClientToScreen,
         )
 
     def _foreground_window(self):

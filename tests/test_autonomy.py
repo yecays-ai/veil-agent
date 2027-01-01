@@ -280,7 +280,7 @@ daily_budget_cny = "2"
             self.activity.set(True)
             self.controller.set_quiet_enabled(False)
             due = datetime.now().astimezone() - timedelta(seconds=5)
-            self.controller._save_alarms([dict(alarm_id='due', reason='test', at=due.isoformat(), state='pending')])
+            self.store.replace('test/autonomy-alarm.json', {'alarms': [dict(alarm_id='due', reason='test', at=due.isoformat(), state='pending')]})
             self.assertTrue(self.controller.claim_due())
             self.assertEqual(self.controller._eligible_count(), 0)
             glance = GlanceController(self.chat, self.hub, clock=Mock())
@@ -1168,7 +1168,7 @@ daily_budget_cny = "2"
         self.save_activity_limits(self.chat, {'daily_max_runs': 1})
         self.controller.run()
         self.assertEqual(self.controller._eligible_count(), 1)
-        self.assertIsNone(self.controller.next_wake())
+        self.assertGreater(self.controller.next_wake().date(), datetime.now().astimezone().date())
         past = datetime.now().astimezone() - timedelta(minutes=1)
         with patch.object(self.controller, '_periodic_next_wake', return_value=past):
             self.assertFalse(self.controller.claim_due())
@@ -1177,12 +1177,12 @@ daily_budget_cny = "2"
         self.save_activity_limits(self.chat, {'daily_max_runs': 1})
         alarm = {'alarm_id': 'fixture-alarm', 'state': 'pending', 'reason': 'Fixture followup',
                  'at': (datetime.now().astimezone() - timedelta(minutes=1)).isoformat()}
-        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
+        self.store.replace('test/autonomy-alarm.json', {'alarms': self.controller._read_alarms() + [alarm]})
         self.assertFalse(self.controller.claim_due(allow_periodic=False))
         self.assertEqual(self.controller._read_alarms()[-1]['missed_reason'], 'daily wake limit reached')
         self.save_activity_limits(self.chat, {'daily_max_runs': 2})
         alarm = {**alarm, 'alarm_id': 'fixture-second', 'state': 'pending'}
-        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
+        self.store.replace('test/autonomy-alarm.json', {'alarms': self.controller._read_alarms() + [alarm]})
         self.assertTrue(self.controller.claim_due(allow_periodic=False))
 
     def test_invalid_saved_wake_count_uses_character_default(self):
@@ -1615,10 +1615,10 @@ daily_budget_cny = "2"
         self.assertEqual(len([row for row in stored_records(chat.life_records) if row['title'] == create['title']]), 1)
 
 
-    def test_next_wake_rejects_too_soon_without_rewriting_and_allows_long_range(self):
+    def test_next_wake_allows_near_and_long_range_but_not_past(self):
         self.activity.set(True)
         result, state, _ = self.controller.set_my_alarm({
-            'at': (datetime.now().astimezone() + timedelta(minutes=14)).isoformat(), 'reason': 'Continue research.'})
+            'at': (datetime.now().astimezone() + timedelta(minutes=-1)).isoformat(), 'reason': 'Continue research.'})
         self.assertEqual(state, '被拒绝')
         self.assertIn('No alarm was saved', result)
         self.assertEqual(self.controller._pending_alarms(), [])
@@ -1627,8 +1627,8 @@ daily_budget_cny = "2"
         self.assertEqual(state, '成功', result)
         self.assertEqual(len(AutonomyController(self.chat, self.hub)._pending_alarms()), 1)
         _, state, _ = self.controller.set_my_alarm({
-            'at': (datetime.now().astimezone() + timedelta(minutes=16)).isoformat(),
-            'reason': 'Finish what I was saying.'})
+            'at': (datetime.now().astimezone() + timedelta(minutes=1)).isoformat(),
+            'reason': 'Finish what I was saying.' * 20})
         self.assertEqual(state, '成功')
 
     def test_next_wake_cancellation_and_late_claim_are_at_most_once(self):
@@ -1638,7 +1638,7 @@ daily_budget_cny = "2"
         alarm = {'alarm_id': 'fixture-alarm',
                  'at': (datetime.now().astimezone() - timedelta(minutes=5)).isoformat(),
                  'reason': 'Contact Lan about the morning reminder.', 'state': 'pending'}
-        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
+        self.store.replace('test/autonomy-alarm.json', {'alarms': self.controller._read_alarms() + [alarm]})
         self.hub.autonomy = self.controller
         self.assertIs(self.hub.input_fn(), AUTONOMY_WAKE)
         self.assertEqual(self.controller.claimed_wake_reason, alarm['reason'])

@@ -174,7 +174,7 @@ class HostJobs(JobRecords):
     def start(self, command, cwd, timeout, should_stop, *, detach=False, label=''):
         task = current_execution_task()
         if not task:
-            raise ValueError('Background execution needs an active owner chat task.')
+            raise ValueError('Background execution needs an active execution task.')
         if not cwd.is_dir():
             raise ValueError(f'Working directory is not a folder: {cwd}')
         job = 'host-' + uuid4().hex[:16]

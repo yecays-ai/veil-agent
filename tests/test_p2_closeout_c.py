@@ -79,11 +79,11 @@ class VoiceAndWakeTests(unittest.TestCase):
             'interval_minutes': 180, 'daily_max_runs': 3, 'daily_budget_cny': Decimal('1'),
         })
         hub.autonomy = controller = AutonomyController(chat, hub)
-        controller._save_alarms([{
+        chat.store.replace(f'{chat.cfg.id}/autonomy-alarm.json', {'alarms': [{
             'alarm_id': 'scheduled-example',
             'at': (datetime.now().astimezone() - timedelta(minutes=1)).isoformat(),
             'reason': 'Test reminder.', 'state': 'pending',
-        }])
+        }]})
         hub.input_coordinator.set_composing(True, 'win-1')
         def close_composer(timeout=0):
             if not timeout:

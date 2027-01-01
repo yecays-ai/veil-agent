@@ -22,7 +22,6 @@ from veil.tools.tool_access import permitted_tools, tool_policy
 from veil.tools.tools_agent import FilesystemTools
 from veil.windows.desktop_access import desktop_access
 from veil.windows.windows_desktop import ObservationError
-from veil.windows.windows_input import MAX_KEYBOARD_FALLBACK_CHARS
 from veil.windows.windows_interaction import (
     WINDOWS_INTERACTION_TOOL_SCHEMAS,
     HumanTookOver,
@@ -713,28 +712,32 @@ class WindowsInteractionTests(unittest.TestCase):
             tools._run_action_with_input_guard(action, lambda: False)
         self.assertIn('Do not repeat', str(raised.exception))
 
-    def test_keyboard_fallback_refuses_long_text_before_typing(self):
+    def test_keyboard_fallback_sets_long_text_and_verifies_it(self):
         monitor = FakeInputMonitor()
 
         class KeyboardControl:
-            sent_keys = 0
+            sent_keys = None
 
             def GetValuePattern(self):
                 return None
 
-            def SendKeys(self, *_args, **_kwargs):
-                self.sent_keys += 1
+            def SetFocus(self):
+                pass
+
+            def SendKeys(self, keys, **_kwargs):
+                self.sent_keys = keys
 
         control = KeyboardControl()
         backend = WindowsInteractionBackend()
         backend._revalidate = lambda selected, _stopped: selected
+        text = 'x' * 500
+        backend._control_value = Mock(return_value=text)
         metadata = {'type': 'EditControl', 'read_only': False, 'window_handle': 100}
         with patch.object(WindowsInteractionBackend, '_foreground_window', return_value=100):
-            with self.assertRaises(ObservationError):
-                backend._run_pattern(control, {'id': WINDOW_ID, 'handle': 100}, metadata,
-                                     'set_text', 'x' * (MAX_KEYBOARD_FALLBACK_CHARS + 1),
-                                     lambda: False, monitor, monitor.snapshot())
-        self.assertEqual(control.sent_keys, 0)
+            result = backend._run_pattern(control, {'id': WINDOW_ID, 'handle': 100}, metadata,
+                                          'set_text', text, lambda: False, monitor, monitor.snapshot())
+        self.assertTrue(result['confirmed'])
+        self.assertEqual(control.sent_keys, '{Ctrl}a' + text)
 
 
     def test_approval_click_is_not_treated_as_a_takeover(self):
@@ -788,16 +791,13 @@ class WindowsInteractionTests(unittest.TestCase):
     def test_chat_uses_configured_windows_adapter_without_leaking_typed_text(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            role = root / 'characters' / 'test'
-            role.mkdir(parents=True)
             cfg = write_character(root, input_tokens=32768, output_tokens=80,
                                        character='history_rounds = 20', persona='Fictional persona', config='''[windows_interaction]
 enabled = true
-apps_file = "windows-apps.toml"
 idle_seconds = 3
 ''')
             self.assertEqual(cfg.windows_interaction, {
-                'enabled': True, 'idle_seconds': 3, 'apps_path': role.resolve() / 'windows-apps.toml',
+                'enabled': True, 'idle_seconds': 3,
             })
             self.assertEqual(cfg.tools['max_steps'], 6)
             store = Store(root / 'data')
@@ -851,40 +851,35 @@ idle_seconds = 3
             self.assertEqual(paused.state, '中断')
             self.assertEqual(backend.actions, before_actions)
 
-    def test_autonomous_cold_launch_uses_discovered_exe_without_browser_input_access(self):
-        from veil.tools.host_turn import execution_task
-        for actor in ({'autonomous': True}, {'owner_task': True}):
-            with self.subTest(actor=actor), execution_task('fake-desktop-turn'):
-                backend = FakeInteractionBackend()
-                cfg = SimpleNamespace(web={'enabled': True}, tools={'host_execution': False})
-                tools = WindowsInteractionTools(True, backend=backend, platform_enabled=True,
-                                                input_monitor=FakeInputMonitor(), cfg=cfg)
-                path = r'C:\Program Files\Example Browser\chrome.exe'
-                raw = {'name': 'Fixture Chrome', 'target': path, 'args': '', 'source': 'registry_app_paths'}
-                with patch.object(tools.discovery, 'discover_raw_candidates', return_value=[raw]), \
-                        patch.object(tools.discovery.backend, 'file_exists', return_value=True):
-                    self.assertEqual(tools.invoke('scout_desktop', {'view': 'apps', 'query': 'Fixture Chrome'})[1], '成功')
-                row, = tools.discovered_applications.values()
-                self.assertTrue(row['can_launch'])
-                self.assertFalse(row['can_interact'])
-                args, approval = {'app_id': row['app_id']}, Mock(return_value='n')
-                window_id = 'w-' + '3' * 24
+    def test_cold_launch_uses_discovered_exe_without_browser_input_access(self):
+        backend = FakeInteractionBackend()
+        cfg = SimpleNamespace(web={'enabled': True}, tools={'host_execution': False})
+        tools = WindowsInteractionTools(True, backend=backend, platform_enabled=True,
+                                        input_monitor=FakeInputMonitor(), cfg=cfg)
+        path = r'C:\Program Files\Example Browser\chrome.exe'
+        raw = {'name': 'Fixture Chrome', 'target': path, 'args': '', 'source': 'registry_app_paths'}
+        with patch.object(tools.discovery, 'discover_raw_candidates', return_value=[raw]), \
+                patch.object(tools.discovery.backend, 'file_exists', return_value=True):
+            self.assertEqual(tools.invoke('scout_desktop', {'view': 'apps', 'query': 'Fixture Chrome'})[1], '成功')
+        row, = tools.discovered_applications.values()
+        self.assertTrue(row['can_launch'])
+        self.assertFalse(row['can_interact'])
+        args, approval = {'app_id': row['app_id']}, Mock(return_value='n')
+        window_id = 'w-' + '3' * 24
 
-                def start(app, *_):
-                    self.assertEqual((app['launch_path'], app['launch_args']), (path, None))
-                    backend.windows.append(dict(backend.windows[0], process_path=path, id=window_id, foreground=False))
+        def start(app, *_):
+            self.assertEqual((app['launch_path'], app['launch_args']), (path, None))
+            backend.windows.append(dict(backend.windows[0], process_path=path, id=window_id, foreground=False))
 
-                backend.start_application = Mock(side_effect=start)
-                for invalid in ({'app_id': path}, {**args, 'url': 'https://example.invalid/'}):
-                    self.assertEqual(tools.invoke('open_app', invalid, approval, **actor)[1], '被拒绝')
-                self.assertEqual(tools.invoke('open_app', args, approval)[1], '被拒绝')
-                backend.start_application.assert_not_called()
-                result, state, _ = tools.invoke('open_app', args, approval, **actor)
-                self.assertEqual(state, '成功', result)
-                backend.start_application.assert_called_once()
-                denied = {**args, 'window_id': window_id, 'control_id': 'c-' + '1' * 24, 'action': 'invoke'}
-                self.assertEqual(tools.invoke('poke_control', denied, approval, **actor)[1], '被拒绝')
-                approval.assert_not_called()
+        backend.start_application = Mock(side_effect=start)
+        for invalid in ({'app_id': path}, {**args, 'url': 'https://example.invalid/'}):
+            self.assertEqual(tools.invoke('open_app', invalid, approval)[1], '被拒绝')
+        result, state, _ = tools.invoke('open_app', args, approval)
+        self.assertEqual(state, '成功', result)
+        backend.start_application.assert_called_once()
+        denied = {**args, 'window_id': window_id, 'control_id': 'c-' + '1' * 24, 'action': 'invoke'}
+        self.assertEqual(tools.invoke('poke_control', denied, approval)[1], '被拒绝')
+        approval.assert_not_called()
 
     def test_windows_discover_apps_lists_and_filters_applications(self):
         tools, _ = self.make_tools()
@@ -974,7 +969,7 @@ idle_seconds = 3
         backend.start_application.assert_called_once()
         self.assertEqual(backend.actions, [('activate', None)])
 
-    def test_configured_process_path_wins_over_an_earlier_discovery_pattern(self):
+    def test_exact_process_path_wins_over_an_earlier_discovery_pattern(self):
         tools, backend = self.make_tools()
         fake_window = backend.windows[0]
         exact = tools.discovered_applications.pop('notepad')
@@ -986,23 +981,6 @@ idle_seconds = 3
         self.assertEqual(tools.invoke('open_app', {'app_id': 'notepad'})[1], '成功')
         self.assertEqual(backend.actions, [('activate', None)])
         self.assertEqual(backend.launches, 0)
-
-    def test_configured_process_only_app_can_reuse_its_window_without_launching(self):
-        from veil.windows.windows_discovery import WindowsAppDiscovery
-
-        tools, backend = self.make_tools()
-        tools.discovered_applications.clear()
-        with tempfile.TemporaryDirectory() as directory:
-            config = Path(directory) / 'windows-apps.toml'
-            config.write_text(f"[applications.editor]\nlabel = 'Editor'\nprocess_paths = ['{NOTEPAD_PATH}']\n", encoding='utf-8')
-            tools.discovery = WindowsAppDiscovery(apps_path=config)
-            tools.discovery.discover_raw_candidates = lambda: []
-            self.assertEqual(tools.invoke('open_app', {'app_id': 'editor'})[1], '成功')
-            self.assertEqual(tools.application_id_for(backend.windows[0]), 'editor')
-            self.assertEqual(backend.actions, [('activate', None)])
-            backend.windows.clear()
-            self.assertEqual(tools.invoke('open_app', {'app_id': 'editor'})[1], '被拒绝')
-            self.assertEqual(backend.launches, 0)
 
     def test_windows_launch_refuses_disallowed_or_unlaunchable_discovered_app(self):
         tools, backend = self.make_tools()
@@ -1026,7 +1004,7 @@ idle_seconds = 3
         }
         res2, state2, _ = tools.invoke('open_app', {'app_id': 'app_unlaunchable'})
         self.assertEqual(state2, '被拒绝')
-        self.assertIn('安全规则拒绝启动', res2.activity_detail)
+        self.assertIn('应用无法启动或切换', res2.activity_detail)
         self.assertEqual(backend.launches, 0)
 
     def test_discovered_app_controls_only_perform_the_safe_toolbar_action(self):

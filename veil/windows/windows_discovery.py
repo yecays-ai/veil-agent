@@ -3,7 +3,6 @@ import logging
 import ntpath
 import os
 import re
-import tomllib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from xml.etree import ElementTree
@@ -109,16 +108,7 @@ def is_blocked_window_exe(path: str) -> bool:
 
 
 def interactive_window_path(path):
-    return bool(path and not is_blocked_window_exe(path) and not UNTRUSTED_PATH_PATTERN.search(path))
-
-
-def _configured_exe_path(value):
-    if not isinstance(value, str) or '\x00' in value:
-        return ''
-    path = ntpath.expandvars(value.strip())
-    if ntpath.isabs(path) and '%' not in path and path.lower().endswith('.exe'):
-        return ntpath.normpath(path)
-    return ''
+    return bool(path and not is_blocked_window_exe(path))
 
 
 def _slugify(text: str, fallback_exe: str = '') -> str:
@@ -281,35 +271,9 @@ class WindowsAppDiscoveryBackend:
 class WindowsAppDiscovery:
     """Scans and validates Windows desktop applications into safe, tiered capability records."""
 
-    def __init__(self, backend: Optional[WindowsAppDiscoveryBackend] = None, *, allow_browsers=False, apps_path=None):
+    def __init__(self, backend: Optional[WindowsAppDiscoveryBackend] = None, *, allow_browsers=False):
         self.backend = backend or WindowsAppDiscoveryBackend()
         self.allow_browsers = allow_browsers is True
-        self.apps_path = apps_path
-
-    def configured_candidates(self):
-        if self.apps_path is None:
-            return
-        try:
-            apps = tomllib.loads(self.apps_path.read_text(encoding='utf-8')).get('applications', {})
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError) as exc:
-            _LOG.warning('Could not read configured app paths (%s)', type(exc).__name__)
-            return
-        if not isinstance(apps, dict):
-            return
-        for app_id, row in apps.items():
-            if not APP_ID.fullmatch(app_id) or not isinstance(row, dict):
-                continue
-            target = _configured_exe_path(row.get('launch_path'))
-            paths = row.get('process_paths')
-            paths = paths if isinstance(paths, list) else ()
-            patterns = [p for value in paths if (p := _configured_exe_path(value)) and interactive_window_path(p)]
-            if not target and not patterns:
-                continue
-            label = row.get('label')
-            yield {'name': label if isinstance(label, str) and label.strip() else app_id,
-                   'target': target, 'app_id': app_id, 'process_paths': patterns}
 
     def discover_raw_candidates(self) -> List[Dict[str, Any]]:
         candidates = list(self.backend.read_packaged_apps())
@@ -375,7 +339,7 @@ class WindowsAppDiscovery:
         seen_ids: Set[str] = set()
         prog_files = _norm(os.environ.get('ProgramFiles', r'C:\Program Files'))
         results: List[Dict[str, Any]] = []
-        for cand in [*self.configured_candidates(), *self.discover_raw_candidates()]:
+        for cand in self.discover_raw_candidates():
             target = cand.get('target', '').strip()
             norm_target = _norm(target)
             if target:

@@ -988,7 +988,7 @@ enabled = true
         finally:
             jobs.stop_all()
 
-    def test_non_owner_turns_do_not_advertise_shell(self):
+    def test_autonomous_shell_is_visible_without_expanding_file_scope(self):
         seen = []
 
         def model(_messages, **kwargs):
@@ -1000,16 +1000,95 @@ enabled = true
         chat.send('Autonomous wake', autonomy=True, persist_user=False)
         chat.send('Please inspect this workspace.')
         self.assertEqual(len(seen), 3)
-        *non_owner, owner = seen
+        system, autonomous, owner = seen
         self.assertIn(HOST_COMMAND_TOOL_NAME, owner)
-        for offered in non_owner:
-            self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
+        self.assertNotIn(HOST_COMMAND_TOOL_NAME, system)
+        self.assertIn(HOST_COMMAND_TOOL_NAME, autonomous)
+        self.assertIn('one-time approval', autonomous[HOST_COMMAND_TOOL_NAME]['description'])
+        for offered in (system, autonomous):
             self.assertIn('read_notes', offered)
             for name in ('case_the_lab', 'scribble'):
                 description = offered[name]['parameters']['properties']['path']['description']
                 self.assertTrue(description.startswith('Path relative to workspace.'))
                 owner_description = owner[name]['parameters']['properties']['path']['description']
                 self.assertTrue(owner_description.startswith('Absolute path or relative to workspace.'))
+
+    def test_autonomous_shell_uses_exact_one_time_approval_before_execution(self):
+        from veil.chat.turn import BackgroundContext
+
+        args = {'command': 'Write-Output fixture', 'cwd': str(self.tools.workspace)}
+        for answer in ('y', 'n', 'timeout', 'cancel', 'stop'):
+            with self.subTest(answer=answer):
+                def approve(prompt):
+                    self.assertIn(args['command'], prompt)
+                    self.assertIn(json.dumps(args['cwd']), prompt)
+                    if answer == 'stop':
+                        chat.user_stop.set()
+                    return 'y' if answer == 'stop' else answer
+
+                model = Mock(side_effect=[
+                    (tool_response([_call('shell', args)]), 10, 5, 0),
+                    (_text_message('Done.'), 10, 5, 0),
+                ])
+                approval = Mock(side_effect=approve)
+                chat = Chat(self.cfg, self.store, Budget(self.store), model,
+                            **file_tool_options(self.tools), approval=approval, output=lambda *_: None)
+                self.addCleanup(chat.mcp_services.close)
+                chat.bg = BackgroundContext(run_id='fixture-wake', approval=approval)
+                with patch('veil.tools.tools_agent.invoke_run_command', return_value=('fixture', '成功', 'shell')) as execute:
+                    chat.send('A fictional autonomous task.', autonomy=True, persist_user=False)
+                approval.assert_called_once()
+                self.assertEqual(execute.call_count, int(answer == 'y'))
+                if answer == 'y':
+                    self.assertEqual(execute.call_args.args[1], args)
+
+    def test_approved_autonomous_job_can_be_read_after_restart_in_a_later_wake(self):
+        from veil.chat.turn import BackgroundContext
+        from veil.tools.host_execution import HostCommandResult
+
+        job_ids = []
+        def launch(messages, **kwargs):
+            receipts = [m['content'] for m in messages if m['role'] == 'tool']
+            if not receipts:
+                return tool_response([_call('shell', {'command': 'Write-Output fixture', 'background': True})]), 10, 5, 0
+            receipt = receipts[-1]
+            job_ids.append(json.loads(receipt[receipt.index('{'):receipt.rindex('}') + 1])['job_id'])
+            return _text_message('Started.'), 10, 5, 0
+
+        def execute(command, *, cwd, output_chunk, **kwargs):
+            output_chunk('stdout', b'fixture complete')
+            return HostCommandResult(command, str(cwd), 0, stdout='fixture complete', stdout_bytes=16, started=True)
+
+        options = file_tool_options(self.tools)
+        approval = Mock(return_value='y')
+        first = Chat(self.cfg, self.store, Budget(self.store), launch,
+                     **options, approval=approval, output=lambda *_: None)
+        self.addCleanup(first.mcp_services.close)
+        first.bg = BackgroundContext(run_id='first-wake', approval=approval)
+        with patch('veil.tools.host_jobs.run_host_command', side_effect=execute):
+            self.assertEqual(first.send('An autonomous task.', autonomy=True, persist_user=False), 'Started.')
+            deadline = time.monotonic() + 5
+            while options['notices'].host_jobs.active_count() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(options['notices'].host_jobs.active_count(), 0)
+        approval.assert_called_once()
+
+        def read(messages, **kwargs):
+            actions = next(t['function']['parameters']['properties']['action']['enum']
+                           for t in kwargs.get('tools') or () if t['function']['name'] == 'quest_check')
+            self.assertTrue({'list', 'stop', 'output'} <= set(actions))
+            receipts = [m['content'] for m in messages if m['role'] == 'tool']
+            if not receipts:
+                return tool_response([_call('quest_check', {'action': 'output', 'job_id': job_ids[0]})]), 10, 5, 0
+            self.assertIn('fixture complete', receipts[-1])
+            return _text_message('Read the result.'), 10, 5, 0
+
+        reopened = Chat(self.cfg, self.store, Budget(self.store), read,
+                        **file_tool_options(self.tools), approval=Mock(side_effect=AssertionError('read needs no approval')),
+                        output=lambda *_: None)
+        self.addCleanup(reopened.mcp_services.close)
+        reopened.bg = BackgroundContext(run_id='later-wake')
+        self.assertEqual(reopened.send('Continue my earlier task.', autonomy=True, persist_user=False), 'Read the result.')
 
     @unittest.skipUnless(os.name == 'nt', 'uses Windows folders')
     def test_autonomous_batch_reads_mix_windows_scope_and_lab_without_widening_it(self):
@@ -1035,7 +1114,7 @@ enabled = true
                 return _text_message('Done.'), 10, 2, 0
             offered = {item['function']['name'] for item in kwargs['tools']}
             self.assertIn('read_notes', offered)
-            self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
+            self.assertIn(HOST_COMMAND_TOOL_NAME, offered)
             return tool_response([_call('read_notes', {'paths': steps[stage]}, f'batch-{stage}')]), 10, 2, 0
 
         chat = Chat(self.cfg, self.store, Budget(self.store), model, **file_tool_options(self.tools), output=lambda *_: None)
@@ -1129,7 +1208,7 @@ enabled = true
             index = len(observed)
             schemas = {tool['function']['name']: tool['function']
                        for tool in kwargs.get('tools') or []}
-            self.assertNotIn(HOST_COMMAND_TOOL_NAME, schemas)
+            self.assertIn(HOST_COMMAND_TOOL_NAME, schemas)
             write_tool = schemas['scribble']
             self.assertIn('These Windows folders support write and delete only.', write_tool['description'])
             self.assertIn('append', write_tool['parameters']['properties']['operation']['enum'])
@@ -1218,7 +1297,8 @@ enabled = true
         output, state, _ = self.tools.invoke('read_notes', {'paths': ['own.txt']})
         self.assertEqual(state, '成功')
         self.assertIn('workspace note', output)
-        self.assertEqual(mount_tools(self.tools).invoke(HOST_COMMAND_TOOL_NAME, {'command': 'echo harmless'})[1], '被拒绝')
+        self.assertEqual(mount_tools(self.tools).invoke(HOST_COMMAND_TOOL_NAME, {'command': 'echo harmless'},
+                                                     approval=lambda _: 'n')[1], '被拒绝')
         self.cfg.tools['host_execution'] = False
         restricted_tools = FilesystemTools(self.root, self.cfg, self.store)
         self.assertNotIn(HOST_COMMAND_TOOL_NAME, {tool.name for tool in restricted_tools.tools})

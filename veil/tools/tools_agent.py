@@ -156,7 +156,14 @@ def mount_tools(files, native=None, *, bindings=(), begin=(), jobs=None):
         if name != HOST_COMMAND_TOOL_NAME:
             return files.invoke(name, args, approve, should_stop=stop, owner_host_turn=owner)
         if not owner:
-            return 'Host commands are available only for an owner chat task.', '被拒绝', name
+            try:
+                approvals.authorize_now(
+                    approve, kind='action', summary=file_preview(name, args), scope={'op': 'host_command', 'args': args},
+                    prompt=identity_text('{character_name} 想执行电脑脚本（脚本可访问当前账户的文件、应用和网络）：\n'
+                                         + json.dumps(args, ensure_ascii=False) + '\n同意这一次吗？y/N ', files.cfg),
+                    should_stop=stop)
+            except approvals.ApprovalDenied as exc:
+                return *approvals.refusal(exc.reason, files.cfg, 'This host command was not approved; nothing was executed.'), name
         return invoke_run_command(files.workspace, args, should_stop=stop,
                                   jobs=jobs() if jobs else None,
                                   max_result_bytes=files.cfg.tools.get('max_result_bytes', 8192))
@@ -179,7 +186,7 @@ def mount_tools(files, native=None, *, bindings=(), begin=(), jobs=None):
     return ToolDirectory(ordered, begin=start, startup_notice=getattr(files, 'startup_notice', None))
 
 
-def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
+def open_tool_services(stack, files, native, web_factory, jobs):
     """Assemble services once; execution bindings only close over their own service."""
     cfg, store, root = files.cfg, files.store, files.root
     settings = cfg.tools or {}
@@ -196,16 +203,11 @@ def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
     windows.application_id_for, windows.candidate_for_window = interaction.application_id_for, interaction.candidate_for_window
     screen_enabled = lambda: (getattr(cfg, 'screen_pop', None) or {}).get('enabled') is True
     screen = partial(invoke_screen_pop, cfg)
-    def desktop_action(name, args, approval, stop, owner):
-        local_actor = not current_subagent_id()
-        autonomous = local_actor and budget is not None and budget.in_autonomous_wake(cfg.id)
-        return interaction.invoke(name, args, approval, should_stop=stop,
-                                  owner_task=bool(owner and local_actor), autonomous=autonomous)
-
     bindings = [
         ToolBinding(lambda: (SCREEN_POP_TOOL,) if screen_enabled() else (), lambda n, a, p, stop, _: screen(a), _screen_pop_summary),
         ToolBinding(lambda: windows.tools, lambda n, a, p, stop, _: windows.invoke(n, a, should_stop=stop), windows.preview_summary),
-        ToolBinding(lambda: interaction.tools, desktop_action, interaction.preview_summary),
+        ToolBinding(lambda: interaction.tools,
+                    lambda n, a, p, stop, _: interaction.invoke(n, a, p, should_stop=stop), interaction.preview_summary),
     ]
     begin = [windows.begin_request]
     enabled = lambda: (cfg.tools or {}).get('enabled', True)

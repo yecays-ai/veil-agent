@@ -55,7 +55,7 @@ class WindowsActionTests(unittest.TestCase):
                                    ('poke_control', {'control_id': CONTROL_ID, 'action': 'invoke'})]:
                     if rest['action'] == 'invoke':
                         backend.control.update(type='ButtonControl', name='Play', patterns=['invoke'])
-                    result, state, _ = tools.invoke(name, dict(app_args, observe='force') | rest, approval, owner_task=True)
+                    result, state, _ = tools.invoke(name, dict(app_args, observe='force') | rest, approval)
                     self.assertEqual(state, '成功', result)
                     tools.observer.append_action_state.assert_called_once()
                     self.assertEqual(tools.observer.append_action_state.call_args.args[2], 'force')
@@ -70,11 +70,11 @@ class WindowsActionTests(unittest.TestCase):
                 work = HostWork(tools.character_id, 'revoked task')
                 work.cancelled.set()
                 with host_work_scope(work):
-                    tools.invoke('poke_control', invoke_args, deny, owner_task=True)
+                    tools.invoke('poke_control', invoke_args, deny)
                 with subagent_scope('fixture-child'):
-                    tools.invoke('poke_control', invoke_args, deny, owner_task=True, autonomous=True)
+                    tools.invoke('poke_control', invoke_args, deny)
             self.assertEqual(len(backend.actions), 4)
-            self.assertEqual(tools.invoke('poke_control', invoke_args, approval, autonomous=True)[1], '成功')
+            self.assertEqual(tools.invoke('poke_control', invoke_args, approval)[1], '成功')
             approval.assert_not_called()
 
     def test_visual_click_only_asks_for_risky_controls_not_names(self):
@@ -88,7 +88,7 @@ class WindowsActionTests(unittest.TestCase):
             denied = Mock(return_value='n')
             with execution_task('fixture-play'), host_work_scope(HostWork(tools.character_id, 'fixture owner')):
                 def call(**overrides):
-                    return tools.invoke('poke_control', args | overrides, denied, owner_task=True)
+                    return tools.invoke('poke_control', args | overrides, denied)
                 self.assertEqual(call()[1], '成功')
                 self.assertEqual(call(action='visual_scroll', steps=-1)[1], '成功')
                 for label in ('Play', '', 'Favorites', '播放全部'):
@@ -119,9 +119,9 @@ class WindowsActionTests(unittest.TestCase):
                 self.assertEqual(tools.invoke('poke_control', args, denied)[1], '被拒绝')
             tools.cfg = SimpleNamespace(tools={'host_execution': True})
             meta.update(type='ButtonControl', name='Play', automation_id='', ancestor_labels=())
-            self.assertEqual(tools.invoke('poke_control', args, autonomous=True)[1], '成功')
+            self.assertEqual(tools.invoke('poke_control', args)[1], '成功')
             meta['name'] = 'Send'
-            self.assertEqual(tools.invoke('poke_control', args, autonomous=True)[1], '被拒绝')
+            self.assertEqual(tools.invoke('poke_control', args)[1], '被拒绝')
             self.assertEqual(backend.apply_visual_input.call_count, 9)
             self.assertFalse((Path(directory) / 'approved.json').exists())
 
@@ -136,11 +136,11 @@ class WindowsActionTests(unittest.TestCase):
             deny = Mock(return_value='n')
             for title in ('删除文件', '订单明细' * 200 + '支付订单 ¥12,345.67，付款后不可撤销'):
                 backend.windows[1]['title'] = title
-                self.assertEqual(tools.invoke('poke_control', args, deny, autonomous=True)[1], '被拒绝')
+                self.assertEqual(tools.invoke('poke_control', args, deny)[1], '被拒绝')
                 self.assertIn(title, deny.call_args.args[0])
             backend.windows[1]['title'] = '另存为'
             meta.update(name='取消', help_text='取消保存', automation_id='cancel')
-            self.assertEqual(tools.invoke('poke_control', args, deny, autonomous=True)[1], '成功')
+            self.assertEqual(tools.invoke('poke_control', args, deny)[1], '成功')
             backend.apply_visual_input.assert_called_once()
             self.assertEqual(deny.call_count, 2)
 
@@ -185,11 +185,11 @@ class WindowsActionTests(unittest.TestCase):
             backend.apply_visual_input = Mock()
             denied = Mock(return_value='n')
             with execution_task('fixture-double'), host_work_scope(HostWork(tools.character_id, 'select a song')):
-                self.assertEqual(tools.invoke('poke_control', args, denied, owner_task=True)[1], '成功')
+                self.assertEqual(tools.invoke('poke_control', args, denied)[1], '成功')
                 self.assertEqual(backend.apply_visual_input.call_args.kwargs['clicks'], 2)
                 denied.assert_not_called()
                 meta['name'] = 'Send'
-                self.assertEqual(tools.invoke('poke_control', args, denied, owner_task=True)[1], '被拒绝')
+                self.assertEqual(tools.invoke('poke_control', args, denied)[1], '被拒绝')
                 denied.assert_called_once()
                 backend.apply_visual_input.assert_called_once()
 
@@ -215,7 +215,7 @@ class WindowsActionTests(unittest.TestCase):
                 approval = Mock(return_value='y')
                 with execution_task('fixture-send'), host_work_scope(HostWork(tools.character_id, 'fixture owner')), \
                      patch('veil.windows.windows_interaction.approvals.consume', wraps=approvals.consume) as consume:
-                    result, state, _ = tools.invoke('poke_control', args, approval, owner_task=True)
+                    result, state, _ = tools.invoke('poke_control', args, approval)
                 self.assertEqual(state == '成功', change == 'none', result)
                 self.assertEqual(sent.call_count, int(change == 'none'))
                 approval.assert_called_once()
@@ -268,7 +268,7 @@ class WindowsActionTests(unittest.TestCase):
                         patch('win32gui.GetClassName', return_value='Fixture'), \
                         patch('win32process.GetWindowThreadProcessId', side_effect=lambda *_: (1, 999 if hovered and change == 'pid' else selected['pid'])), \
                         execution_task('fixture-pause'), host_work_scope(HostWork(tools.character_id, 'pause a song')):
-                    result, state, _ = tools.invoke('poke_control', args, approval, owner_task=True)
+                    result, state, _ = tools.invoke('poke_control', args, approval)
                 self.assertEqual(state == '成功', change in ('inert', 'unknown', 'id', 'bounds'), result)
                 self.assertEqual(backend._send_visual_input.call_count, int(change in ('inert', 'unknown', 'id', 'bounds')))
                 backend.read_controls.assert_called_once()
@@ -333,3 +333,15 @@ class WindowsActionTests(unittest.TestCase):
             result, state, _ = tools.invoke('herd_window', args)
             self.assertEqual(state, '成功', result)
             self.assertEqual(backend.actions, [('restore', None)])
+
+    def test_open_portable_windows_use_the_same_actions_without_app_registration(self):
+        for folder in ('Desktop', 'Downloads'):
+            with self.subTest(folder=folder), tempfile.TemporaryDirectory() as directory:
+                tools, backend, _, _ = self.make(directory, [])
+                window = backend.windows[1]
+                window['process_path'] = rf'C:\FixtureHome\{folder}\PortablePlayer\player.exe'
+                observed = tools.candidate_for_window(window)
+                result, state, _ = tools.invoke('herd_window', {
+                    'app_id': observed['app_id'], 'window_id': window['id'], 'action': 'restore'})
+                self.assertEqual(state, '成功', result)
+                self.assertEqual(backend.actions, [('restore', None)])

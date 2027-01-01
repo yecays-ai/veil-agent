@@ -84,7 +84,7 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
 
     def test_no_wake_during_quiet_hours_and_missed_alarm_is_reported_once(self):
         past = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
-        self.controller._save_alarms([{'alarm_id': 'a1', 'at': past, 'reason': 'send piece 4', 'state': 'pending'}])
+        self.store.replace('test/autonomy-alarm.json', {'alarms': [{'alarm_id': 'a1', 'at': past, 'reason': 'send piece 4', 'state': 'pending'}]})
         with patch.object(self.controller, 'in_quiet', return_value=True):
             self.assertFalse(self.controller.claim_due())
         alarm = self.controller._read_alarms()[-1]
@@ -93,7 +93,7 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
         self.assertIn('night quiet hours', context)
         self.assertIn('send piece 4', context)
         self.assertIn('send piece 4', self.controller._context().text)  # until a wake request succeeds
-        self.controller._mark_missed_reported()
+        self.controller._confirm_alarm_delivery()
         self.assertNotIn('send piece 4', self.controller._context().text)
 
     def test_set_next_wake_refuses_quiet_hours_and_reports_remaining_wakes(self):

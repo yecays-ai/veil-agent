@@ -34,7 +34,7 @@ HOST_COMMAND_TOOL = local_tool(
     HOST_COMMAND_TOOL_NAME,
     'Run PowerShell under the current Windows user (Python, Git, tests, etc.). Returns '
     'output and exit code, or a job ID in background. Unhandled cmdlet errors stop the script. '
-    'Redirect app logs to a file when needed.',
+    'Redirect app logs to a file when needed. Outside an owner task, execution requires one-time approval.',
     {
         'background': {'type': 'boolean', 'description': 'Return a job ID. Without timeout, no timer.'},
         'command': {'type': 'string'},

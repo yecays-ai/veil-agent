@@ -69,7 +69,7 @@ class ToolNameTests(unittest.TestCase):
                 functions = {tool['function']['name']: tool['function'] for tool in offered}
                 self.assertTrue(retired.isdisjoint(functions))
                 self.assertTrue({'scout_apps', 'scout_icons', 'restore_icons', 'read_multiple_files',
-                                 'search_files', 'append_file', 'poke_canvas'}.isdisjoint(functions))
+                                 'search_files', 'append_file'}.isdisjoint(functions))
                 log = functions['my_log']
                 self.assertIn('capabilities', log['parameters']['properties']['view']['enum'])
                 self.assertNotIn('Retired capability-only description.', log['description'])

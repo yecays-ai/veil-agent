@@ -121,7 +121,7 @@ class Chat:
         self.last_self = None
         self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
         self.mcp_services = MCPServices.for_character(cfg, store.root / cfg.id, files)
-        self.host_turn, self.paused_tasks = HostTurn(cfg.id), wake_recovery.PausedTasks(self.model_router, budget, cfg.id)
+        self.host_turn, self.paused_tasks = HostTurn(cfg.id), wake_recovery.PausedTasks(self)
         self.long_tasks = LongTaskStore(store, cfg.id)
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
         self.life_records = LifeRecords(store, cfg.id, cfg)
@@ -649,7 +649,7 @@ def prepare_chat(root, cfg, store, budget):
                 native = NativeMemoryTools(memory, cfg.tools['max_result_bytes'])
             tools, windows, interaction, display = open_tool_services(
                 stack, files, native, lambda path, config: WebTools(path, config, budget=budget),
-                lambda: getattr(notices, 'host_jobs', None), budget=budget)
+                lambda: getattr(notices, 'host_jobs', None))
             yield (chat := Chat(cfg, store, budget, model, memory, tools, voice=voice,
                                 files=files, memory_tools=native, windows=windows, windows_interaction=interaction,
                                 display_tool=display, notices=notices, **options))
