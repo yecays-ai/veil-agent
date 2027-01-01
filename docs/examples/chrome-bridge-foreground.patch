@@ -1,0 +1,55 @@
+--- a/extension/background.js
++++ b/extension/background.js
+@@ -300,5 +300,14 @@
+       const tab = await chrome.tabs.get(myTab);
+-      if (tab.active) return { activated: false };
+-      await chrome.tabs.update(myTab, { active: true });
+-      return { activated: true };
++      if (command.showTab !== undefined && command.showTab !== myTab) return { windowFocused: false };
++      if (!tab.active) {
++        if (command.select === false) return { windowFocused: false };
++        await chrome.tabs.update(myTab, { active: true });
++      }
++      if (command.showTab === undefined) return { activated: !tab.active };
++      const win = await chrome.windows.get(tab.windowId);
++      if (win.state === "minimized") await chrome.windows.update(win.id, { state: "normal" });
++      const shown = await chrome.windows.update(win.id, { focused: true });
++      const visible = await chrome.tabs.get(myTab);
++      return { windowFocused: shown.focused && shown.state !== "minimized"
++        && visible.active && visible.windowId === win.id };
+     }
+--- a/src/tools.ts
++++ b/src/tools.ts
+@@ -304,4 +304,5 @@
+   /** Brings the attached tab to the front; input is ignored by inactive tabs. */
+-  async focus() {
+-    await this.command("focusTab").catch(() => {});
++  async focus(showTab?: number, select = true) {
++    const result = await this.command("focusTab", { showTab, select }).catch(() => null);
++    return result?.windowFocused ? " Target tab was shown in front." : " Target tab visibility was not confirmed.";
+   }
+@@ -481,7 +482,9 @@
+         tabId: z.number().int().optional().describe("Tab id from browser_tabs. Omit to use the currently active tab."),
++        background: z.boolean().optional().describe("Set false to show this tab and focus its window. Otherwise attach without switching tabs."),
+       },
+     },
+-    guard(async ({ tabId }) => {
+-      const info = await browser.command<{ id: number; title: string; url: string }>("attach", { tabId });
+-      return snapshot(`Attached to tab ${info.id}.`);
++    guard(async ({ tabId, background }) => {
++      const { id } = await browser.command<{ id: number }>("attach", { tabId });
++      const visibility = background === false ? await browser.focus(id) : "";
++      return snapshot(`Attached to tab ${id}.${visibility}`);
+     }),
+@@ -498,3 +501,3 @@
+         url: z.string().describe("URL to open, e.g. https://example.com"),
+-        background: z.boolean().optional().describe("Open without focusing the tab. Defaults to false."),
++        background: z.boolean().optional().describe("True: open in background. False: show the tab and focus its window. Omit: select the tab without requesting window focus."),
+       },
+@@ -503,4 +506,5 @@
+       const info = await browser.command<{ id: number }>("newTab", { url, active: !background });
++      const visibility = background === false ? await browser.focus(info.id, false) : "";
+       await browser.settle(500);
+-      return snapshot(`Opened ${url} in tab ${info.id}.`);
++      return snapshot(`Opened ${url} in tab ${info.id}.${visibility}`);
+     }),
