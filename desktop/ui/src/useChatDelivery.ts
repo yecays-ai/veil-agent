@@ -189,6 +189,9 @@ export function useChatDelivery({
   async function sendFile(file: File, group: string, accepted: () => void, afterMedia?: string, quote?: SelectedQuote | null) {
     const kind = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : "file";
     let row = fileRequests.current.get(file);
+    const retry = retries.current.get("file");
+    if (row && retry?.id === row.requestId && retry.quote?.id !== quote?.id)
+      row = undefined;
     if (!row) {
       row = {
         uploadId: crypto.randomUUID().replaceAll("-", ""),
@@ -211,10 +214,9 @@ export function useChatDelivery({
         return false;
       }
     }
-    const retry = retries.current.get("file");
     const message = {
       content: text, id: row.requestId, afterMedia: row.afterMedia, confirm: accepted,
-      quote: retry?.id === row.requestId ? retry.quote : quote,
+      quote,
     };
     return (await sendPart("file", message, file)) && row.requestId;
   }
@@ -246,7 +248,8 @@ export function useChatDelivery({
       const retry = retries.current.get(source);
       const key = typeof input === "string" ? input : JSON.stringify(input);
       // A retry can belong to an older conversation. Only its server event may put it back here.
-      if (!uploads && retry?.key === key) return await sendPart(source, { ...retry, confirm: onConfirmed });
+      if (!uploads && retry?.key === key && retry.quote?.id === selected?.id)
+        return await sendPart(source, { ...retry, quote: selected, confirm: onConfirmed });
       const content = typeof input === "string" ? input : "options" in input ? draw(input) : input.sendText || "";
       const message = { id: crypto.randomUUID(), content, key, afterMedia, stickerId, quote: selected, confirm: onConfirmed };
       if (!content.startsWith("/")) optimistic(message.id, content);
@@ -288,7 +291,8 @@ export function useChatDelivery({
   async function sendText(value: string, setText: Dispatch<SetStateAction<string>>, uploads?: ChatUploads) {
     if (lock.current) return;
     const restore = (value: string) => setText((next) => next ? value + "\n" + next : value);
-    const pending = retries.current.get("draft")?.key;
+    const retry = retries.current.get("draft");
+    const pending = retry?.quote?.id === currentQuote.current?.id ? retry?.key : undefined;
     const remaining = pending ? remainingDraft(value, pending) : undefined;
     const confirm = (text: string) => (late: boolean) => {
       if (late) setText((current) => remainingDraft(current, text) ?? current);

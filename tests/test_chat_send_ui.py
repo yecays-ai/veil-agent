@@ -7,6 +7,7 @@ import unittest
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from io import BytesIO
+from itertools import product
 from mimetypes import guess_type
 from pathlib import Path
 from threading import Event, Thread
@@ -674,7 +675,6 @@ class ChatSendUITests(unittest.TestCase):
             draft.fill('my comment')
             draft.press('Enter')
             expect(page.get_by_role('button', name=re.compile('fixture timeout'))).to_be_visible()
-            page.get_by_label('取消引用').click()
             draft.press('Enter')
             expect(page.get_by_text('my comment', exact=True)).to_be_visible()
             self.assertEqual(attempts, [attempts[0], attempts[0]])
@@ -699,6 +699,82 @@ class ChatSendUITests(unittest.TestCase):
             expect(quote).to_contain_text('原消息不可用')
             page.reload()
             expect(page.locator('.veil-quote-block').filter(has_text='原消息不可用')).to_have_count(2)
+
+    def test_timeout_retry_submits_the_visible_quote_for_text_and_files(self):
+        pixels = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKklEQVR4nGP8z0AdwEQlcxhGDSIMRsOIMBgNI8JgNIwIg9EwIgwGXxgBAHuqAS9ARg1/AAAAAElFTkSuQmCC')
+        for mobile, attachment, selected in product((False, True), (False, True), (None, 'other', 'source')):
+            with self.subTest(mobile=mobile, attachment=attachment, selected=selected):
+                fixture, token, request = self.paired_chat()
+                for mid in ('source', 'other'):
+                    fixture.store.append('test/chat.jsonl', {'role': 'assistant', 'content': mid + ' message', 'message_id': mid})
+                    fixture.hub.push('assistant', mid + ' message', message_id=mid, history=True)
+                attempts, uploads = [], []
+
+                def record(path, body=None):
+                    if path == '/api/send':
+                        attempts.append(body)
+                        if len(attempts) == 1:
+                            return {'ok': False, 'status': 504, 'data': {'message': 'fixture timeout'}}
+                    if path == '/api/media':
+                        uploads.append(body)
+                        status, data = fixture.call(path, body, origin=f'http://127.0.0.1:{fixture.port}')
+                        return {'ok': status < 300, 'status': status, 'data': data}
+                    return request(path, body)
+
+                with chat_browser(fixture, token, mobile=mobile) as (browser, port, expect):
+                    if mobile:
+                        page = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+                        def intercept(route):
+                            body = route.request.post_data_json
+                            attempts.append(body)
+                            if len(attempts) == 1:
+                                route.fulfill(status=504, json={'message': 'fixture timeout'})
+                            else:
+                                route.continue_()
+                        page.route('**/api/send', intercept)
+                        page.on('request', lambda r: uploads.append(r) if r.url.endswith('/api/media') else None)
+                        open_phone_chat(page, port, token)
+                    else:
+                        page = desktop_page(browser, record)
+                    page.get_by_text('source message', exact=True).first.click(button='right')
+                    page.get_by_text('引用', exact=True).first.click()
+                    box = page.locator('[data-chat-draft]').first
+                    if attachment:
+                        page.get_by_role('button', name='更多功能' if mobile else '展开面板').click()
+                        page.get_by_role('button', name='媒体 / 文件').click()
+                        page.locator('input[type=file]').set_input_files({'name': 'test.png', 'mimeType': 'image/png', 'buffer': pixels})
+                        expect(page.get_by_role('button', name='移除 test.png')).to_be_visible()
+                    else:
+                        box.fill('my comment')
+                    send = page.get_by_role('button', name='发送' if mobile else '发送消息', exact=True)
+                    send.click()
+                    expect(page.get_by_role('button', name=re.compile('fixture timeout'))).to_be_visible()
+                    if selected is None:
+                        page.get_by_label('取消引用').click()
+                    else:
+                        page.get_by_text(selected + ' message', exact=True).first.click(button='right')
+                        page.get_by_text('引用', exact=True).first.click()
+                        if selected == 'other' and not attachment:
+                            box.fill('my comment\none more line')
+                    send.click()
+                    expect(page.get_by_label('取消引用')).to_have_count(0)
+                    expect(page.get_by_role('button', name=re.compile('fixture timeout'))).to_have_count(0)
+                    if attachment:
+                        expect(page.get_by_role('button', name='移除 test.png')).to_have_count(0)
+                    else:
+                        expect(page.get_by_text('已送达', exact=True).last).to_be_visible()
+                    self.assertEqual(len(attempts), 2)
+                    self.assertEqual([a.get('reply_to') for a in attempts], ['source', selected])
+                    self.assertEqual(attempts[0]['request_id'] == attempts[1]['request_id'], selected == 'source')
+                    self.assertEqual(len(uploads), (1 if selected == 'source' else 2) if attachment else 0)
+                    self.assertTrue(fixture.wait(lambda: bool(fixture.hub.input_coordinator._queue)))
+                    fixture._run_one_chat_input(fixture.hub.chat)
+                    saved = [r for r in fixture.store.read('test/chat.jsonl') if r['role'] == 'user']
+                    self.assertEqual(len(saved), 1)
+                    self.assertEqual(saved[0].get('reply_to'), selected)
+                    self.assertEqual(saved[0]['content'], attempts[1]['text'])
+                fixture.model.assert_called_once()
+                fixture.doCleanups()
 
     def test_gap_quote_refresh_cannot_restore_edited_text(self):
         fixture, token, request = self.paired_chat()
