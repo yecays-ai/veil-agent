@@ -542,6 +542,16 @@ class WindowsInteractionTools:
             return 'This control can request administrator access. The action is blocked.', '高风险动作被程序拒绝。'
         return None
 
+    def _recheck_control_approval(self, action, window, control, approved_label):
+        if refusal := self._control_refusal(control, action):
+            raise ObservationError(refusal[0])
+        sensitive = needs_approval(action, control, window)
+        if approved_label is None:
+            if sensitive:
+                raise ObservationError('The action now requires approval. Observe the window again.')
+        elif not sensitive or approval_control_label(control, window) != approved_label:
+            raise ObservationError('The window or control changed after approval; no action was performed.')
+
     def _visual_action(self, args, approval, should_stop, summary):
         app_id, window_id, action = (args.get(k) for k in ('app_id', 'window_id', 'action'))
         frame_id, x, y, observe = (args.get(k) for k in ('frame_id', 'x', 'y', 'observe'))
@@ -560,37 +570,39 @@ class WindowsInteractionTools:
             return WindowsToolResult('Visual input is available to the main character.'), '被拒绝'
         task_app = not self.get_app(app_id)
 
-        def classify(selected, meta):
+        def check_visual_window(selected):
             if _BLOCKED_CONTROL.search(selected.get('title') or ''):
                 raise ValueError('A protected or high-risk target cannot receive visual input.')
-            if refusal := self._control_refusal(meta, 'invoke'):
-                raise ValueError(refusal[0])
-            return not needs_approval('invoke', meta, selected)
 
         def target(stop):
             selected, app = self._action_window(app_id, window_id, stop, task_app=task_app)
+            check_visual_window(selected)
             geometry, point, meta = self.backend.visual_click_target(selected, frame_id, (x, y), stop)
-            return selected, app, geometry, point, meta, classify(selected, meta)
+            if refusal := self._control_refusal(meta, 'invoke'):
+                raise ValueError(refusal[0])
+            return selected, app, geometry, point, meta
 
         prepared, error = self._run(target, summary, should_stop, timeout=self.timeout_seconds, side_effect=False)
         if error:
             return prepared, error
-        selected, app, geometry, point, original, direct = prepared
+        selected, app, geometry, point, original = prepared
 
         def validate_control(current, meta):
             # Players may recreate the same button and change timers or bounds on hover.
             changed = (meta.get('type') != original.get('type') or
                        (meta.get('name') and original.get('name') and meta['name'] != original['name']))
-            if (classify(current, meta) != direct or changed
-                    or (not direct and (meta, current.get('title')) != (original, selected.get('title')))):
+            if changed or (approved_label is not None and any(
+                    meta.get(k) != original.get(k) for k in ('automation_id', 'parent_type', 'runtime_id', 'control_rect'))):
                 raise ObservationError('The target changed. Observe it again; no action was performed.')
+            check_visual_window(current)
+            self._recheck_control_approval('invoke', current, meta, approved_label)
 
-        grant = None
+        grant = approved_label = None
         scope = {'op': 'windows_visual_input', **{k: v for k, v in args.items() if k != 'observe'}}
         verb = '滚动' if scrolling else '双击' if clicks == 2 else '点击'
-        if not direct:
-            label = approval_control_label(original, selected)
-            label += f'，截图坐标 ({x}, {y})'
+        if needs_approval('invoke', original, selected):
+            approved_label = approval_control_label(original, selected)
+            label = f'{approved_label}，截图坐标 ({x}, {y})'
             grant = approvals.ask_now(
                 approval, kind='action', summary=label, scope=scope, should_stop=should_stop,
                 prompt=f'{app["label"]}：{verb}「{label}」。同意这一次吗？y/N ')
@@ -606,13 +618,18 @@ class WindowsInteractionTools:
                 if grant is None:
                     current, _ = self._action_window(app_id, window_id, stopped, task_app=task_app)
                 else:
-                    current, _, current_geometry, current_point, fresh, _ = target(stopped)
+                    current, _, current_geometry, current_point, fresh = target(stopped)
                     validate_control(current, fresh)
-                    approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=stopped)
+
+                def before_dispatch(latest, meta):
+                    validate_control(latest, meta)
+                    if grant is not None:
+                        approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=stopped)
+
                 before_title = current.get('title')
                 self.backend.apply_visual_input(
                     current, current_geometry, current_point, stopped, self.input_monitor, snapshot, steps, clicks=clicks,
-                    validate_control=lambda latest, meta: validate_control(latest, meta))
+                    validate_control=before_dispatch)
             self._run_action_with_input_guard(dispatch, stop, approved=grant is not None)
             payload = {'app_id': app_id, 'window_id': window_id, 'action': action,
                        'dispatch_confirmed': True, 'outcome_verified': False}
@@ -659,16 +676,15 @@ class WindowsInteractionTools:
         if action == 'set_text' and (meta['type'] not in ('EditControl', 'DocumentControl') or meta.get('read_only')):
             return WindowsToolResult('Text replacement is limited to writable UIA Edit or Document controls.', activity_detail=f'{summary} 文本控件不可写。'), '被拒绝'
 
-        needs = needs_approval(action, meta, selected)
         scope = {'op': 'windows_uia_action', 'app_id': app['app_id'], 'window_id': args['window_id'], 'control_id': args['control_id'], 'action': action}
-        grant = None
-        if needs:
+        grant = approved_label = None
+        if needs_approval(action, meta, selected):
             if approval is None:
                 return WindowsToolResult(identity_text('This sensitive action needs {user_name} approval, and none can be asked here; the window was not changed.', self.cfg),
                                          activity_detail=identity_text(f'{summary} 需要 {{user_name}} 明确批准。', self.cfg)), '被拒绝'
-            label = approval_control_label(meta, selected)
-            grant = approvals.ask_now(approval, kind='action', summary=label, scope=scope, should_stop=should_stop,
-                                      prompt=identity_text(f'{{character_name}} 想在{app["label"]}里点「{label}」。同意这一次吗？y/N ', self.cfg))
+            approved_label = approval_control_label(meta, selected)
+            grant = approvals.ask_now(approval, kind='action', summary=approved_label, scope=scope, should_stop=should_stop,
+                                      prompt=identity_text(f'{{character_name}} 想在{app["label"]}里点「{approved_label}」。同意这一次吗？y/N ', self.cfg))
             if grant.status != approvals.STATUS_APPROVED:
                 return _approval_refusal(grant.reason, summary, self.cfg,
                                          '{user_name} did not approve this action; the window was not changed.',
@@ -679,13 +695,8 @@ class WindowsInteractionTools:
             def validate_control(current, fresh, stopped):
                 if any(fresh.get(k) != meta.get(k) for k in ('type', 'automation_id', 'name', 'parent_type', 'ancestor_labels', 'help_text')):
                     raise ObservationError('The selected control changed. Observe it again; no action was performed.')
-                if refusal := self._control_refusal(fresh, action):
-                    raise ObservationError(refusal[0])
-                if not grant and needs_approval(action, fresh, current):
-                    raise ObservationError('The action now requires approval. Observe the window again.')
+                self._recheck_control_approval(action, current, fresh, approved_label)
                 if grant is not None:
-                    if current.get('title') != selected.get('title') or fresh.get('details') != meta.get('details'):
-                        raise ObservationError('The window or control changed after approval; no action was performed.')
                     approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=stopped)
 
             before_title = cur.get('title')
@@ -693,7 +704,7 @@ class WindowsInteractionTools:
             res, _ = self._run_action_with_input_guard(
                 lambda s, sn: self.backend.apply_control_action(
                     cur, control_id, action, text_val, s, self.input_monitor, sn, validate_control=validate_control),
-                stop, approved=needs)
+                stop, approved=grant is not None)
             payload = {'app_id': app['app_id'], 'window_id': window_id, 'control_id': control_id, 'action': action}
             if action == 'invoke' and res.get('dispatch_confirmed') is True:
                 payload.update(res)

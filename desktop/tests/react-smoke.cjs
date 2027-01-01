@@ -451,9 +451,10 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const activity=await openView('activity','/api/pending-approvals','fixture-tool','自主活动');
   assert.equal(await activity.call('!!document.querySelector("[data-chat-scroll]")'),false);
   assert.equal(await activity.call('[...document.querySelectorAll("button")].some(b=>b.textContent.includes("\u505c\u6b62\u6267\u884c"))'),false);
-  const blockedActivity = new Set(['/api/health', '/api/chat/together', '/api/character-page']);
-  for (const route of blockedActivity) {
-    const body = route === '/api/character-page' ? { action: 'load_response_directive' } : null;
+  const blockedActivity = new Map([
+    ['/api/health', null], ['/api/chat/together', null], ['/api/character-page', {action:'load_response_directive'}],
+  ]);
+  for (const [route, body] of blockedActivity) {
     assert.equal(await activity.call(`window.veilDesktop.request(${JSON.stringify(route)}, ${JSON.stringify(body)}).then(r=>r.status)`),403,route);
   }
   await activity.call('window.veilDesktop.windowControl("minimize")');await wait(()=>activity.detached.isMinimized(),'detached minimize did not affect source');assert.equal(win.isMinimized(),false);activity.detached.restore();
@@ -643,7 +644,12 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const views=['activity','context','peter','my-profile','me','memory','workspace-events','brain-health','brain-recall','brain-cognition','life','more','mcp','chat'];
   for(const view of views){
     const calls=viewCalls(view);
-    const unexpected=calls.filter(c=>c.status!==200 && !(view==='activity' && c.status===403 && blockedActivity.has(c.path)));
+    const unexpected=calls.filter(c=>{
+      const probe=blockedActivity.get(c.path);
+      const expectedDenial=view==='activity' && c.status===403 && blockedActivity.has(c.path)
+        && c.method===(probe?'POST':'GET') && c.action===probe?.action;
+      return c.status!==200 && !expectedDenial;
+    });
     assert.deepEqual(unexpected,[],'unexpected API failure over entire detached lifetime: '+view);
     console.log(view+': '+[...new Set(calls.filter(c=>c.status===200).map(c=>c.path.split('?')[0]))].join(', '));
   }

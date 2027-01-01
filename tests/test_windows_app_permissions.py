@@ -194,27 +194,32 @@ class WindowsActionTests(unittest.TestCase):
                 backend.apply_visual_input.assert_called_once()
 
     def test_visual_approval_cannot_move_to_another_risky_control(self):
+        from veil.tools import approvals
         from veil.tools.host_turn import HostWork, execution_task, host_work_scope
-        for change in ('none', 'before_dispatch', 'after_hover'):
+        for change in ('none', 'before_dispatch', 'after_hover', 'amount_after_hover'):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
                 tools, backend, _, _ = self.make(directory, [])
                 selected = dict(backend.windows[1], foreground=True)
                 args = dict(app_id='fastorange', window_id=self.WID, action='visual_click', frame_id='0'*24, x=8, y=12)
-                original = dict(type='ButtonControl', name='Send', automation_id='send', ancestor_labels=())
+                original = dict(type='ButtonControl', name='Pay', automation_id='pay', ancestor_labels=(), details=('Total $88',))
                 other = dict(original, name='Share', automation_id='share')
+                updated_amount = dict(original, details=('Total $888',))
                 backend.visual_click_target = Mock(side_effect=[((), (8, 12), original),
                     ((), (8, 12), other if change == 'before_dispatch' else original)])
                 sent = Mock()
                 def apply(*a, validate_control, **kw):
-                    validate_control(selected, other if change == 'after_hover' else original)
+                    fresh = {'after_hover': other, 'amount_after_hover': updated_amount}.get(change, original)
+                    validate_control(selected, fresh)
                     sent()
                 backend.apply_visual_input = apply
                 approval = Mock(return_value='y')
-                with execution_task('fixture-send'), host_work_scope(HostWork(tools.character_id, 'fixture owner')):
+                with execution_task('fixture-send'), host_work_scope(HostWork(tools.character_id, 'fixture owner')), \
+                     patch('veil.windows.windows_interaction.approvals.consume', wraps=approvals.consume) as consume:
                     result, state, _ = tools.invoke('poke_control', args, approval, owner_task=True)
                 self.assertEqual(state == '成功', change == 'none', result)
                 self.assertEqual(sent.call_count, int(change == 'none'))
                 approval.assert_called_once()
+                self.assertEqual(consume.call_count, int(change == 'none'))
 
     @unittest.skipUnless(os.name == 'nt', 'Uses simulated Win32 calls')
     def test_visual_pause_rechecks_live_point_without_rescanning_window(self):

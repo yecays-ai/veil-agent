@@ -974,6 +974,19 @@ idle_seconds = 3
         backend.start_application.assert_called_once()
         self.assertEqual(backend.actions, [('activate', None)])
 
+    def test_configured_process_path_wins_over_an_earlier_discovery_pattern(self):
+        tools, backend = self.make_tools()
+        fake_window = backend.windows[0]
+        exact = tools.discovered_applications.pop('notepad')
+        tools.discovered_applications.update({
+            'suite': {**exact, 'app_id': 'suite', 'process_paths': (r'C:\Windows\*.exe',)},
+            'notepad': exact,
+        })
+        self.assertEqual(tools.application_id_for(fake_window), 'notepad')
+        self.assertEqual(tools.invoke('open_app', {'app_id': 'notepad'})[1], '成功')
+        self.assertEqual(backend.actions, [('activate', None)])
+        self.assertEqual(backend.launches, 0)
+
     def test_configured_process_only_app_can_reuse_its_window_without_launching(self):
         from veil.windows.windows_discovery import WindowsAppDiscovery
 
