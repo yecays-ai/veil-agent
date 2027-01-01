@@ -161,6 +161,12 @@ class DesktopComposerContract(RendererTestCase):
         expect(page.locator('.typing-indicator i')).to_have_count(0)
         page.evaluate("snapshot.events.push({id:3,kind:'message_processing',text:'',message_id:'b',time:new Date().toISOString()})")
         page.clock.fast_forward(1500)
+        expect(second.get_by_text('已送达', exact=True)).to_be_visible()
+        expect(page.locator('.typing-indicator i')).to_have_count(0)
+        expect(page.get_by_role('button',name='停止回复')).to_be_visible()
+        page.evaluate("snapshot.events.push({id:4,kind:'message_read',text:'',message_id:'b',time:new Date().toISOString()})")
+        page.clock.fast_forward(1500)
+        expect(second.get_by_text('已读', exact=True)).to_be_visible()
         expect(page.locator('.typing-indicator i')).to_have_count(3)
         # A still-busy turn can be stopped and saved bubbles remain visible.
         page.evaluate('window.delayStop=true')

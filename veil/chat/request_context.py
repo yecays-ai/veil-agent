@@ -941,6 +941,8 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
         except UserError:
             pass
     request.work_checkpoint = work_cp
+    if not chat.turn.dream and request.role != 'glance':
+        request.add(request.auxiliary_context, ('followups', followups.pending_context(chat)))
     request.add(request.auxiliary_context, ('memory.experience', request.experience_message),
                 ('work_checkpoint', work_cp), ('background', request.background_message),
                 ('recall_candidates', message_actions.recall_context(chat) if tool_schema else None),
@@ -950,8 +952,7 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                 ('tool_facts', recent_tool_facts_context(tool_rows[-400:])))
     heart_prompt = _private_context(chat, request)
     if not chat.turn.dream and request.role != 'glance':
-        request.add(request.auxiliary_context, ('followups', followups.pending_context(chat)),
-                    ('life.links', followup_context.linked_context(chat)))
+        request.add(request.auxiliary_context, ('life.links', followup_context.linked_context(chat)))
     req = request.runtime_required
     request.add(req, ('memory.heart', request.heart_message))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(

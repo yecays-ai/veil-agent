@@ -14,10 +14,13 @@ def local_time(value):
     return datetime.fromisoformat(value.strip()).astimezone()
 
 
-def valid_ref(ref):
+def valid_ref(ref, chat=None):
     if not isinstance(ref, str):
         return False
     kind, _, key = ref.partition(':')
+    if kind == 'chat' and chat is not None:
+        from veil.chat.processing import quote_sources
+        return key in quote_sources(chat, [{'reply_to': key}])
     return not ref or (kind in ('life', 'task', 'thought', 'ongoing', 'memory', 'ledger', 'garden') and bool(key.strip()))
 
 

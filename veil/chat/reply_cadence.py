@@ -8,7 +8,7 @@ from veil.core import agent_types
 
 def reconcile_reply_later(chat, batches):
     try:
-        saved = followups.read(chat, batches)
+        saved = followups.read(chat)
     except agent_types.UserError:
         return
     rows = followups.reminders(saved, 'claimed')

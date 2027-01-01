@@ -81,6 +81,50 @@ class FollowupTests(ChatTestCase):
         self.assertEqual(followups.cancel(chat, answered=answered), 1)
         self.assertEqual([r['id'] for r in followups.pending(chat)], [second])
 
+    def test_followup_can_link_a_visible_chat_message_but_not_a_hidden_one(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        self.store.append(chat.path, dict(role='assistant', message_id='visible', content='tea'))
+        self.store.append(chat.path, dict(role='user', message_id='hidden', content='private', delivery_rejected=True))
+        self.assertIn('Saved', followups.invoke(chat, 'reply_later', dict(minutes=5, ref='chat:visible'))[0])
+        self.assertIn('Check note', followups.invoke(chat, 'reply_later', dict(minutes=5, ref='chat:hidden'))[0])
+        self.assertIn('Check note', followups.invoke(chat, 'reply_later', dict(minutes=5, ref='chat:missing'))[0])
+        self.assertEqual(followups.pending(chat)[0]['ref'], 'chat:visible')
+        delete_messages(chat, ['visible'])
+        self.assertNotIn('ref', followups.pending(chat)[0])
+
+    def test_false_optional_actions_do_not_cancel_or_block_scheduling(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        self.assertIn('Saved', followups.invoke(chat, 'reply_later',
+            dict(minutes=5, note='tea', cancel=False, complete=False))[0])
+        row, = followups.pending(chat)
+        self.assertIn('Updated', followups.invoke(chat, 'reply_later',
+            dict(id=row['id'], minutes=7, complete=False))[0])
+        self.assertIn('Use id', followups.invoke(chat, 'reply_later',
+            dict(id=row['id'], cancel=True, complete=True))[0])
+        self.assertEqual(len(followups.pending(chat)), 1)
+        self.assertIn('completed', followups.invoke(chat, 'reply_later',
+            dict(id=row['id'], complete=True, cancel=False))[0])
+        self.assertFalse(followups.pending(chat))
+
+    def test_silence_can_use_existing_reminder_only_for_the_same_input_and_route(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        self.store.append(chat.path, dict(role='user', message_id='question', content='tea'))
+        self.store.append(chat.path, dict(role='user', message_id='other', content='game'))
+        chat.history_events = self.store.read(chat.path)
+        chat.turn.input_message_ids = ('question',)
+        followups.invoke(chat, 'reply_later', dict(minutes=5, note='tea'))
+        row, = followups.pending(chat)
+        chat.turn.new_followups.clear()
+        chat.turn.input_message_ids = ('other',)
+        self.assertIn('linked to this input', followups.invoke(chat, 'stay_silent', dict(id=row['id']))[0])
+        self.assertFalse(chat.turn.turn_done)
+        chat.turn.input_message_ids = ('question',)
+        chat.turn.reply_route = ['wrong']
+        self.assertIn('linked to this input', followups.invoke(chat, 'stay_silent', dict(id=row['id']))[0])
+        chat.turn.reply_route = None
+        self.assertIn('Staying silent', followups.invoke(chat, 'stay_silent', dict(id=row['id']))[0])
+        self.assertTrue(followups.pending(chat)[0]['deferred'])
+
     def test_reply_later_cancel_in_tool_loop_allows_continued_conversation(self):
         chat, _ = self.scripted_chat(
             _tool_message(('call_later', 'reply_later', {'minutes': 5, 'note': 'wait'}),
@@ -97,12 +141,14 @@ class FollowupTests(ChatTestCase):
     def seed_due_reply_later(self, row_id='rl-1', state='pending', **fields):
         self.store.replace('test/reply-later.json', {'pending': [{
             'id': row_id, 'batch_id': 'batch-1', 'due': '2020-01-01T00:00:00+08:00',
-            'note': 'think again', 'state': state, **fields}], 'wake_log': []})
+            'note': 'think again', 'state': state, 'deferred': True,
+            'source_ids': [], 'reply_route': [None], **fields}], 'wake_log': []})
 
-    def test_request_reply_consumes_a_legacy_reminder_matched_by_request(self):
+    def test_request_reply_consumes_a_reminder_matched_by_request(self):
         chat, _ = self.scripted_chat(_tool_message(('wait', 'stay_silent', {})), _text_message('Now.'))
         chat.send('Tea?', message_id='question')
-        self.seed_due_reply_later(reply_origin=processing.processing_batches(chat)['question']['request_id'])
+        self.seed_due_reply_later(batch_id='question', source_ids=['question'],
+                                 reply_origin=processing.processing_batches(chat)['question']['request_id'])
         chat_cadence.request_reply(chat, {}, Mock())
         self.assertFalse(followups.pending(chat))
 
@@ -122,9 +168,9 @@ class FollowupTests(ChatTestCase):
         chat.model.side_effect = generate
         chat_cadence.request_reply(chat, {}, Mock())
         self.assertFalse(chat.turn.delivered)
-        migrated = pending()
-        self.assertEqual((migrated['state'], migrated['deferred']), ('pending', True))
-        self.assertEqual((migrated['reply_route'], migrated['source_ids']), ([None], []))
+        unchanged = pending()
+        self.assertEqual((unchanged['state'], unchanged['deferred']), ('pending', True))
+        self.assertEqual((unchanged['reply_route'], unchanged['source_ids']), ([None], []))
         chat.user_stop.clear()
         chat.wait_for_composer = None
         chat.model.side_effect = None

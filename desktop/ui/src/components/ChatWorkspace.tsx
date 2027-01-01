@@ -252,7 +252,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
 
   const newConversationDisabled = !snapshot?.ready || snapshot.stopped || snapshot.message_action_busy || sending;
   const latestUser = messages.filter((m) => m.sender === "user" && isConversationMessage(m)).at(-1);
-  const typing =
+  const activeReply =
     (replying || revealing) &&
     !snapshot?.stopped &&
     !snapshot?.transcribing_voice &&
@@ -261,6 +261,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     !latestUser?.pendingVoice &&
     !latestUser?.pending &&
     !latestUser?.deliveryRejected;
+  const typing = activeReply && (!latestUser || !!(latestUser.receipt === "read" || latestUser.recalled));
 
   return (
     <div
@@ -339,7 +340,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
           showTranslation={translation}
           onToggleTranslation={toggleTranslation}
           disabled={!snapshot?.ready || sending}
-          isBusy={replying && typing}
+          isBusy={replying && activeReply}
           showPet={showPet}
           peterName={displayName}
         />

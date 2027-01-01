@@ -72,7 +72,8 @@ REPLY_LATER = _fn('reply_later', props={
     'minutes': _p('integer', minimum=1), 'at': _p('string'),
     'offset': _p('integer', minimum=0), 'limit': _p('integer', minimum=1), 'version': _p('string'),
     'note': _p('string'), 'cancel': _p('boolean'),
-    'id': _p('string'), 'complete': _p('boolean'), 'ref': _FOLLOWUP_REF,
+    'id': _p('string'), 'complete': _p('boolean'),
+    'ref': _p('string', description='chat/life/task/ongoing/thought/memory/ledger/garden:ID'),
     'max_minutes': _p('integer', minimum=1),
 })
 RECALL_MESSAGE = _fn('unsend', props={'message_id': _p('string', minLength=1, maxLength=100)}, req=('message_id',))

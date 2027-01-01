@@ -12,7 +12,7 @@ def reminders(saved, state='pending'):
     return [r for r in saved.get('pending', []) if isinstance(r, dict) and r.get('state') == state]
 
 
-def read(chat, batches=None, *, due_by=None):
+def read(chat, *, due_by=None):
     """Reconcile pending reminders with the messages they were created from."""
     path = chat.store.root / chat.cfg.id / 'reply-later.json'
     try:
@@ -28,9 +28,9 @@ def read(chat, batches=None, *, due_by=None):
     users = None
     for row in reminders(saved):
         if 'source_ids' not in row or 'reply_route' not in row:
-            if batches is None:
-                batches = processing.processing_batches(chat)
-            _upgrade(row, batches, chat)
+            raise UserError('延时回复记录无法读取，原记录未动。')
+        if row.get('ref', '').startswith('chat:') and not followup_context.valid_ref(row['ref'], chat):
+            row.pop('ref')
             changed = True
         ids = row['source_ids']
         if not ids or (due_by is not None and timeline_time(row.get('due')) > due_by):
@@ -61,22 +61,6 @@ def read(chat, batches=None, *, due_by=None):
     return saved
 
 
-def _upgrade(row, batches, chat):
-    """Convert unfinished reminders once. Completed history stays untouched."""
-    key = row['batch_id']
-    batch = batches.get(key)
-    if not batch and row.get('reply_origin'):
-        batch = next((b for b in batches.values() if b.get('request_id') == row['reply_origin']), None)
-        if batch:
-            row['batch_id'] = batch['batch_id']
-    ids = (batch or {}).get('message_ids')
-    if not ids and (row.get('regenerate') or key in processing.user_inputs(chat.history_events)):
-        ids = [key]
-    row.setdefault('source_ids', ids or [])
-    row.setdefault('reply_route', [row.pop('reply_source', None)])
-    row.setdefault('deferred', True)
-
-
 def save(chat, saved):
     try:
         chat.store.replace(f'{chat.cfg.id}/reply-later.json', saved)
@@ -101,6 +85,8 @@ def invoke(chat, name, args):
         with chat.store.mutex:
             if name == 'stay_silent':
                 return _stay_silent(chat, args)
+            args = {key: value for key, value in args.items()
+                    if key not in ('cancel', 'complete') or value is not False}
             if args.get('cancel') is True and len(args) == 1:
                 dropped = cancel(chat)
                 chat.turn.new_followups.clear()
@@ -122,13 +108,17 @@ def _stay_silent(chat, args):
         msg = identity_text('{user_name} pressed Request Reply, so this turn needs actual message text.', chat.cfg)
         return msg, '被拒绝', 'stay_silent'
     key = args.get('id', next(reversed(turn.new_followups), None))
-    if args and (set(args) != {'id'} or not isinstance(key, str) or key not in turn.new_followups):
-        return 'Choose a reminder saved in this exchange.', '被拒绝', 'stay_silent'
+    if args and (set(args) != {'id'} or not isinstance(key, str)):
+        return 'Choose a pending reminder by id.', '被拒绝', 'stay_silent'
     if key:
         saved = read(chat)
         row = next((r for r in reminders(saved) if r['id'] == key), None)
         if not row:
             return 'No such pending follow-up.', '被拒绝', 'stay_silent'
+        if key not in turn.new_followups and not (turn.input_message_ids
+                and turn.input_message_ids[-1] in row['source_ids']
+                and row['reply_route'] == (turn.reply_route or [None])):
+            return 'Choose a reminder linked to this input.', '被拒绝', 'stay_silent'
         row['deferred'] = True
         if turn.regeneration_replaced_ids and not turn.delivered:
             row['regenerate'] = min(turn.regeneration_replaced_ids)
@@ -169,11 +159,11 @@ def pending_context(chat):
         return f'Pending reply_later ({len(rows)} private, nearest; {left} wakes left today):\n' + followup_context.describe_followup(first)
 
 
-def _changes(args, previous, current, sources):
+def _changes(chat, args, previous, current, sources):
     note = args.get('note', previous.get('note', ''))
     ref = args.get('ref', previous.get('ref', ''))
     if (not isinstance(note, str) or not (note.strip() or sources or ref)
-            or not followup_context.valid_ref(ref)
+            or not followup_context.valid_ref(ref, chat)
             or ('minutes' in args and 'at' in args) or ('max_minutes' in args and 'minutes' not in args)):
         raise ValueError('Check note, ref and scheduling arguments.')
     changes = {'note': note.strip(), 'ref': ref}
@@ -234,7 +224,7 @@ def _schedule(chat, args):
     try:
         prior = target or parent or {}
         sources = prior.get('source_ids', list(turn.input_message_ids))
-        changes = _changes(args, prior, current, sources)
+        changes = _changes(chat, args, prior, current, sources)
     except ValueError as exc:
         return str(exc), '被拒绝', 'reply_later'
     if 'due' not in changes and (not target or set(args) == {'id'}):

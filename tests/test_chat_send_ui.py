@@ -1681,7 +1681,8 @@ class ChatSendUITests(unittest.TestCase):
                     page.evaluate('() => document.activeElement.blur()')
                     collect.set()
                     try:
-                        expect(page.locator('.typing-indicator i')).to_have_count(3, timeout=10000)
+                        expect(page.locator('[data-mode=stop]')).to_be_visible(timeout=10000)
+                        expect(page.locator('.typing-indicator i')).to_have_count(0)
                     except AssertionError:
                         print('synthetic reply diagnostics', fixture.hub.busy, fixture.hub.is_user_composing(),
                               [(e.get('kind'), e.get('message_id')) for e in fixture.hub.events[-12:]],
@@ -1795,7 +1796,8 @@ class ChatSendUITests(unittest.TestCase):
                     expect(unknown).to_have_count(0)
                     expect(page.get_by_role('button',name=re.compile('Fixture timeout'))).to_have_count(0)
                     expect(page.locator('[data-voice-clock]').last).to_be_visible()
-                    expect(page.locator('.typing-indicator i')).to_have_count(3, timeout=10000)
+                    expect(page.locator('[data-mode=stop]')).to_be_visible(timeout=10000)
+                    expect(page.locator('.typing-indicator i')).to_have_count(0)
                     self.assertEqual(len(uploads),1)
                     saved, = [r for r in fixture.store.read('test/chat.jsonl') if r['role']=='user']
                     media=saved['media']
