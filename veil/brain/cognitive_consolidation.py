@@ -102,13 +102,25 @@ class CognitiveConsolidator:
         with write_lock(self.store, self.cfg.id):
             self.store.replace(self.state_file, state)
 
-    def recent_runs(self, limit=20):
+    def recent_runs(self, limit=20, *, before='', required=False):
+        found = not before
+
+        def earlier(row):
+            nonlocal found
+            if not isinstance(row, dict):
+                return False
+            if not found:
+                found = row.get('run_id') == before
+                return False
+            return True
+
         try:
-            rows = self.store.read_tail(self.log_file, max(1, min(100, int(limit or 20))))
+            return list(reversed(self.store.read_tail(self.log_file, max(1, min(100, int(limit or 20))), where=earlier)))
         except (OSError, UserError) as exc:
+            if required:
+                raise
             logging.getLogger(__name__).warning('Dream run history unreadable (%s)', type(exc).__name__)
             return []
-        return list(reversed([r for r in rows if isinstance(r, dict)]))
 
     # ---------- Scheduler & controls ----------
 
@@ -178,7 +190,7 @@ class CognitiveConsolidator:
                 return False, 'outside_dream_window'
             if last_dt := _parse_dt(state['last_success_at']):
                 nights = (boundary.date() - self._night_start(last_dt.astimezone(now_dt.tzinfo)).date()).days
-                if 0 < nights * 24 < values['interval_hours']:
+                if nights * 24 < values['interval_hours']:
                     return False, 'interval_not_elapsed'
         return True, ''
 
@@ -262,10 +274,15 @@ class CognitiveConsolidator:
         # A directory is a clue, not a batch or an assertion that anything was read.
         # If the index is too large, the ordinary browsing tools remain available.
         msg = lambda content: [*head, {'role': 'user', 'content': json.dumps(content, ensure_ascii=False, allow_nan=False)}]
+        fallback = {'directory': 'Use mem_shelf, my_log, or dig_back with pending_only=true to find pending material; omit it to browse older material.'}
+        if len(json.dumps(directory, ensure_ascii=False).encode('utf-8')) > (self.cfg.tools or {}).get('max_result_bytes', 8192):
+            directory = fallback
         messages = msg({**payload, **directory})
-        if (len(json.dumps(directory, ensure_ascii=False).encode('utf-8')) > (self.cfg.tools or {}).get('max_result_bytes', 8192)
-                or estimate_request_tokens(messages, tools, calibration=calibration, provider=provider) > limit):
-            messages = msg({**payload, 'directory': 'Use mem_shelf, my_log, or dig_back with pending_only=true to find pending material; omit it to browse older material.'})
+        if estimate_request_tokens(messages, tools, calibration=calibration, provider=provider) > limit:
+            payload['last_review'] = ''
+            messages = msg({**payload, **directory})
+            if estimate_request_tokens(messages, tools, calibration=calibration, provider=provider) > limit:
+                messages = msg({**payload, **fallback})
         return messages
 
     # ---------- Model execution ----------
@@ -340,6 +357,7 @@ class CognitiveConsolidator:
         limit = min(cfg.provider['max_input_tokens'], window - 1 if window else float('inf'))
         usage = {
             'cost_cny': 0.0,
+            'model_responses': 0,
             'prompt_tokens': 0,
             'completion_tokens': 0,
             'cached_tokens': 0,
@@ -388,6 +406,7 @@ class CognitiveConsolidator:
             if early is not None:
                 return early
             message, prompt, completion, cache, finish = response
+            usage['model_responses'] += 1
             turn.accept_read_receipts(outbound)
             usage['prompt_tokens'] += prompt
             usage['completion_tokens'] += completion
@@ -400,7 +419,7 @@ class CognitiveConsolidator:
                 return {**usage, 'status': 'failed', 'reason': 'reasoning_exhausted' if exhausted else 'output_truncated'}
             calls = getattr(message, 'tool_calls', None)
             if not calls:
-                note = redact_text(str(getattr(message, 'content', '') or '').strip())[:400]
+                note = redact_text(str(getattr(message, 'content', '') or '').strip())
                 if not note:
                     return {**usage, 'status': 'failed', 'reason': 'empty_response'}
                 return {**usage, 'ok': True, 'status': 'completed', 'reason': '', 'note': note}
@@ -434,7 +453,7 @@ class CognitiveConsolidator:
                 return self._finish(run_id, started_at, trigger, 'failed', f'inputs_unavailable:{type(exc).__name__}')
             self._running_counts = materials['counts']
             if trigger != 'manual' and not materials['new_memories'] and not materials['autonomy_items'] and not materials.get('pending_chat'):
-                return {'ok': True, 'status': 'skipped', 'reason': 'no_new_material'}
+                return self._finish(run_id, started_at, trigger, 'skipped', 'no_new_material')
 
             if hasattr(getattr(self.chat, 'profile', None), 'reverify_relationship_evidence'):
                 try:
@@ -461,7 +480,7 @@ class CognitiveConsolidator:
             if not state['chat_started_at']:
                 state['chat_started_at'] = started_at
             state.update(last_run_at=finished_at, last_run_id=run_id, last_status=status, last_reason=reason)
-            if status == 'failed' or reason == 'no_pending_progress':
+            if status in ('failed', 'budget_exhausted') or reason == 'no_new_material':
                 started = _parse_dt(started_at)
                 night = self._night_start(started)
                 if started < night + DREAM_WINDOW:
@@ -510,6 +529,7 @@ class CognitiveConsolidator:
             'changes': list(outcome.get('changes') or []),
             'note': outcome.get('note') or '',
             'cost_cny': round(float(outcome.get('cost_cny') or 0.0), 6),
+            'model_responses': outcome.get('model_responses') or 0,
             'prompt_tokens': outcome.get('prompt_tokens') or 0,
             'completion_tokens': outcome.get('completion_tokens') or 0,
             'cached_tokens': outcome.get('cached_tokens') or 0,
@@ -532,12 +552,16 @@ class CognitiveConsolidator:
             logging.getLogger(__name__).warning('Dream budget category totals query failed (%s)', type(exc).__name__)
             return dict(day=self._now()[:10], unavailable=True, spent_cny=None, remaining_cny=None, pending_cny=None)
 
-    def history(self):
-        saved = self._load_state().get('experience_candidates') or []
-        fields = ('id', 'trigger_condition', 'experience_type', 'guidance', 'reason', 'evidence_refs')
-        return {'available': True, 'recent_runs': self.recent_runs(12),
-                'experience_candidates': [{k: row[k] for k in fields if k in row}
-                                          for row in reversed(saved) if isinstance(row, dict)]}
+    def history(self, *, before=''):
+        runs = self.recent_runs(13, before=before, required=True)
+        page = {'available': True, 'recent_runs': runs[:12],
+                'next_before': runs[11]['run_id'] if len(runs) > 12 else ''}
+        if not before:
+            saved = self._load_state().get('experience_candidates') or []
+            fields = ('id', 'trigger_condition', 'experience_type', 'guidance', 'reason', 'evidence_refs')
+            page['experience_candidates'] = [{k: row[k] for k in fields if k in row}
+                                             for row in reversed(saved) if isinstance(row, dict)]
+        return page
 
     def status(self, *, runs_limit=12):
         with self.mutex:
@@ -563,14 +587,19 @@ class CognitiveConsolidator:
         elif not values['enabled']:
             eff_code, eff_text = 'disabled', '已暂停'
         elif state['skip_night'] == self._night_start(_parse_dt(self._now()), upcoming=True).date().isoformat():
-            eff_code, eff_text = 'skipped_night', ('整理失败，本晚暂停自动重试，可手动继续'
-                                                    if state['last_status'] == 'failed' else '已跳过本晚')
-            if state['last_reason'] == 'no_pending_progress':
-                eff_text = '本轮自主结束，今晚不再自动整理，可手动继续'
+            if state['last_status'] == 'budget_exhausted':
+                eff_code, eff_text = 'budget_exhausted', '共享预算不足，本晚暂停自动整理，可手动继续'
+            else:
+                eff_code, eff_text = 'skipped_night', ('整理失败，本晚暂停自动重试，可手动继续'
+                                                        if state['last_status'] == 'failed' else '已跳过本晚')
+                if state['last_reason'] == 'no_new_material':
+                    eff_text = '本晚没有待整理材料，等待下次'
         elif budget_info.get('unavailable'):
             eff_code, eff_text = 'budget_unavailable', '费用账本暂不可读'
         elif state['last_status'] == 'budget_exhausted':
             eff_code, eff_text = 'budget_exhausted', '上次共享预算不足，下轮重新核算'
+        elif self._due_check(state, values, trigger='scheduled', force=False)[1] == 'interval_not_elapsed':
+            eff_code, eff_text = 'interval_not_elapsed', '本次自动整理已结束，等待下次'
         else:
             eff_code, eff_text = 'active', '已启用'
         return {

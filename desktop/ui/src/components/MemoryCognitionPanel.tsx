@@ -30,7 +30,16 @@ type Experience = {
 type Consolidation = {
   available?: boolean;
   error?: string;
+  next_before?: string;
   recent_runs?: {
+    run_id?: string;
+    model?: string;
+    model_responses?: number;
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    cached_tokens?: number;
+    duration_ms?: number;
+    inputs?: { new_memory_ids?: string[]; autonomy_ids?: string[]; chat_ids?: string[] };
     finished_at?: string;
     started_at?: string;
     status?: string;
@@ -64,6 +73,19 @@ export function MemoryCognitionPanel() {
   const [message, setMessage] = useState("");
   const { busy, error, setError, run } = useAsyncTask(true);
   const { loading, reload } = useMemoryRead<Cognition>("/api/character-page?view=cognition", setCognition, setError);
+
+  const loadOlderDreams = () => run(async () => {
+    const before = cognition?.consolidation?.next_before;
+    if (!before) return;
+    const page = await api<Consolidation>("/api/character-page?" + new URLSearchParams({ view: "dream-history", before }));
+    if (!page.available) throw new Error(page.error || "历史整理记录暂不可读");
+    setCognition(current => current && {
+      ...current, consolidation: {
+        ...current.consolidation, next_before: page.next_before,
+        recent_runs: [...(current.consolidation?.recent_runs || []), ...(page.recent_runs || [])],
+      },
+    });
+  });
 
   const saveCognition = () =>
     cogEdit &&
@@ -238,59 +260,64 @@ export function MemoryCognitionPanel() {
             </div>
           </div>
 
-          {cognition?.consolidation?.available && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              {!!cognition.consolidation.recent_runs?.length && (
-                <article className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
-                  <h2 className="text-[14px] font-semibold">认知整理历史</h2>
-                  <div className="space-y-2">
-                    {cognition.consolidation.recent_runs.map((r, i) => (
-                      <details className="rounded-[14px] p-3 text-[13px] bg-surface-muted" key={i}>
-                        <summary className="cursor-pointer select-none font-medium">
-                          {[format(r.finished_at || r.started_at), r.status, r.cost_cny == null ? "" : `¥${r.cost_cny}`].filter(Boolean).join(" · ")}
-                        </summary>
-                        {r.reason && <p className="mt-1.5 text-xs text-ink-muted">{r.reason}</p>}
-                        {r.note && <p className="mt-1.5 text-xs whitespace-pre-wrap">{r.note}</p>}
-                        {r.changes?.map((c, j) => (
-                          <div key={j} className="mt-2 pt-2 text-xs space-y-1 border-t border-hairline">
-                            <p className="font-medium">{c.tool}{c.summary && c.summary !== c.tool ? ` · ${c.summary}` : ""}</p>
-                            {c.result && <p className="text-ink-muted whitespace-pre-wrap">{c.result}</p>}
-                          </div>
-                        ))}
-                        {r.results?.cognition_updates?.map((u, j) => (
-                          <div key={`legacy-${j}`} className="mt-2 pt-2 text-xs space-y-1 border-t border-hairline">
-                            <p className="whitespace-pre-wrap">
-                              {u.replace_old_text && `旧：${u.replace_old_text}\n`}
-                              {u.text || section.relationship?.items?.find((item) => item.id === u.item_id)?.text}
-                            </p>
-                            {u.reason && <p className="text-ink-muted">{u.reason}</p>}
-                            {!!u.evidence_refs?.length && <p className="text-ink-muted">依据：{u.evidence_refs.join("、")}</p>}
-                          </div>
-                        ))}
-                      </details>
-                    ))}
-                  </div>
-                </article>
-              )}
-              {experiences.length > 0 && <article className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
-                <h2 className="text-[14px] font-semibold">历史情境经验</h2>
-                <div className="space-y-2">
-                  {experiences.slice(0, visibleExperiences).map((item, i) => (
-                    <details className="rounded-[14px] p-3 text-[13px] bg-surface-muted" key={item.id || i}>
-                      <summary className="cursor-pointer select-none font-medium">{item.trigger_condition || item.experience_type || "情境经验"}</summary>
-                      {item.guidance && <p className="mt-2 text-[13px] leading-relaxed whitespace-pre-wrap">{item.guidance}</p>}
-                      {item.reason && <p className="mt-1.5 text-xs text-ink-muted">{item.reason}</p>}
-                      {!!item.evidence_refs?.length && <p className="mt-1 text-xs text-ink-muted">依据：{item.evidence_refs.join("、")}</p>}
-                    </details>
-                  ))}
-                </div>
-                {visibleExperiences < experiences.length && (
-                  <MemoryButton onClick={() => setVisibleExperiences(n => n + 100)}>加载更多经验</MemoryButton>
-                )}
-              </article>}
-            </div>
-          )}
         </>
+      )}
+      {cognition?.consolidation?.available === false && <p className="text-xs text-ink-muted" role="alert">{cognition.consolidation.error || "认知整理历史暂不可读"}</p>}
+      {cognition?.consolidation?.available && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {!!cognition.consolidation.recent_runs?.length && (
+            <article className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
+              <h2 className="text-[14px] font-semibold">认知整理历史</h2>
+              <div className="space-y-2">
+                {cognition.consolidation.recent_runs.map((r, i) => (
+                  <details className="rounded-[14px] p-3 text-[13px] bg-surface-muted" key={r.run_id || i}>
+                    <summary className="cursor-pointer select-none font-medium">
+                      {[format(r.finished_at || r.started_at), r.status, r.cost_cny == null ? "" : `¥${r.cost_cny}`].filter(Boolean).join(" · ")}
+                    </summary>
+                    {r.model && <p className="mt-1.5 text-xs text-ink-muted">{r.model}{r.model_responses != null ? ` · ${r.model_responses} 次模型响应` : ""}</p>}
+                    {r.inputs && <p className="text-xs text-ink-muted">已读 {r.inputs.new_memory_ids?.length || 0} 条记忆 · {r.inputs.autonomy_ids?.length || 0} 次活动 · {r.inputs.chat_ids?.length || 0} 条聊天</p>}
+                    {r.prompt_tokens != null && <p className="text-xs text-ink-muted">输入 {r.prompt_tokens.toLocaleString()} · 缓存 {(r.cached_tokens || 0).toLocaleString()} · 输出 {(r.completion_tokens || 0).toLocaleString()} token{r.duration_ms != null ? ` · ${(r.duration_ms / 1000).toFixed(1)} 秒` : ""}</p>}
+                    {r.reason && <p className="mt-1.5 text-xs text-ink-muted">{r.reason}</p>}
+                    {r.note && <p className="mt-1.5 text-xs whitespace-pre-wrap">{r.note}</p>}
+                    {r.changes?.map((c, j) => (
+                      <div key={j} className="mt-2 pt-2 text-xs space-y-1 border-t border-hairline">
+                        <p className="font-medium">{c.tool}{c.summary && c.summary !== c.tool ? ` · ${c.summary}` : ""}</p>
+                        {c.result && <p className="text-ink-muted whitespace-pre-wrap">{c.result}</p>}
+                      </div>
+                    ))}
+                    {r.results?.cognition_updates?.map((u, j) => (
+                      <div key={`legacy-${j}`} className="mt-2 pt-2 text-xs space-y-1 border-t border-hairline">
+                        <p className="whitespace-pre-wrap">
+                          {u.replace_old_text && `旧：${u.replace_old_text}\n`}
+                          {u.text || section?.relationship?.items?.find((item) => item.id === u.item_id)?.text}
+                        </p>
+                        {u.reason && <p className="text-ink-muted">{u.reason}</p>}
+                        {!!u.evidence_refs?.length && <p className="text-ink-muted">依据：{u.evidence_refs.join("、")}</p>}
+                      </div>
+                    ))}
+                  </details>
+                ))}
+                {cognition.consolidation.next_before && <MemoryButton disabled={busy || loading} onClick={() => { void loadOlderDreams(); }}>查看更多</MemoryButton>}
+              </div>
+            </article>
+          )}
+          {experiences.length > 0 && <article className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
+            <h2 className="text-[14px] font-semibold">历史情境经验</h2>
+            <div className="space-y-2">
+              {experiences.slice(0, visibleExperiences).map((item, i) => (
+                <details className="rounded-[14px] p-3 text-[13px] bg-surface-muted" key={item.id || i}>
+                  <summary className="cursor-pointer select-none font-medium">{item.trigger_condition || item.experience_type || "情境经验"}</summary>
+                  {item.guidance && <p className="mt-2 text-[13px] leading-relaxed whitespace-pre-wrap">{item.guidance}</p>}
+                  {item.reason && <p className="mt-1.5 text-xs text-ink-muted">{item.reason}</p>}
+                  {!!item.evidence_refs?.length && <p className="mt-1 text-xs text-ink-muted">依据：{item.evidence_refs.join("、")}</p>}
+                </details>
+              ))}
+            </div>
+            {visibleExperiences < experiences.length && (
+              <MemoryButton onClick={() => setVisibleExperiences(n => n + 100)}>加载更多经验</MemoryButton>
+            )}
+          </article>}
+        </div>
       )}
     </div>
   );

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 from tests.chat_fixture import _text_message
 from veil.core.veil_agent import Budget, BudgetExceeded, Character, Chat, Store
@@ -79,7 +80,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
         self.store.append(f'{self.cfg.id}/autonomy.jsonl', dict(started_at=self.now, note='A pot of tea.'))
         return Chat(self.cfg, self.store, self.budget, model).consolidation
 
-    def test_consolidation_budget_exhausted_never_dispatches_and_recovers_when_raised(self):
+    def test_consolidation_budget_exhausted_stops_auto_and_can_resume_manually(self):
         model = lambda *_a, **_kw: (_text_message('Reviewed the available records.'), 50, 20, 0, 'stop')
         cons = self.dream(model)
         cons.update_settings({'enabled': True})
@@ -89,11 +90,12 @@ class Phase4M1BudgetTests(unittest.TestCase):
         self.assertFalse(res1['ok'])
         self.assertEqual(res1['status'], 'budget_exhausted')
 
-        self.assertEqual(cons.tick()['status'], 'budget_exhausted')
+        with patch.object(cons, '_pending_materials', side_effect=AssertionError('do not rescan after budget failure')):
+            self.assertEqual(cons.tick()['reason'], 'skipped_night')
         self.assertEqual(self.budget.totals(), (0, 0, 0))
         self.assertEqual(cons.status()['effective']['code'], 'budget_exhausted')
         self.budget.daily = Decimal('1')
-        res3 = cons.run_once(trigger='scheduled', force=False)
+        res3 = cons.run_once(trigger='manual')
         self.assertTrue(res3['ok'])
         self.assertEqual(res3['status'], 'completed')
 

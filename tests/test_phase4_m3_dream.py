@@ -7,7 +7,7 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -202,7 +202,7 @@ class ToolFirstDreamTests(unittest.TestCase):
         # Only successful, delivered reads and writes advance progress. A manual review is still available.
         self.assertEqual(cons.status()['effective']['pending_memories'], 0)
         self.assertEqual(cons.status()['effective']['pending_autonomy'], 0)
-        self.assertEqual(cons.tick()['reason'], 'no_new_material')
+        self.assertEqual(cons.tick()['reason'], 'interval_not_elapsed')
         again = cons.run_once(trigger='manual')
         self.assertTrue(again['ok'])
         self.assertEqual(again['status'], 'completed')
@@ -496,14 +496,14 @@ class ToolFirstDreamTests(unittest.TestCase):
         self.assertNotIn(huge, json.dumps(packets[-1], ensure_ascii=False))
         self.assertEqual(cons.status()['effective']['pending_memories'], 1)
         cons._now = lambda: '2026-12-28T23:55:00+08:00'
-        self.assertEqual(cons.tick()['reason'], 'skipped_night')
+        self.assertEqual(cons.tick()['reason'], 'interval_not_elapsed')
         self.assertEqual(len(packets), 1)
         self.assertEqual(cons.status()['effective']['last_reason'], 'no_pending_progress')
         # Peter can stop, but the unseen remainder must stay discoverable.
         mode = 'read'
         self.assertTrue(cons.run_once()['ok'])
         self.assertEqual(cons.status()['effective']['pending_memories'], 1)
-        self.assertEqual(cons.tick()['reason'], 'skipped_night')
+        self.assertEqual(cons.tick()['reason'], 'interval_not_elapsed')
         mode = 'ignore'
         self.assertTrue(cons.run_once()['ok'])
         self.assertEqual(len(packets[-1]['new_memories']), 1)
@@ -512,7 +512,7 @@ class ToolFirstDreamTests(unittest.TestCase):
         cons._now = lambda: '2026-12-29T23:50:00+08:00'
         self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'interval_not_elapsed')
 
-    def test_scheduled_dream_continues_only_while_pending_progress_occurs(self):
+    def test_scheduled_dream_finishes_once_per_night_and_leaves_new_material(self):
         requests = []
 
         def model(messages, **kwargs):
@@ -529,11 +529,92 @@ class ToolFirstDreamTests(unittest.TestCase):
         native.invoke('hold', {'title': 'Evening note', 'content': 'I watched a documentary.'})
         self.assertEqual(cons.tick()['reason'], '')
         self.assertEqual(cons.status()['effective']['pending_memories'], 1)
-        cons._now = lambda: '2026-12-28T23:50:00+08:00'
-        self.assertEqual(cons.tick()['reason'], '')
+        native.invoke('hold', {'title': 'Another note', 'content': 'I found a new book.'})
+        cons._now = lambda: '2026-12-29T02:00:00+08:00'
+        # Midnight stays in the same night. Ending does not discard unread or newly arrived material.
+        self.assertEqual(cons.status()['effective']['pending_memories'], 2)
+        with patch.object(cons, '_pending_materials', side_effect=AssertionError('do not scan again')):
+            self.assertEqual(cons.tick()['reason'], 'interval_not_elapsed')
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(cons.run_once(trigger='manual')['ok'])
+        self.assertEqual(cons.status()['effective']['pending_memories'], 1)
+        cons._now = lambda: '2026-12-29T23:50:00+08:00'
+        self.assertTrue(cons.tick()['ok'])
         self.assertEqual(cons.status()['effective']['pending_memories'], 0)
+        self.assertEqual(cons.tick()['reason'], 'interval_not_elapsed')
+        self.assertEqual(len(requests), 6)
+
+    def test_empty_night_does_not_keep_polling_new_material(self):
+        calls = []
+
+        def model(messages, **kwargs):
+            calls.append(messages[-1]['role'])
+            if messages[-1]['role'] == 'user':
+                packet = json.loads(messages[-1]['content'])
+                return _tool_msg([('read', 'read_memory', {'memory_id': packet['new_memories'][0]['memory_id']})]), 80, 10, 0, 'tool_calls'
+            return _text_msg('Reviewed.'), 80, 10, 0, 'stop'
+
+        *_, native, chat = self._build_env(model)
+        cons = chat.consolidation
+        cons.update_settings({'enabled': True})
         self.assertEqual(cons.tick()['reason'], 'no_new_material')
-        self.assertEqual(len(requests), 4)
+        self.assertEqual(cons.recent_runs(1)[0]['status'], 'skipped')
+        native.invoke('hold', {'title': 'Late note', 'content': 'A new story arrived.'})
+        self.assertEqual(cons.status()['effective']['pending_memories'], 1)
+        with patch.object(cons, '_pending_materials', side_effect=AssertionError('do not scan again')):
+            self.assertEqual(cons.tick()['reason'], 'skipped_night')
+        self.assertEqual(calls, [])
+        cons._now = lambda: '2026-12-29T23:50:00+08:00'
+        self.assertTrue(cons.tick()['ok'])
+        self.assertEqual(cons.status()['effective']['pending_memories'], 0)
+        self.assertEqual(calls, ['user', 'tool'])
+
+    def test_dream_history_keeps_full_note_and_stable_older_pages(self):
+        note = 'A real review note. ' * 80
+        *_, chat = self._build_env(lambda *_a, **_k: (_text_msg(note), 80, 10, 0, 'stop'))
+        cons = chat.consolidation
+        out = cons.run_once(trigger='manual')
+        self.assertEqual(out['note'], note.strip())
+        self.assertEqual(out['model_responses'], 1)
+        for n in range(25):
+            cons.store.append(cons.log_file, {'run_id': f'fixture-{n}', 'status': 'completed', 'note': f'Note {n}'})
+        page = cons.history()
+        self.assertEqual(page['next_before'], 'fixture-13')
+        cons.store.append(cons.log_file, {'run_id': 'new-arrival', 'status': 'completed'})
+        second = cons.history(before=page['next_before'])
+        third = cons.history(before=second['next_before'])
+        rows = page['recent_runs'] + second['recent_runs'] + third['recent_runs']
+        self.assertEqual([r['run_id'] for r in rows], [f'fixture-{n}' for n in reversed(range(25))] + [out['run_id']])
+        self.assertEqual(rows[-1]['note'], note.strip())
+        self.assertEqual(third['next_before'], '')
+
+    def test_long_previous_review_does_not_displace_new_material(self):
+        packets = []
+
+        def model(messages, **kwargs):
+            if messages[-1]['role'] == 'user':
+                packet = json.loads(messages[-1]['content'])
+                packets.append(packet)
+                return _tool_msg([('read', 'read_memory', {'memory_id': packet['new_memories'][0]['memory_id']})]), 80, 10, 0, 'tool_calls'
+            return _text_msg('Reviewed.'), 80, 10, 0, 'stop'
+
+        *_, native, chat = self._build_env(model, max_input_tokens=8000, persona='Short.')
+        cons = chat.consolidation
+        cons.store.append(cons.log_file, {'run_id': 'old-review', 'status': 'completed', 'note': 'Previous review. ' * 3000})
+        for i in range(15):
+            native.invoke('hold', {'title': f'New material {i}', 'content': f'I found book {i}.'})
+        from veil.core.facts import estimate_request_tokens
+        materials = cons._pending_materials(cons._load_state())
+        provider = chat.cfg.provider
+        full = cons._build_messages(materials, 100_000, .25, [], provider)
+        limit = estimate_request_tokens(full, [], calibration=.25, provider=provider) - 50
+        reduced = json.loads(cons._build_messages(materials, limit, .25, [], provider)[-1]['content'])
+        self.assertEqual(reduced['last_review'], '')
+        self.assertEqual(len(reduced['new_memories']), 15)
+        self.assertTrue(cons.run_once(trigger='manual')['ok'])
+        self.assertEqual(packets[0]['last_review'], '')
+        self.assertEqual(len(packets[0]['new_memories']), 15)
+        self.assertEqual(cons.status()['effective']['pending_memories'], 14)
 
     def test_large_dream_directory_can_filter_pending_without_hiding_old_material(self):
         mode = 'prime'
@@ -579,6 +660,7 @@ class ToolFirstDreamTests(unittest.TestCase):
             store.append('probe/autonomy.jsonl', {'started_at': f'2026-12-27T{i//60:02}:{i%60:02}:00+08:00',
                                                  'result': '完成', 'decision': 'New activity'})
         mode = 'browse'
+        cons._now = lambda: '2026-12-29T23:50:00+08:00'
         self.assertTrue(cons.tick()['ok'])
         self.assertIn('New parcel', receipts['pending-memory'])
         self.assertNotIn('Old lantern', receipts['pending-memory'])
@@ -588,7 +670,7 @@ class ToolFirstDreamTests(unittest.TestCase):
         self.assertIn('Old activity', receipts['all-activity'])
         self.assertEqual(cons.status()['effective']['pending_memories'], 1)
         self.assertEqual(cons.status()['effective']['pending_autonomy'], 100)
-        self.assertEqual(cons.tick()['reason'], 'skipped_night')
+        self.assertEqual(cons.tick()['reason'], 'interval_not_elapsed')
 
     def test_empty_or_truncated_reply_keeps_backlog_and_pauses_auto_retry(self):
         responses = iter([('cut', 'length'), ('', 'stop'), ('No changes needed.', 'stop'), ('Done.', 'stop')])

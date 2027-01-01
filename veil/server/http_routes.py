@@ -285,6 +285,8 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
 
     def _get_peter_page(self, query):
         try:
+            if query.get('view') == ['dream-history'] and set(query) <= {'view', 'before'}:
+                return http_response(200, brain.consolidation_history(self.hub, before=query.get('before', [''])[0]))
             if query == {'view': ['cognition']}:
                 profile = getattr(self.hub.chat, 'profile', None)
                 learned = profile.status() if profile else None
