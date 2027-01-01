@@ -1,6 +1,3 @@
-from tests.chat_fixture import _model_script, _text_message, _tool_message, write_character
-from tests.file_tool_fixture import file_tool_options
-from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import json
 import re
 import tempfile
@@ -10,9 +7,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.tools.tool_groups import group_of
+from tests.chat_fixture import (
+    _model_script,
+    _text_message,
+    _tool_message,
+    write_character,
+)
+from tests.file_tool_fixture import file_tool_options
+from veil.chat import tool_dispatch as chat_dispatch
+from veil.chat import tool_schemas as chat_tools
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.tools.tool_groups import group_of
 
 
 def tool(name):
@@ -97,6 +103,7 @@ tool_groups = ["web", "github"]
 
     def test_printer_offers_live_preview_and_submit_without_expansion(self):
         import asyncio
+
         from scripts.veil_printer_mcp import server
 
         self.chat.tool_groups = ('other',)
@@ -225,7 +232,7 @@ tool_groups = ["web", "github"]
         chat = Chat(cfg, store, Budget(store), Mock(), tools=self.tools, output=lambda *_: None)
         names = {schema['function']['name'] for schema in chat_tools.tool_schemas(chat)}
         self.assertIn('rabbit_hole', names)
-        self.assertIn('beg_lan', names)
+        self.assertIn('request_approval', names)
         self.assertFalse(names & {'expand_capability', 'swap_brain'})
 
     def test_unknown_group_in_config_is_refused(self):

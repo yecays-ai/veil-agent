@@ -1,6 +1,8 @@
 """Read names in persisted receipts and description overrides, never in live dispatch."""
 import ntpath
 
+_CAPABILITY_LOG_NAMES = ('capability_history', 'patch_notes')
+
 LEGACY_NAMES = {
     'ambush_your_screen': 'ambush_screen',
     'autonomy_history': 'my_log',
@@ -9,12 +11,10 @@ LEGACY_NAMES = {
     'bookmark_thought': 'reply_later',
     'breath_search': 'recall',
     'build_a_room': 'create_directory',
-    'capability_history': 'patch_notes',
     'check_the_quest': 'quest_check',
     'desktop_icons_arrange': 'tidy_icons',
     'desktop_icons_read': 'scout_icons',
     'desktop_icons_restore': 'restore_icons',
-    'draw_on_canvas': 'poke_canvas',
     'edit_lan_notes': 'profile_replace',
     'field_trip': 'browser',
     'fingerprint_file': 'file_hash',
@@ -34,13 +34,13 @@ LEGACY_NAMES = {
     'open_lab_game': 'launch_game',
     'peek_desktop_note': 'desktop_read_text_file',
     'preview_lab_page': 'test_drive',
-    'profile_edit': 'jot_about_lan',
+    'jot_about_lan': 'profile_edit',
     'profile_manifest': 'profile_sheet',
     'read_image': 'look_pic',
     'read_text_file': 'read_notes',
     'read_the_notes': 'read_notes',
     'recall_message': 'unsend',
-    'request_approval': 'beg_lan',
+    'beg_lan': 'request_approval',
     'restore_desktop_layout': 'restore_icons',
     'rework_in_place': 'edit_file',
     'rummage_desktop': 'desktop_list',
@@ -68,7 +68,6 @@ LEGACY_NAMES = {
     'web_search': 'rabbit_hole',
     'weigh_the_pile': 'list_directory_with_sizes',
     'what_did_i_do': 'my_log',
-    'windows_canvas_action': 'poke_canvas',
     'windows_control_action': 'poke_control',
     'windows_discover_apps': 'scout_apps',
     'windows_foreground': 'peek_pc_screen',
@@ -85,6 +84,8 @@ LEGACY_NAMES = {
 
 def recorded_tool_name(row):
     name = row.get("canonical_name") or row.get("canonical_tool") or row.get("tool")
+    if name in _CAPABILITY_LOG_NAMES:
+        return 'my_log'
     if name == 'web_research':
         return 'dig_deep'
     return LEGACY_NAMES.get(name, name) if isinstance(name, str) else ''
@@ -102,7 +103,12 @@ def previous_action(name, args):
 
 def recorded_target(row, target):
     """A tool name used as its own summary isn't a second target."""
-    return '' if target in (row.get('tool'), row.get('canonical_name'), row.get('canonical_tool'), recorded_tool_name(row)) else target
+    names = (row.get('tool'), row.get('canonical_name'), row.get('canonical_tool'))
+    if target in names or target == recorded_tool_name(row):
+        return ''
+    if target in _CAPABILITY_LOG_NAMES and any(n in _CAPABILITY_LOG_NAMES for n in names):
+        return ''
+    return target
 
 
 def normalized_target(target):

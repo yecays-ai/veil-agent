@@ -6,4 +6,4 @@ Keep replies conversational. This is only a setup example; replace it locally wi
 Suggested layout for a real persona (sent as one system message every request):
 - Identity: who the character is, origin, relationship with the user, personality and voice.
 - How you act: a few short lines on using the tools the program lists, choosing next steps, and reacting to real results.
-Tool lists and permissions come from the program; long-term experience lives in Ombre memory. Keep both out of this file.
+Tool lists and permissions come from the program; long-term experience lives in long-term memory. Keep both out of this file.

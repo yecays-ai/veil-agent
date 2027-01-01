@@ -9,9 +9,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.chat_fixture import write_character
-from veil.tools.tools_agent import FilesystemTools, _rename_noreplace
-from veil.tools.tool_access import permitted_tools
 from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
+from veil.tools.tool_access import permitted_tools
+from veil.tools.tools_agent import FilesystemTools, _rename_noreplace
 
 
 class LabTests(unittest.TestCase):
@@ -47,8 +47,9 @@ persistent_append_file = "growth-journal.md"
             {'operation': 'move', 'path': source, 'destination': destination}, self.no_approval)
 
     def test_three_moves_in_one_model_response_have_independent_receipts(self):
-        from tests.chat_fixture import _text_message, _tool_message
         from contextlib import ExitStack
+
+        from tests.chat_fixture import _text_message, _tool_message
         from veil.tools.tools_agent import open_tool_services
         for key in 'abc':
             (self.lab / key).write_text(key)
@@ -389,6 +390,7 @@ persistent_append_file = "growth-journal.md"
         self.assertNotIn('create_directory', names)
         self.assertNotIn('launch_game', names)
         from contextlib import ExitStack
+
         from veil.tools.tools_agent import open_tool_services
         with ExitStack() as stack:
             open_tool_services(stack, reopened, None, None, None)

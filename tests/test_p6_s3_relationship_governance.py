@@ -6,13 +6,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from veil.brain.learned_context import LearnedContext, SECTION_BUDGETS
-from veil.brain.relationship_base import (build as build_relationship_base,
-                                           select as select_relationship_base)
+from tests.test_learned_context import add_note, replace_note
+from veil.brain.learned_context import SECTION_BUDGETS, LearnedContext
+from veil.brain.relationship_base import build as build_relationship_base
+from veil.brain.relationship_base import select as select_relationship_base
 from veil.brain.storage.veil_brain import SCHEMA as BRAIN_SCHEMA
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store, load_character
-from tests.test_learned_context import add_note, replace_note
 
 
 class FakeChatModel:
@@ -144,7 +144,7 @@ class CapacityAndPresentationBudgetTests(ProfileFixture):
         self.assertEqual(state, '被拒绝')
         self.assertEqual(path.read_bytes(), before)
         self.assertIn(f'{limit} of {limit} UTF-8 bytes used', message)
-        self.assertIn('jot_about_lan', message)
+        self.assertIn('profile_edit', message)
         # Merging in place frees room instead of fighting the same ceiling.
         message, state, _ = replace_note(self.lc, 'facts', raw['facts']['text'], raw['facts']['text'].replace('ZZMARKERZZ', 'M'))
         self.assertEqual(state, '成功')
@@ -170,7 +170,7 @@ class CapacityAndPresentationBudgetTests(ProfileFixture):
         self.assertIn('identical', repeated)
         self.assertEqual(self.lc.path.read_bytes(), before)
         self.assertIn('relationship is full', message)
-        self.assertIn('jot_about_lan', message)
+        self.assertIn('profile_edit', message)
         locked = next(item for item in self.lc.read()['relationship']['items'] if item['id'] == 'locked1')
         self.assertTrue(locked['locked'])
         self.assertEqual(locked['text'], 'L' * 300)

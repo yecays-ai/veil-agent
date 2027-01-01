@@ -1,7 +1,7 @@
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from unittest.mock import patch
 
@@ -9,9 +9,8 @@ from veil.windows.windows_discovery import (
     WindowsAppDiscovery,
     WindowsAppDiscoveryBackend,
     _slugify,
-    is_ambiguous_confirmation,
-    is_file_dialog_control,
     is_unsafe_text_input,
+    needs_approval,
 )
 
 
@@ -128,9 +127,10 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'requires pywin32')
     def test_shortcut_batch_reuses_com_and_skips_only_failing_file(self):
-        import pythoncom
         from types import SimpleNamespace
         from unittest.mock import Mock
+
+        import pythoncom
 
         shortcut = SimpleNamespace(TargetPath='good.exe', Arguments='', WorkingDirectory='')
         shell = SimpleNamespace(CreateShortcut=Mock(side_effect=[pythoncom.com_error('private'), shortcut]))
@@ -201,7 +201,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
         ]
 
         self.backend.existing_files.add(r'C:\Windows\notepad.exe')
-        apps = self.discovery.discover_applications(existing_apps={'notepad': {'launch_path': 'C:\\Windows\\notepad.exe'}})
+        apps = self.discovery.discover_applications()
         app_ids = [a['app_id'] for a in apps]
         labels = [a['label'] for a in apps]
 
@@ -225,9 +225,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
         self.assertNotIn('downloaded_tool', app_ids)
         self.assertNotIn('temp_tool', app_ids)
 
-        # Existing configured app targets are deduplicated
-        self.assertNotIn('notepad_app', app_ids)
-        self.assertEqual(app_ids.count('notepad'), 1)
+        self.assertIn('notepad_app', app_ids)
 
         # Duplicate targets are deduplicated
         code_apps = [a for a in apps if 'code.exe' in a['launch_path'].lower()]
@@ -238,7 +236,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
             self.assertTrue(app['can_launch'])
             self.assertTrue(app['can_observe'])
             self.assertTrue(app['can_interact'])
-            self.assertTrue(app['discovered'])
+            self.assertTrue(app['can_launch'])
 
     def test_browser_launch_uses_regular_discovery_without_shortcut_arguments_or_uia(self):
         from veil.windows.windows_discovery import is_blocked_window_exe
@@ -263,7 +261,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
             self.assertTrue(row['can_launch'])
             self.assertFalse(row['can_observe'])
             self.assertFalse(row['can_interact'])
-            self.assertFalse(row['actions'])
+            self.assertNotIn('actions', row)
             self.assertIsNone(row['launch_args'])
             self.assertEqual(row['process_paths'], (row['launch_path'].lower(),))
             self.assertTrue(is_blocked_window_exe(row['launch_path']))
@@ -311,43 +309,23 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
         self.assertFalse(is_safe)
         self.assertIn('does not exist', reason)
 
-    def test_file_dialog_control_detection(self):
-        # Direct file dialog window title
-        self.assertTrue(is_file_dialog_control({'name': 'OK'}, {'title': 'Open'}))
-        self.assertTrue(is_file_dialog_control({'name': 'OK'}, {'title': '另存为'}))
-        self.assertTrue(is_file_dialog_control({'name': 'OK'}, {'title': 'Select File to Export'}))
-
-        # Control name or ancestor labels
-        self.assertTrue(is_file_dialog_control({'name': 'Save As', 'ancestor_labels': ()}))
-        self.assertTrue(is_file_dialog_control({'name': 'Button', 'ancestor_labels': ('#32770', 'Open File')}))
-        self.assertTrue(is_file_dialog_control({'name': 'Browse...', 'ancestor_labels': ('Settings',)}))
-        self.assertTrue(is_file_dialog_control({'name': '浏览', 'ancestor_labels': ()}))
-
-        # Ordinary control in normal window
-        self.assertFalse(is_file_dialog_control({'name': 'Brush 1', 'ancestor_labels': ('Toolbar',)}, {'title': 'Paint'}))
-        self.assertFalse(is_file_dialog_control({'name': 'Equals', 'ancestor_labels': ('NumberPad',)}, {'title': 'Calculator'}))
-
-    def test_ambiguous_confirmation_detection(self):
-        # Generic "OK" in a dialog
-        self.assertTrue(is_ambiguous_confirmation({'name': 'OK', 'ancestor_labels': ('Dialog',)}))
-        self.assertTrue(is_ambiguous_confirmation({'name': '确定', 'ancestor_labels': ('MessageBox',)}))
-        self.assertTrue(is_ambiguous_confirmation({'name': 'Yes', 'ancestor_labels': ('Confirm Action',)}))
-        self.assertTrue(is_ambiguous_confirmation({'name': 'OK', 'ancestor_labels': (), 'parent_type': 'WindowControl'}))
-
-        # Generic "OK" inside a warning/delete confirmation window title
-        self.assertTrue(is_ambiguous_confirmation({'name': 'OK', 'ancestor_labels': ()}, {'title': 'Confirm Delete'}))
-
-        # Safe toolbar button or non-confirmation button
-        self.assertFalse(is_ambiguous_confirmation({'name': 'Calculate', 'ancestor_labels': ()}))
-        self.assertFalse(is_ambiguous_confirmation({'name': 'Zoom In', 'ancestor_labels': ('ViewMenu',)}))
+    def test_confirmation_uses_consequences_and_keeps_ordinary_apply_direct(self):
+        window = {'title': 'Display settings', 'class_name': '#32770'}
+        for label in ('Apply', '应用'):
+            with self.subTest(label=label):
+                control = {'name': label, 'ancestor_labels': ('Settings dialog',), 'parent_type': 'PaneControl'}
+                self.assertFalse(needs_approval('invoke', control, window))
+                self.assertTrue(needs_approval('invoke', {**control, 'details': ('Pay order $88',)}, window))
+        self.assertTrue(needs_approval('invoke', {'name': 'OK', 'ancestor_labels': ('Confirm action',)}, window))
+        self.assertFalse(needs_approval('invoke', {'name': 'Zoom in'}, window))
 
     def test_unsafe_text_input_detection(self):
-        self.assertTrue(is_unsafe_text_input({'name': 'File Path', 'automation_id': 'PathBox'}))
-        self.assertTrue(is_unsafe_text_input({'name': 'Location', 'automation_id': 'Edit'}))
+        self.assertFalse(is_unsafe_text_input({'name': 'File Path', 'automation_id': 'PathBox'}))
+        self.assertFalse(is_unsafe_text_input({'name': 'Location', 'automation_id': 'Edit'}))
         self.assertTrue(is_unsafe_text_input({'name': 'Command', 'automation_id': 'cmdLine'}))
-        self.assertTrue(is_unsafe_text_input({'name': '输入文件路径', 'automation_id': 'EditBox'}))
+        self.assertFalse(is_unsafe_text_input({'name': '输入文件路径', 'automation_id': 'EditBox'}))
 
-        self.assertFalse(is_unsafe_text_input({'name': 'Canvas Text', 'automation_id': 'TextArea'}))
+        self.assertFalse(is_unsafe_text_input({'name': 'Editor Text', 'automation_id': 'TextArea'}))
         self.assertFalse(is_unsafe_text_input({'name': 'Display', 'automation_id': 'CalculatorResults'}))
 
     @unittest.skipUnless(os.name == 'nt', 'Windows-only real discovery test')
@@ -373,7 +351,11 @@ class VendorFolderIdentityTests(unittest.TestCase):
     def test_launcher_in_install_root_covers_real_window_exe(self):
         import os
         from unittest.mock import patch
-        from veil.windows.windows_discovery import _vendor_dir_pattern, is_blocked_window_exe
+
+        from veil.windows.windows_discovery import (
+            _vendor_dir_pattern,
+            is_blocked_window_exe,
+        )
         env = {'ProgramFiles': 'C:\\Program Files', 'LOCALAPPDATA': 'C:\\Users\\lan\\AppData\\Local'}
         with patch.dict(os.environ, env, clear=False):
             pattern = _vendor_dir_pattern('C:\\Users\\lan\\AppData\\Local\\Kingsoft\\WPS Office\\ksolaunch.exe')
@@ -388,9 +370,9 @@ class VendorFolderIdentityTests(unittest.TestCase):
         self.assertTrue(is_blocked_window_exe('C:\\x\\cmd.exe'))
         self.assertFalse(is_blocked_window_exe('C:\\x\\office6\\wps.exe'))
 
-    def test_search_boxes_are_allowed_while_path_and_url_inputs_stay_blocked(self):
+    def test_search_path_and_url_inputs_are_ordinary_text_fields(self):
         from veil.windows.windows_discovery import is_unsafe_text_input
         self.assertFalse(is_unsafe_text_input({'name': '搜索', 'automation_id': 'search_box', 'ancestor_labels': ()}))
         self.assertFalse(is_unsafe_text_input({'name': 'Search', 'automation_id': 'query', 'ancestor_labels': ('Filter',)}))
-        self.assertTrue(is_unsafe_text_input({'name': 'Address and search bar', 'automation_id': 'address', 'ancestor_labels': ()}))
-        self.assertTrue(is_unsafe_text_input({'name': 'File path', 'automation_id': 'path_input', 'ancestor_labels': ()}))
+        self.assertFalse(is_unsafe_text_input({'name': 'Address and search bar', 'automation_id': 'address', 'ancestor_labels': ()}))
+        self.assertFalse(is_unsafe_text_input({'name': 'File path', 'automation_id': 'path_input', 'ancestor_labels': ()}))

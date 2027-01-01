@@ -51,7 +51,7 @@ AUTONOMY_SET_NEXT_WAKE = _fn(
            'reason': _p('string', description='Required when scheduling. Note to your future self.'),
            'cancel': _p('string', description='Only with an empty at: the alarm id to cancel, or "all".')}, req=('at',))
 REQUEST_APPROVAL = _fn(
-    'beg_lan',
+    'request_approval',
     description='Ask {user_name} once. Action records intent only. Never duplicate a tool’s approval card.',
     props={'kind': _p('string', enum=['budget', 'action', 'extra_wake', 'enable']),
            'amount_cny': _p('number', description='Budget requires >0.', minimum=0, maximum=int(MAX_RUN_BUDGET_REQUEST)),
@@ -99,7 +99,7 @@ PROFILE_MANIFEST = _fn(
     description="Current entries with IDs, text, sources, author, locks, approval and byte budgets.",
     props={'section': _p('string', description='Omit to read all four sections.', enum=['facts', 'growth', 'relationship', 'ongoing'])})
 PROFILE_EDIT = _fn(
-    'jot_about_lan',
+    'profile_edit',
     description='Atomic edit. Read profile_sheet for IDs. Ops: add (text), replace (id, text, optional inherit_from), retire (id). To merge, replace one with inherit_from and retire the others. Omit sources to inherit, cite fresh sources for corrections. Personal reflections need no proof. User-authored entries need approval; locked entries cannot change.',
     props={'section': SECTION_PARAM, 'ops': _p('array', minItems=1, items={
         'type': 'object', 'required': ['op'], 'additionalProperties': False, 'properties': {
@@ -159,7 +159,8 @@ def connection_schemas(chat, inventory, *, start=True):
 
 def task_access(chat, autonomy):
     return dict(jobs=chat.user_notices, wake_id=chat.bg.run_id if autonomy and chat.bg else None,
-                owner=not autonomy and chat.host_turn.owner_job_controls(),
+                owner=(not autonomy and chat.host_turn.owner_job_controls()) or bool(
+                    autonomy and not (chat.bg and chat.bg.is_glance) and chat.files and chat.files.host_execution_enabled),
                 task_control=not autonomy and chat.host_turn.host_access())
 
 
@@ -183,7 +184,9 @@ def _available_schemas(chat, configurable):
     access = (dict(jobs=chat.user_notices, owner=True, task_control=True) if configurable
               else task_access(chat, chat.turn.autonomy))
     chat_search = chat_search_schema(dream=chat.turn.dream and not configurable)
-    schemas = permitted_tools(chat.tools.tools if chat.tools else [], host_execution=host_on and access['task_control'])
+    schemas = permitted_tools(chat.tools.tools if chat.tools else [],
+                              host_execution=host_on and (access['task_control'] or autonomous and not glance),
+                              host_paths=access['task_control'])
     if chat.turn.dream and not configurable:
         schemas.extend([AUTONOMY_HISTORY, chat_search, THOUGHT_TOOL])
         if chat.profile:
@@ -262,7 +265,7 @@ def _available_schemas(chat, configurable):
 
 DREAM_TOOLS = frozenset({
     'recall', 'read_memory', 'mem_shelf', 'memory_timeline', 'memory_history', 'hold', 'trace_mem',
-    'profile_sheet', 'jot_about_lan', 'ongoing', 'dig_back', 'my_log', 'thought',
+    'profile_sheet', 'profile_edit', 'ongoing', 'dig_back', 'my_log', 'thought',
 })
 
 

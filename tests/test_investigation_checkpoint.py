@@ -210,6 +210,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
 
     def test_wake_presence_text_reports_idle_lock_and_phone_source(self):
         from types import SimpleNamespace
+
         from veil.autonomy.wake_context import presence_text
 
         stamp = datetime(2026, 12, 9, 22, 20, tzinfo=timezone(timedelta(hours=8)))

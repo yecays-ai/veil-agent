@@ -1,27 +1,41 @@
-"""Native Windows input monitoring, UI Automation execution, and canvas drawing."""
+"""Native Windows input monitoring and UI Automation execution."""
 import contextlib
 import ntpath
 import os
-from pathlib import Path
 import shlex
 import subprocess
 import threading
 import time
 
 from veil.core.agent_types import identity_text
-from veil.paths import atomic_write_bytes, is_reparse_or_link
 from veil.windows.desktop_access import (
-    _windows_input_clock, program_input_made, register_input_tracker,
-    tick_delta as _tick_delta, tick_is_after as _tick_is_after,
+    _windows_input_clock,
+    program_input_made,
+    register_input_tracker,
 )
-from veil.windows.windows_discovery import safe_window_capture, sensitive_control_label
+from veil.windows.desktop_access import (
+    tick_delta as _tick_delta,
+)
+from veil.windows.desktop_access import (
+    tick_is_after as _tick_is_after,
+)
 from veil.windows.windows_desktop import (
-    MAX_SCAN_CONTROLS, MAX_TREE_DEPTH, ObservationError, ObservationPaused, ProtectedWindow,
-    WindowsDesktopBackend, WindowsToolResult, _control_identity, _control_labels, _control_patterns, _safe_attr, _text,
+    MAX_SCAN_CONTROLS,
+    MAX_TREE_DEPTH,
+    ObservationError,
+    ProtectedWindow,
+    WindowsDesktopBackend,
+    _control_identity,
+    _control_labels,
+    _control_patterns,
+    _safe_attr,
+    _text,
 )
-
-_IDLE_TICK_MARGIN_MS = 35
-MAX_KEYBOARD_FALLBACK_CHARS = 200
+from veil.windows.windows_discovery import (
+    safe_window_capture,
+    sensitive_action_label,
+    sensitive_control_label,
+)
 
 
 class InteractionError(RuntimeError):
@@ -74,7 +88,7 @@ class DesktopInputMonitor:
         with self._lock:
             if self._own_depth > 0:
                 return self._human_tick
-            ref = self._human_tick if self._own_tick is None else (self._own_tick + _IDLE_TICK_MARGIN_MS) & 0xFFFFFFFF
+            ref = self._human_tick if self._own_tick is None else self._own_tick
             if _tick_is_after(current, ref):
                 self._human_tick = current
             return self._human_tick
@@ -133,51 +147,65 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         if input_monitor.changed_since(snapshot):
             raise HumanTookOver('Human input arrived during target verification. No desktop action was sent.')
 
+    def _scan_action_controls(self, root, stopped, *, window_id=None, control_id=None):
+        # Dialog summaries and action buttons often live in separate panels.
+        match, details = None, []
+        pending = [(root, (), None, (), details)]
+        for count in range(1, MAX_SCAN_CONTROLS + 1):
+            if not pending:
+                break
+            self._cancelled(stopped)
+            control, path, parent_type, ancestors, context = pending.pop()
+            kind = str(control.ControlTypeName or '')
+            if path and kind == 'WindowControl':
+                if control_id is None:
+                    continue
+                context = []
+            if kind in ('EditControl', 'DocumentControl'):
+                if control_id is None:
+                    continue
+                self._check_password(control, 'The input field could not be checked safely.')
+                context = None
+            if (context is not None and kind in ('TextControl', 'GroupControl', 'PaneControl', 'CustomControl')
+                    and not getattr(control, 'IsOffscreen', True)):
+                label = _text(control.Name)
+                if label and (kind == 'TextControl' or sensitive_action_label(label) or any(c.isdigit() for c in label)):
+                    context.append(label)
+            if control_id is not None and match is None:
+                name, auto_id = _control_labels(control)
+                if _control_identity(window_id, control, path, auto_id, kind, name) == control_id:
+                    details = context if context is not None else []
+                    match = control, {
+                        'control_id': control_id, 'type': kind, 'name': name, 'automation_id': auto_id,
+                        'parent_type': parent_type, 'ancestor_labels': ancestors,
+                        'help_text': _text(getattr(control, 'HelpText', '')),
+                        'enabled': bool(control.IsEnabled), 'offscreen': bool(control.IsOffscreen),
+                        'patterns': _control_patterns(control),
+                    }
+                if name:
+                    ancestors = (*ancestors, name)
+            if len(path) < MAX_TREE_DEPTH:
+                children = _safe_attr(lambda: control.GetChildren(), [])
+                room = MAX_SCAN_CONTROLS - count - len(pending)
+                for idx in range(min(len(children), room) - 1, -1, -1):
+                    pending.append((children[idx], path + (idx,), kind, ancestors, context))
+        return match, tuple(details)
+
     def _find_control(self, current, control_id, stopped):
         self._cancelled(stopped)
         root = self._uia().ControlFromHandle(current['handle'])
         if not root:
             raise ObservationError('The selected window no longer has a UI Automation root.')
-        match, pending, count = None, [(root, (), None, ())], 0
-        while pending and count < MAX_SCAN_CONTROLS:
-            self._cancelled(stopped)
-            control, path, parent_type, ancestors = pending.pop()
-            count += 1
-            try:
-                kind = str(control.ControlTypeName or '')
-                if kind in ('EditControl', 'DocumentControl'):
-                    self._check_password(control, 'The input field could not be checked safely.')
-                if match is None:
-                    name, auto_id = _control_labels(control)
-                if match is None and _control_identity(current['id'], control, path, auto_id, kind, name) == control_id:
-                    if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(control, name, auto_id, *ancestors):
-                        raise ProtectedWindow('A protected security or credential input was detected.')
-                    meta = {
-                        'control_id': control_id, 'type': kind, 'name': name, 'automation_id': auto_id,
-                        'parent_type': parent_type, 'ancestor_labels': ancestors,
-                        'enabled': bool(control.IsEnabled), 'offscreen': bool(control.IsOffscreen),
-                        'patterns': _control_patterns(control),
-                    }
-                    if kind in ('EditControl', 'DocumentControl'):
-                        vp = control.GetValuePattern()
-                        meta['read_only'] = bool(vp.IsReadOnly) if vp else bool(getattr(control, 'IsReadOnly', True))
-                    match = control, meta
-                if len(path) < MAX_TREE_DEPTH:
-                    try:
-                        children = control.GetChildren()
-                    except Exception:
-                        children = []
-                    labels = ancestors + ((name,) if match is None and name else ())
-                    room = MAX_SCAN_CONTROLS - count - len(pending)
-                    for idx in range(min(len(children), room) - 1, -1, -1):
-                        pending.append((children[idx], path + (idx,), kind, labels))
-            except (ProtectedWindow, ObservationPaused, ObservationError):
-                raise
-            except Exception:
-                continue
+        match, details = self._scan_action_controls(root, stopped, window_id=current['id'], control_id=control_id)
         if match is None:
             raise ObservationError('That control_id is stale or ambiguous. Observe the current window again; no fallback target was used.')
         control, meta = match
+        meta['details'] = details
+        if meta['type'] in ('EditControl', 'DocumentControl'):
+            if sensitive_control_label(control, meta['name'], meta['automation_id'], *meta['ancestor_labels']):
+                raise ProtectedWindow('A protected security or credential input was detected.')
+            vp = control.GetValuePattern()
+            meta['read_only'] = bool(vp.IsReadOnly) if vp else bool(getattr(control, 'IsReadOnly', True))
         if meta['offscreen'] or not meta['enabled']:
             raise ObservationError('The selected control is not currently visible and enabled.')
         return control, meta
@@ -247,8 +275,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 return readback(lambda: self._control_value(control, kind) == text, 'value_readback')
             if '\n' in text or '\r' in text:
                 raise ObservationError('Keyboard fallback is refused for multiline text; this control needs a settable ValuePattern.')
-            if len(text) > MAX_KEYBOARD_FALLBACK_CHARS:
-                raise ObservationError(f'Keyboard fallback is limited to {MAX_KEYBOARD_FALLBACK_CHARS} characters; this control needs a settable ValuePattern.')
             hwnd = int(meta.get('window_handle', 0))
             if self._foreground_window() != hwnd:
                 raise InteractionPaused('Keyboard fallback requires the verified target window to be in front.')
@@ -286,9 +312,10 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
     def _window_api(self):
         if os.name != 'nt':
             raise ObservationError('Windows window actions are only available on Windows.')
+        from types import SimpleNamespace
+
         import pywintypes
         import win32gui
-        from types import SimpleNamespace
 
         def set_foreground(hwnd):
             try:
@@ -300,7 +327,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         return SimpleNamespace(
             IsWindow=win32gui.IsWindow, IsIconic=win32gui.IsIconic, IsZoomed=_is_zoomed,
             ShowWindow=win32gui.ShowWindow, SetForegroundWindow=set_foreground,
-            GetClientRect=win32gui.GetClientRect, ClientToScreen=win32gui.ClientToScreen,
         )
 
     def _foreground_window(self):
@@ -400,15 +426,19 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             kind = str(element.ControlTypeName or '')
             if kind in ('EditControl', 'DocumentControl'):
                 self._check_password(element, 'Could not verify visual input target.')
-            name, auto_id = _text(element.Name, 240), _text(element.AutomationId, 160)
-            help_text = _text(getattr(element, 'HelpText', ''), 240)
+            name, auto_id = _control_labels(element)
+            help_text = _text(getattr(element, 'HelpText', ''))
             parent, labels, parent_type = element.GetParentControl(), [], ''
+            details = ()
             if parent:
                 parent_type = str(parent.ControlTypeName or '')
             for _ in range(MAX_TREE_DEPTH):
                 if not parent:
                     break
-                labels.append(_text(parent.Name, 240))
+                labels.append(_text(parent.Name))
+                if parent.ControlTypeName == 'WindowControl':
+                    _, details = self._scan_action_controls(parent, stopped)
+                    break
                 parent = parent.GetParentControl()
             if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(element, name, auto_id, help_text, *labels):
                 raise ProtectedWindow('A protected security or credential input was detected.')
@@ -419,7 +449,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 if bounds and bounds.left < bounds.right and bounds.top < bounds.bottom:
                     rect = (bounds.left, bounds.top, bounds.right, bounds.bottom)
             return {'name': name, 'help_text': help_text, 'automation_id': auto_id, 'type': kind, 'parent_type': parent_type,
-                    'ancestor_labels': tuple(labels), 'control_rect': rect,
+                    'ancestor_labels': tuple(labels), 'details': details, 'control_rect': rect,
                     'runtime_id': _safe_attr(lambda: tuple(element.GetRuntimeId() or ()), ())}
 
     def _check_visual_hit(self, selected, geometry, point, stopped):
@@ -433,7 +463,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         with self._physical_desktop_coordinates():
             hit = win32gui.WindowFromPoint(point)
             if (not hit or win32gui.GetAncestor(hit, 2) != current['handle']
-                    or win32gui.GetClassName(hit) == '#32770'
                     or win32process.GetWindowThreadProcessId(hit)[1] != current['pid']):
                 raise ObservationError('Another window owns the selected point.')
         return current
@@ -475,8 +504,8 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             raise ObservationError(f'SendInput click failed on the input desktop (Win32 error: {code}). No click was dispatched.')
 
     def apply_visual_input(self, selected, geometry, point, stopped, input_monitor, snapshot, steps, *, clicks=1, validate_control):
-        import win32api
         import pywintypes
+        import win32api
 
         with self._physical_desktop_coordinates():
             self._check_visual_hit(selected, geometry, point, stopped)
@@ -503,110 +532,17 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             with input_monitor.own_input():
                 self._send_visual_input(steps, clicks)
 
-    def apply_canvas_action(self, selected, action, params, stopped, input_monitor, snapshot):
-        current = self._revalidate(selected, stopped)
-        self._check_default_desktop()
-        api, hwnd = self._window_api(), current['handle']
-        if not api.IsWindow(hwnd):
-            raise ObservationError('The selected window closed before the action.')
-        if self._foreground_window() != hwnd:
-            self.manage_window(current, 'activate', stopped, input_monitor, snapshot)
-        _, _, cw, ch = api.GetClientRect(hwnd)
-        ox, oy = api.ClientToScreen(hwnd, (0, 0))
-        if cw < 10 or ch < 10:
-            raise ObservationError('The target window has no valid client drawing area.')
-
-        def check_coord(x, y):
-            if not (0 <= x < cw and 0 <= y < ch):
-                raise ObservationError(f'Coordinate ({x}, {y}) is outside target window client bounds (0, 0, {cw}, {ch}).')
-
-        def check_target():
-            self._require_unchanged_input(input_monitor, snapshot)
-            self._cancelled(stopped)
-            if (self._foreground_window() != hwnd or api.GetClientRect(hwnd) != (0, 0, cw, ch)
-                    or api.ClientToScreen(hwnd, (0, 0)) != (ox, oy)):
-                raise ObservationError('The canvas window lost the foreground or its client area changed.')
-
-        auto = self._uia()
-        dispatched = False
-        with auto.UIAutomationInitializerInThread():
-            def trace(points, min_steps=1):
-                nonlocal dispatched
-                fx, fy = ox + points[0][0], oy + points[0][1]
-                try:
-                    check_target()
-                    with input_monitor.own_input():
-                        auto.MoveTo(fx, fy)
-                    time.sleep(0.02)
-                    check_target()
-                    try:
-                        with input_monitor.own_input():
-                            dispatched = True
-                            auto.PressMouse(fx, fy)
-                        if len(points) == 1:
-                            time.sleep(0.02)
-                        for p1, p2 in zip(points, points[1:]):
-                            distance = ((p2[0] - p1[0]) ** 2 + (p2[1] - p1[1]) ** 2) ** 0.5
-                            steps = max(min_steps, int(distance / 8))
-                            for i in range(1, steps + 1):
-                                check_target()
-                                with input_monitor.own_input():
-                                    auto.MoveTo(ox + int(p1[0] + (p2[0] - p1[0]) * i / steps),
-                                                oy + int(p1[1] + (p2[1] - p1[1]) * i / steps))
-                                time.sleep(0.008)
-                        check_target()
-                    finally:
-                        with input_monitor.own_input():
-                            auto.ReleaseMouse()
-                except Exception as exc:
-                    if isinstance(exc, (ObservationError, InteractionError)) and not dispatched:
-                        raise
-                    code = getattr(exc, 'winerror', None) or 'unknown'
-                    reason = str(exc) if isinstance(exc, (ObservationError, InteractionError)) else (
-                        f'Native canvas input failed (Win32 error: {code}).')
-                    if dispatched:
-                        if isinstance(exc, (InteractionPaused, ObservationPaused, HumanTookOver)):
-                            reason = 'Human activity or a pause stopped further input.'
-                        raise InteractionUncertain(f'Canvas input was attempted before stopping. {reason}') from exc
-                    raise ObservationError(f'Canvas input did not reach mouse-down. {reason}') from exc
-
-            if action == 'click':
-                x, y = params['x'], params['y']
-                check_coord(x, y)
-                trace(((x, y),))
-                return {'action': 'click', 'pos': (x, y)}
-            if action == 'drag':
-                x1, y1, x2, y2 = params['x'], params['y'], params['to_x'], params['to_y']
-                check_coord(x1, y1)
-                check_coord(x2, y2)
-                trace(((x1, y1), (x2, y2)), min_steps=2)
-                return {'action': 'drag', 'from': (x1, y1), 'to': (x2, y2)}
-            if action == 'stroke':
-                strokes = params.get('strokes') or [params['points']]
-                for pts in strokes:
-                    if len(pts) < 2:
-                        raise ObservationError('Each stroke requires at least 2 points.')
-                    if len(pts) > 500:
-                        raise ObservationError('Maximum 500 points per stroke.')
-                    for px, py in pts:
-                        check_coord(px, py)
-                for pts in strokes:
-                    trace(pts)
-                return {'action': 'stroke', 'strokes_count': len(strokes),
-                        'points_count': sum(len(p) for p in strokes)}
-        raise ObservationError(f'Unsupported canvas action: {action}')
-
     def start_application(self, app, stopped, input_monitor, snapshot):
         launch_path = app['launch_path']
         if launch_path is None:
             raise ObservationError(identity_text(f'{app["label"]} cannot be started by {{character_name}}; ask {{user_name}} to open it, then try again.', None))
         if os.name != 'nt' or not os.path.isfile(launch_path):
-            raise ObservationError('The configured Windows application path does not exist on this computer.')
+            raise ObservationError('The Windows application path does not exist on this computer.')
         self._check_default_desktop()
         self._cancelled(stopped)
         self._require_unchanged_input(input_monitor, snapshot)
         try:
-            if app.get('discovered') and (activation_id := app.get('activation_id')):
+            if activation_id := app.get('activation_id'):
                 return os.startfile('shell:AppsFolder\\' + activation_id)
             args = [launch_path]
             if app.get('launch_args'):
@@ -618,133 +554,3 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         except (OSError, ValueError) as exc:
             raise ObservationError(f'Windows could not start {app["label"]}. Check that the app can be launched.') from exc
         return proc
-
-
-@contextlib.contextmanager
-def _locked_lab_directories(lab, parent):
-    handles = []
-    try:
-        for directory in (*reversed(lab.parents), lab, *parent.relative_to(lab).parts):
-            if not isinstance(directory, Path):
-                directory = handles[-1][0] / directory
-            if not directory.exists():
-                directory.mkdir()
-            if os.name == 'nt':
-                import win32con
-                import win32file
-                flags = win32con.FILE_FLAG_BACKUP_SEMANTICS | 0x00200000  # FILE_FLAG_OPEN_REPARSE_POINT
-                handle = win32file.CreateFile(str(directory), 0, win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,
-                                              None, win32con.OPEN_EXISTING, flags, None)
-                handles.append((directory, handle))
-                if (directory == lab or directory.is_relative_to(lab)) and (win32file.GetFileAttributes(str(directory)) & 0x400):
-                    raise ObservationError('Lab destination contains a redirected directory.')
-            else:
-                handles.append((directory, None))
-            if ((directory == lab or directory.is_relative_to(lab)) and directory.resolve() != directory) or not directory.is_dir():
-                raise ObservationError('Lab destination directory changed.')
-        yield
-    finally:
-        if os.name == 'nt':
-            for _, handle in reversed(handles):
-                handle.Close()
-
-
-def canvas_action(tools, args, should_stop, summary):
-    action = args.get('action')
-    if (not isinstance(args.get('app_id'), str) or not tools._valid_window_id(args.get('window_id'))
-            or action not in ('click', 'drag', 'stroke', 'save_to_lab')):
-        return WindowsToolResult('Use allowlisted app_id, window_id, and click/drag/stroke/save_to_lab action.', activity_detail='参数无效。'), '被拒绝'
-    app = tools.get_app(args['app_id'])
-    if app is None:
-        return WindowsToolResult('That app_id is not allowlisted or discovered.', activity_detail=f'{summary} 未找到该应用。'), '被拒绝'
-    if app.get('discovered') and not app.get('can_interact'):
-        return WindowsToolResult('This discovered application has observation-only permissions; interaction is not authorized.', activity_detail=f'{summary} 交互权限未开放。'), '被拒绝'
-    if app.get('actions') is not None and not app['actions']:
-        return WindowsToolResult('This application has no interaction actions authorized.', activity_detail=f'{summary} 未授权交互动作。'), '被拒绝'
-    if not (app['app_id'] == 'mspaint' or 'canvas' in app.get('actions', [])
-            or any('mspaint' in str(p).lower() for p in app.get('process_paths', []))):
-        return WindowsToolResult('Canvas actions are only permitted on authorized drawing applications (such as Paint).', activity_detail=f'{summary} 非画图类应用。'), '被拒绝'
-    if should_stop and should_stop():
-        return WindowsToolResult('The autonomous activity is paused; no canvas action was started.', activity_detail=f'{summary} 自主活动暂停；未操作。'), '中断'
-    if action == 'save_to_lab':
-        return save_canvas(tools, app, args, should_stop, summary)
-    params = {}
-    if action in ('click', 'drag'):
-        keys = ('x', 'y') if action == 'click' else ('x', 'y', 'to_x', 'to_y')
-        if any(k not in args for k in keys):
-            return WindowsToolResult(f'{action} requires {", ".join(keys)} coordinates.', activity_detail='缺少坐标。'), '被拒绝'
-        if any(type(args[k]) is not int for k in keys):
-            return WindowsToolResult(f'{action} coordinates must be integers.', activity_detail='坐标无效。'), '被拒绝'
-        params = {k: args[k] for k in keys}
-    else:
-        strokes, points = args.get('strokes'), args.get('points') or args.get('path')
-        if not strokes and not points:
-            return WindowsToolResult('stroke requires points or strokes list.', activity_detail='缺少笔画坐标。'), '被拒绝'
-        if strokes:
-            if not isinstance(strokes, list):
-                return WindowsToolResult('strokes must be a list of stroke points.', activity_detail='笔画格式无效。'), '被拒绝'
-            params['strokes'] = strokes
-        elif not isinstance(points, list) or len(points) < 2:
-            return WindowsToolResult('points must be a list of at least 2 [x, y] coordinates.', activity_detail='笔画点过少。'), '被拒绝'
-        else:
-            params['points'] = points
-
-    def do_canvas(stop):
-        cur = tools._selected_window(app['app_id'], args['window_id'], stop)
-        res, _ = tools._run_action_with_input_guard(
-            lambda inner_stop, snap: tools.backend.apply_canvas_action(cur, action, params, inner_stop, tools.input_monitor, snap), stop)
-        return tools._success({'app_id': app['app_id'], 'window_id': cur['id'], 'action': action,
-                               'dispatch_confirmed': True, 'outcome_verified': False, 'result': res},
-                              f'画布输入已派发（{action}），应用结果尚未核实。', f'{app["label"]} 画布输入 {action} 已派发。')
-
-    return tools._run(do_canvas, summary, should_stop, timeout=tools.timeout_seconds, side_effect=True)
-
-
-def save_canvas(tools, app, args, should_stop, summary):
-    lab_path = args.get('lab_path')
-    if not isinstance(lab_path, str) or not lab_path.strip():
-        return WindowsToolResult('save_to_lab requires a destination lab_path (e.g. drawings/sun.png).', activity_detail='参数无效。'), '被拒绝'
-    cleaned = lab_path.strip().replace('\\', '/')
-    if '..' in cleaned.split('/') or cleaned.startswith('/'):
-        return WindowsToolResult('lab_path must be a relative path without ".." segments.', activity_detail='路径无效。'), '被拒绝'
-    if not cleaned.lower().endswith('.png'):
-        cleaned += '.png'
-    if tools.lab is None:
-        return WindowsToolResult('Lab directory is not configured.', activity_detail='Lab 不可用。'), '被拒绝'
-    try:
-        lab_info = tools.lab.lstat()
-    except FileNotFoundError:
-        return WindowsToolResult('Lab directory is not available.', activity_detail='Lab 目录不存在。'), '被拒绝'
-    if is_reparse_or_link(lab_info):
-        return WindowsToolResult('Lab directory was redirected.', activity_detail='Lab 路径已改变。'), '被拒绝'
-    lab_root, dest = tools.lab.resolve(), (tools.lab / cleaned).resolve()
-    if not dest.is_relative_to(lab_root):
-        return WindowsToolResult('Destination path escapes Lab directory.', activity_detail='越界路径被拒绝。'), '被拒绝'
-    if dest.exists():
-        return WindowsToolResult('The destination already exists; choose a new Lab path.', activity_detail='目标已存在。'), '被拒绝'
-
-    def save_action(stop):
-        cur = tools._selected_window(app['app_id'], args['window_id'], stop)
-
-        def do_save(inner_stop, _snap):
-            capture = tools.backend.capture_window(cur, inner_stop)
-            if not capture or not capture.startswith('data:image/png;base64,'):
-                raise ObservationError('Could not capture window canvas for Lab saving.')
-            import base64
-            png_bytes = base64.b64decode(capture.split('data:image/png;base64,', 1)[1])
-            limit = getattr(tools, 'lab_max_write_bytes', None)
-            if limit is not None and len(png_bytes) > limit:
-                raise ObservationError(f'Artwork size ({len(png_bytes)} bytes) exceeds Lab max write limit ({limit} bytes).')
-            with _locked_lab_directories(lab_root, dest.parent):
-                if dest.parent.resolve() != dest.parent:
-                    raise ObservationError('Lab destination directory changed.')
-                atomic_write_bytes(dest, png_bytes, mode=None, sync_parent=False, replace=False)
-            return png_bytes
-
-        png_bytes, _ = tools._run_action_with_input_guard(do_save, stop)
-        rel = str(dest.relative_to(lab_root)).replace('\\', '/')
-        return tools._success({'app_id': app['app_id'], 'window_id': cur['id'], 'saved_path': f'lab/{rel}',
-                               'bytes': len(png_bytes), 'confirmed': True},
-                              f'画图作品已保存至 Lab: lab/{rel} ({len(png_bytes)} 字节)。', f'已将作品保存至 lab/{rel}。')
-
-    return tools._run(save_action, summary, should_stop, timeout=tools.timeout_seconds, side_effect=True)

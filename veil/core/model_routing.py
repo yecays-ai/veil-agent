@@ -1,26 +1,59 @@
 """Authorized model selection, failover, cooldowns and output fitting."""
-from contextlib import nullcontext
-from dataclasses import replace
-from datetime import datetime, timedelta
-from decimal import Decimal
-from inspect import getattr_static
-from ipaddress import ip_address
 import json
 import logging
 import re
 import sys
 import threading
 import time
+from contextlib import nullcontext
+from dataclasses import replace
+from datetime import datetime, timedelta
+from decimal import Decimal
+from inspect import getattr_static
+from ipaddress import ip_address
 from urllib.parse import urlsplit
 
-from veil.core.agent_types import BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now
-from veil.core.budget import token_calibration_key
-from veil.core.facts import is_deepseek_official, minimum_output_tokens, requires_user_wake_after_system, uses_official_responses
-from veil.core.model_client import ModelConnectionFailed, SubscriptionLimit, complete_reserved_request, invalid_payload
-from veil.core.model_request import (
-    _portable_history, fit_attempt_output, is_image_input_rejection, messages_have_images, planning_output, prepare_request, remaining_wake_budget,
+from veil.core.agent_types import (
+    CHAT_MODEL_SLOT,
+    BudgetExceeded,
+    ModelStopped,
+    RequestFailed,
+    RequestNotSent,
+    TooLong,
+    UserError,
+    format_cny,
+    now,
 )
-from veil.core.model_settings import BUILTIN_PREFIX, PLAN_LOGIN, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError, billing_route_key
+from veil.core.budget import token_calibration_key
+from veil.core.facts import (
+    is_deepseek_official,
+    minimum_output_tokens,
+    requires_user_wake_after_system,
+    uses_official_responses,
+)
+from veil.core.model_client import (
+    ModelConnectionFailed,
+    SubscriptionLimit,
+    complete_reserved_request,
+    invalid_payload,
+)
+from veil.core.model_request import (
+    _portable_history,
+    fit_attempt_output,
+    is_image_input_rejection,
+    messages_have_images,
+    planning_output,
+    prepare_request,
+    remaining_wake_budget,
+)
+from veil.core.model_settings import (
+    BUILTIN_PREFIX,
+    PLAN_LOGIN,
+    PLAN_PROTOCOL,
+    TOKEN_PRICES,
+    SettingsError,
+    billing_route_key,
+)
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 
@@ -223,7 +256,7 @@ class ModelRouter:
         # Read the provider, tool limits and revision together with respect to sync_chat_model.
         with cfg.models.lock if cfg.models else nullcontext():
             cfg = replace(cfg, provider=dict(cfg.provider), tools=dict(cfg.tools) if cfg.tools else cfg.tools)
-            if cfg.models and role != 'peter':
+            if cfg.models and role != CHAT_MODEL_SLOT:
                 try:
                     mid, name, provider = cfg.models.chosen(role)
                 except SettingsError as exc:
@@ -328,7 +361,7 @@ class ModelRouter:
         candidates = self._candidates_for_role(cfg, role)
         default = next((c['id'] for c in candidates if c['is_default']), None)
         if default != getattr(self.turn, 'default_id', default):
-            if role != 'peter':
+            if role != CHAT_MODEL_SLOT:
                 raise RequestNotSent('活动模型已变更，下次活动使用新设置。')
             self.turn.candidate_id = None
         self.turn.default_id = default
@@ -346,7 +379,7 @@ class ModelRouter:
         ready = [c['provider'] for c in candidates if not self.candidate_health(c['provider'], state)['in_cooldown']]
         return bool(ready) and (any(map(_local_endpoint, ready)) or _internet_connected())
 
-    def inspect_state(self, cfg, budget, *, role='peter', actual_model=None, find_paused_task=None):
+    def inspect_state(self, cfg, budget, *, role=CHAT_MODEL_SLOT, actual_model=None, find_paused_task=None):
         cands, spend = self._candidates_for_role(cfg, role), budget.spend_by_route()
         default_item = next((c for c in cands if c['is_default']), cands[0] if cands else None)
         configured, override = _model_info(default_item) if default_item else None, getattr(self.turn, 'override', None)
@@ -393,7 +426,7 @@ class ModelRouter:
         models = getattr(cfg, 'models', None)
         return models is not None and (callable(getattr_static(model, 'provider_client', None)) or (for_select and models.env_path.exists()))
 
-    def invoke_tool(self, cfg, budget, model, args, *, role='peter', messages=None, tools=None,
+    def invoke_tool(self, cfg, budget, model, args, *, role=CHAT_MODEL_SLOT, messages=None, tools=None,
                     actual_model=None, find_paused_task=None, autonomy=False, hold=None):
         action = args.get('action') if isinstance(args, dict) else None
         if action not in ('inspect', 'select', 'reset'):

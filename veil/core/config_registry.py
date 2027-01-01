@@ -4,6 +4,7 @@ import re
 from veil.brain.consolidation_state import DEFAULTS, load_persisted
 from veil.brain.recall.brain_retrieval import load_settings
 from veil.brain.recall.recall_rotation import settings as recall_settings
+from veil.core.agent_types import CHAT_MODEL_SLOT
 from veil.core.model_settings import FOLLOW_CHAT, ROLE_LABELS, SettingsError
 
 
@@ -30,7 +31,7 @@ def _model_entries(cfg):
     if models is not None:
         try:
             view = models.public()
-            mid, _, provider = models.chosen('peter')
+            mid, _, provider = models.chosen(CHAT_MODEL_SLOT)
             if provider == cfg.provider:
                 current = _model_id(mid)
         except SettingsError:
@@ -39,9 +40,9 @@ def _model_entries(cfg):
     keys = {m['id']: m.get('key_set') for m in view.get('models', ())}
     for role, label in ROLE_LABELS.items():
         raw = choices.get(role)
-        selected = FOLLOW_CHAT if raw == FOLLOW_CHAT and role != 'peter' else _model_id(raw)
+        selected = FOLLOW_CHAT if raw == FOLLOW_CHAT and role != CHAT_MODEL_SLOT else _model_id(raw)
         follows = selected == FOLLOW_CHAT or (role == 'delegate' and selected is None)
-        active = current if role == 'peter' or follows else selected
+        active = current if role == CHAT_MODEL_SLOT or follows else selected
         timing = 'next_task' if role in ('autonomy', 'dream', 'glance', 'delegate') else 'next_request'
         entry = _entry('models.' + role, label, selected, active, known=role in choices and (raw is None or selected is not None),
                        saved=view.get('use_explicit', {}).get(role, False), timing=timing)

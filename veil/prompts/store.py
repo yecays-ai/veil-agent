@@ -5,8 +5,9 @@ import threading
 import uuid
 from pathlib import Path
 
-from veil.paths import atomic_write_bytes
 from veil.core.agent_types import UserError
+from veil.paths import atomic_write_bytes
+
 from .registry import get
 
 MAX_BYTES = 40000

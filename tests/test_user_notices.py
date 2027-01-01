@@ -1,9 +1,8 @@
 from tests.chat_fixture import write_character
 from veil.chat import processing
 from veil.chat.turn import BackgroundContext
+
 """A setting change reaches Peter once, as a system turn with a durable receipt."""
-from veil.chat import delivery as chat_delivery
-from veil.chat import tool_schemas as chat_tools
 import json
 import tempfile
 import unittest
@@ -17,15 +16,16 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.autonomy.autonomy import AutonomyController
+from veil.autonomy.wake_record import read_activity
+from veil.chat import delivery as chat_delivery
+from veil.chat import tool_schemas as chat_tools
 from veil.core.agent_types import ModelStopped, RequestFailed, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, run_chat
+from veil.server import settings_notices
 from veil.server.web_agent import ChatInput, Hub
 from veil.tools import pending_approvals, user_notices
-from veil.server import settings_notices
 from veil.tools.approvals import read_items, write_items
-from veil.autonomy.wake_record import read_activity
 from veil.tools.user_notices import UserNotices
-
 
 
 class NoticeFixture(unittest.TestCase):
@@ -178,11 +178,11 @@ class UserNoticeTests(NoticeFixture):
         self.assertIn('printer: off', mcp.status_tool('{}')[0])
         retry, state, _ = mcp.status_tool('{"retry":"printer"}')
         self.assertEqual(state, '被拒绝')
-        self.assertIn('beg_lan', retry)
-        call = SimpleNamespace(id='ask-1', function=SimpleNamespace(name='beg_lan', arguments=args))
+        self.assertIn('request_approval', retry)
+        call = SimpleNamespace(id='ask-1', function=SimpleNamespace(name='request_approval', arguments=args))
         choice = SimpleNamespace(content='', tool_calls=[call], reasoning_content='fictional',
             model_dump=lambda **_: {'role': 'assistant', 'reasoning_content': 'fictional', 'tool_calls': [
-                {'id': call.id, 'type': 'function', 'function': {'name': 'beg_lan', 'arguments': args}}]})
+                {'id': call.id, 'type': 'function', 'function': {'name': 'request_approval', 'arguments': args}}]})
         first_messages = []
 
         def model(messages, **kwargs):
@@ -194,7 +194,7 @@ class UserNoticeTests(NoticeFixture):
                 self.assertEqual(messages[-2]['role'], 'system')
                 self.assertIn('printer', messages[-2]['content'])
                 names = [row['function']['name'] for row in kwargs['tools']]
-                self.assertIn('beg_lan', names)
+                self.assertIn('request_approval', names)
                 self.assertNotIn('adjust_my_clock', names)
                 return choice, 100, 20, 0
             self.assertEqual(messages[-1]['role'], 'tool')
@@ -400,7 +400,7 @@ class UserNoticeTests(NoticeFixture):
         for bg in (BackgroundContext(), BackgroundContext(glance_steps=4)):
             self.chat.bg = bg
             approval, = [row['function'] for row in chat_tools.tool_schemas(self.chat)
-                         if row['function']['name'] == 'beg_lan']
+                         if row['function']['name'] == 'request_approval']
             self.assertEqual(set(approval['parameters']['properties']['kind']['enum']),
                              {'action', 'budget', 'enable', 'extra_wake'})
         self.chat.bg = None
@@ -416,12 +416,12 @@ class UserNoticeTests(NoticeFixture):
         self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 5})
         self.chat.tool_mode, self.chat.tool_groups = True, ('self',)
         self.controller.rows = [{'started_at': self.controller._today() + 'T09:00:00'}] * 5
-        responses = iter([None, 'my_log', None, 'my_log', 'beg_lan', None])
+        responses = iter([None, 'my_log', None, 'my_log', 'request_approval', None])
 
         def model(messages, **kwargs):
             names = [row['function']['name'] for row in kwargs['tools']]
             self.assertIn('my_log', names)
-            self.assertIn('beg_lan', names)
+            self.assertIn('request_approval', names)
             self.assertNotIn('what_did_i_do', names)
             if messages[-1]['role'] == 'user':
                 self.assertEqual(str(messages).count('Autonomous wakes today: 5/5 used (0 left).'), 1)
@@ -430,7 +430,7 @@ class UserNoticeTests(NoticeFixture):
             response = next(responses)
             if response is None:
                 return SimpleNamespace(content='Okay.', tool_calls=[]), 100, 20, 0
-            if response == 'beg_lan':
+            if response == 'request_approval':
                 self.assertIn('Autonomous wakes today: 5/5 used (0 left).', messages[-1]['content'])
                 args = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish our note'}
             else:

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
+from veil.tools.recorded_tools import LEGACY_NAMES
 
 NAME = re.compile(r'^[A-Za-z0-9_-]{1,80}$')
 MAX_BYTES = 4000
@@ -34,7 +35,7 @@ class ToolText:
                 paths = list(self.dir.glob('tool.*.md'))
             except OSError:
                 paths = []
-            for path in paths:
+            for path in sorted(paths, key=lambda p: p.name[5:-3] in LEGACY_NAMES):
                 name = path.name[5:-3]
                 if not NAME.fullmatch(name):
                     continue
@@ -43,7 +44,7 @@ class ToolText:
                 except (OSError, UnicodeDecodeError):
                     continue
                 if text.strip():
-                    found[name] = text
+                    found.setdefault(LEGACY_NAMES.get(name, name), text)
             self._cache = found
             self._stamp = stamp
             return dict(found)
@@ -72,7 +73,8 @@ class ToolText:
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise UserError('工具名无效。')
         with self.lock:
-            target = self.dir / ('tool.' + name + '.md')
-            if target.exists():
-                target.replace(target.with_name(target.name + '.before-reset-' + uuid.uuid4().hex))
+            for alias in (name, *(old for old, current in LEGACY_NAMES.items() if current == name)):
+                target = self.dir / ('tool.' + alias + '.md')
+                if target.exists():
+                    target.replace(target.with_name(target.name + '.before-reset-' + uuid.uuid4().hex))
             self._stamp = None

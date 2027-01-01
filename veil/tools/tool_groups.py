@@ -11,7 +11,7 @@ ALWAYS_ON = frozenset({
     'launch_game', 'test_drive',
     # memory he uses in most conversations
     'hold', 'recall', 'read_memory', 'dig_back', 'thought', 'life_record',
-    'profile_sheet', 'jot_about_lan', 'my_log',
+    'profile_sheet', 'profile_edit', 'my_log',
     # Keep ongoing work visible before group expansion.
     'ongoing',
     # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
@@ -19,15 +19,14 @@ ALWAYS_ON = frozenset({
     'eye_window', 'check_phone', 'peek_phone_screen',
     'scout_desktop', 'tidy_icons',
     # wakes and long tasks: a running long task must always be able to report progress
-    'set_my_alarm', 'quest_check', 'quest_update', 'beg_lan',
+    'set_my_alarm', 'quest_check', 'quest_update', 'request_approval',
     # plumbing
     'expand_capability', 'mcp_status',
 })
 
 GROUP_TOOL_NAMES = {
     'web': frozenset({'rabbit_hole', 'skim_page'}),
-    'desktop_control': frozenset({'open_app', 'herd_window', 'poke_control',
-                                  'poke_canvas'}),
+    'desktop_control': frozenset({'open_app', 'herd_window', 'poke_control'}),
     'memory_admin': frozenset({'memory_checkup', 'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
     'lab': frozenset({'minime', 'mcp_local'}),
     'self': frozenset({'adjust_my_clock', 'card_action', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'decorate_chat'}),

@@ -5,6 +5,7 @@ import secrets
 
 from veil.brain.content_safety import safe_tool_activity_detail
 
+
 class ArgumentError(ValueError):
     """The tool arguments could not be parsed at all (a ValueError, as before)."""
 

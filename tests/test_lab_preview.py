@@ -7,20 +7,30 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import ANY, Mock, patch
 
-from tests.chat_fixture import _model_script, _text_message, _tool_message, write_chat_character
+from tests.chat_fixture import (
+    _model_script,
+    _text_message,
+    _tool_message,
+    write_chat_character,
+)
 from veil.core.agent_types import RequestFailed
 from veil.core.model_client import ProviderHTTPError
 from veil.core.model_request import is_image_input_rejection
 from veil.core.veil_agent import Budget, Chat, Store
 from veil.life.lab_preview import (
-    image_prompt,
     MAX_ITERATIONS,
     MAX_RESOURCE_REQUESTS,
     LabPreview,
     _preview_resources,
     _safe_lab_file,
+    image_prompt,
 )
-from veil.tools.tool_access import ToolBinding, ToolDirectory, permitted_tools, tool_policy
+from veil.tools.tool_access import (
+    ToolBinding,
+    ToolDirectory,
+    permitted_tools,
+    tool_policy,
+)
 from veil.windows.windows_observer import observation_image_message
 
 

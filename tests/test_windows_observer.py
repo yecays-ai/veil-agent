@@ -1,7 +1,7 @@
 import base64
 import json
-import threading
 import tempfile
+import threading
 import time
 import tomllib
 import unittest
@@ -12,18 +12,28 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.chat_fixture import _call, _text_message, tool_response, write_chat_character
-from veil.windows.desktop_access import IdleClock, desktop_access, register_input_tracker
-from veil.windows.windows_interaction import DesktopInputMonitor
-from veil.tools.tools_agent import FilesystemTools, open_tool_services
-from veil.tools.tool_access import tool_policy
-from veil.core.veil_agent import Budget, Chat, Store
 from veil.core.agent_types import RequestFailed
-from veil.windows.windows_discovery import SENSITIVE_LABEL
-from veil.windows.windows_desktop import (
-    ObservationError, ObservationPaused, WindowsDesktopBackend, WindowsToolResult, capture_looks_blank,
+from veil.core.veil_agent import Budget, Chat, Store
+from veil.tools.tool_access import tool_policy
+from veil.tools.tools_agent import FilesystemTools, open_tool_services
+from veil.windows.desktop_access import (
+    IdleClock,
+    desktop_access,
+    register_input_tracker,
 )
-from veil.windows.windows_observer import WindowsObservationTools, observation_image_message
-
+from veil.windows.windows_desktop import (
+    ObservationError,
+    ObservationPaused,
+    WindowsDesktopBackend,
+    WindowsToolResult,
+    capture_looks_blank,
+)
+from veil.windows.windows_discovery import SENSITIVE_LABEL
+from veil.windows.windows_interaction import DesktopInputMonitor
+from veil.windows.windows_observer import (
+    WindowsObservationTools,
+    observation_image_message,
+)
 
 PNG_DATA_URI = 'data:image/png;base64,' + base64.b64encode(
     b'\x89PNG\r\n\x1a\nsmall test image'

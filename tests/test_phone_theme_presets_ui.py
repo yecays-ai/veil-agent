@@ -6,14 +6,15 @@ from io import BytesIO
 
 import test_web as web
 from test_mobile_lan import serve
+
 from veil.server.mobile_gateway import create_server
 
 
 @unittest.skipUnless(os.environ.get("VEIL_REQUIRE_CHAT_UI") == "1", "requires phone renderer build and browser")
 class PhoneThemePresets(unittest.TestCase):
     def test_theme_roundtrip(self):
-        from playwright.sync_api import expect, sync_playwright
         from PIL import Image
+        from playwright.sync_api import expect, sync_playwright
 
         def download_theme(page):
             page.evaluate("""() => {

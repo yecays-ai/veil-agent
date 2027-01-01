@@ -1,18 +1,18 @@
 """Runtime safety status with fictional events only; no model or paid service."""
 import json
+import tempfile
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.request import Request, urlopen
-import tempfile
-import unittest
 
 from tests.timeline_support import historical_user_receipt
-from veil.core.veil_agent import ActivityState, Store
-from veil.server.web_agent import Hub, start_server
 from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
-from veil.core.facts import tool_arguments_hash
 from veil.brain.brain_health import _save_scheduler_status, save_health_settings
 from veil.core.agent_types import now
+from veil.core.facts import tool_arguments_hash
+from veil.core.veil_agent import ActivityState, Store
+from veil.server.web_agent import Hub, start_server
 from veil.system.ledger_recovery import marker_path
 from veil.tools.user_notices import UserNotices
 

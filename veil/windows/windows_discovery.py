@@ -2,17 +2,14 @@
 import logging
 import ntpath
 import os
-from pathlib import Path
 import re
-from xml.etree import ElementTree
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+from xml.etree import ElementTree
 
 _LOG = logging.getLogger(__name__)
 
 APP_ID = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
-ALLOWED_ACTIONS = frozenset({
-    'activate', 'minimize', 'restore', 'invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text',
-})
 DISALLOWED_EXECUTABLES = frozenset({
     'cmd.exe', 'powershell.exe', 'pwsh.exe', 'wscript.exe', 'cscript.exe', 'mshta.exe', 'rundll32.exe',
     'regsvr32.exe', 'certutil.exe', 'bash.exe', 'wsl.exe', 'wslconfig.exe', 'conhost.exe', 'wt.exe',
@@ -52,75 +49,27 @@ DISALLOWED_NAME_PATTERNS = re.compile(
 DANGEROUS_ARGUMENTS_PATTERN = re.compile(
     r'[;&|><`\$\n\r]|\.(?:bat|cmd|vbs|ps1|sh|js|exe|scr|msi|reg)\b|(?:-enc|-encodedcommand|-command|/c|/k|-c|-e)\b', re.I)
 UNTRUSTED_PATH_PATTERN = re.compile(r'[\\/](?:temp|tmp|downloads|desktop|documents|recent|appdata[\\/]local[\\/]temp)\b', re.I)
-FILE_DIALOG_TITLE_PATTERN = re.compile(
-    r'(?:#32770|save as|open file|\bopen\b|另存为|打开文件|\b打开\b|选择文件|export\b|import\b|导出|导入|browse\b|浏览)', re.I)
-FILE_DIALOG_CONTROL_PATTERN = re.compile(
-    r'(?:filedialog|fileopendialog|filesavedialog|save as|open file|\bopen\b|另存为|打开文件|\b打开\b|浏览\b|browse\b|选择文件|export\b|import\b)', re.I)
-GENERIC_CONFIRMATION_PATTERN = re.compile(r'^(?:ok|yes|确定|是|apply|应用|continue|继续)$', re.I)
-UNSAFE_TEXT_INPUT_PATTERN = re.compile(r'(?:path|file|cmd|command|url|address|location|路径|文件|命令|地址|位置)', re.I)
+_RISKY_CONTROL = re.compile(
+    r'(?<![a-z])(?:delete|remove|uninstall|install|buy|(?:confirm|place|submit) (?:the )?order|'
+    r'subscribe|save|send|submit|post|publish|sign in|log in|share|upload|e-?mail)(?![a-z])'
+    r'|确认订单|删除|卸载|安装|购买|保存|另存为|发送|提交|发布|发表|登录|下单|分享|上传|开通', re.I)
+ACTION_CONTEXT_PATTERN = re.compile(
+    r'(?<![a-z])(?:confirm save as|already exists|overwrite|replace it|pay|payment|checkout|purchase|transfer|non-?refundable|cannot be undone)(?![a-z])'
+    r'|确认另存为|已存在|覆盖|支付|付款|结账|转账|不可撤销|不可退款|[¥￥$€£]\s*\d|\d\s*元'
+    r'|\b(?:amount due|order total|total price|total cost)\b', re.I)
+_RISKY_ACTIONS = frozenset({'invoke', 'toggle', 'select'})
+GENERIC_CONFIRMATION_PATTERN = re.compile(
+    r'^(?:(?P<confirm>ok|yes|confirm|确认|确定|是|continue|继续)|apply|应用)(?:\s*\(&?[a-z]\))?$', re.I)
+UNSAFE_TEXT_INPUT_PATTERN = re.compile(r'(?<![a-z])(?:cmd|command)(?![a-z])|命令', re.I)
 _DIALOG_TITLE_RE = re.compile(r'(?i)(?:dialog|confirm|save|replace|delete|overwrite|warning|alert|确认|保存|替换|删除|覆盖|警告|提示|对话框)')
 _DIALOG_ANCESTOR_RE = re.compile(r'(?i)(?:dialog|messagebox|confirm|warning|alert|提示|确认|警告|对话框)')
 _INSTALLER_PATH_RE = re.compile(r'[\\/](?:unins\d*|setup|installer)[^\\/]*\.exe$')
-_ALLOWED_ENV_VARS = frozenset({'systemroot', 'programfiles', 'programfiles(x86)', 'localappdata'})
 _SHARED_VENDOR_DIRS = frozenset({'windowsapps', 'microsoft', 'temp', 'packages', 'common files'})
-_STORE_ALIASES = {'calc.exe': 'calculatorapp.exe', 'mspaint.exe': 'paintapp.exe'}
+_STORE_ALIASES = {'notepad.exe': 'notepad.exe', 'calc.exe': 'calculatorapp.exe', 'mspaint.exe': 'paintapp.exe'}
 
 
 def _norm(path: str) -> str:
     return ntpath.normcase(ntpath.normpath(path))
-
-
-def _expand_windows_path(value, env=None, *, allow_wildcards=False):
-    if not isinstance(value, str) or not value.strip() or '\x00' in value:
-        raise ValueError('Windows application paths must be non-empty strings.')
-    values = os.environ if env is None else env
-
-    def replace(match):
-        key = match.group(1)
-        if key.casefold() not in _ALLOWED_ENV_VARS:
-            raise ValueError('Only standard Windows installation path variables are allowed.')
-        resolved = next((v for k, v in values.items() if k.casefold() == key.casefold()), None)
-        if not resolved:
-            raise ValueError(f'Windows path variable %{key}% is unavailable.')
-        return resolved
-
-    expanded = re.sub(r'%([^%]+)%', replace, value.strip())
-    if '%' in expanded or not ntpath.isabs(expanded):
-        raise ValueError('Allowlisted application paths must resolve to absolute Windows paths.')
-    if '..' in ntpath.splitdrive(expanded)[1].replace('/', '\\').split('\\'):
-        raise ValueError('Parent-directory segments are not allowed in application paths.')
-    normalized = ntpath.normpath(expanded)
-    if not allow_wildcards and any(ch in normalized for ch in '*?[]'):
-        raise ValueError('Launch paths must identify one executable, not a wildcard.')
-    return ntpath.normcase(normalized)
-
-
-def validate_applications(applications):
-    if not isinstance(applications, dict) or not applications:
-        raise ValueError('At least one explicitly allowlisted Windows application is required.')
-    result = {}
-    for app_id, item in applications.items():
-        if not isinstance(app_id, str) or not APP_ID.fullmatch(app_id) or not isinstance(item, dict):
-            raise ValueError('Windows application entries need a safe lowercase app id and a table.')
-        label, launch_path = item.get('label'), item.get('launch_path')
-        if not isinstance(label, str) or not label.strip() or len(label) > 100:
-            raise ValueError(f'{app_id} needs a short display label.')
-        launch = None
-        if launch_path is not None:
-            launch = _expand_windows_path(launch_path)
-            if ntpath.splitext(launch)[1].casefold() != '.exe':
-                raise ValueError(f'{app_id} launch_path must point to one .exe file.')
-        process_paths, actions = item.get('process_paths'), item.get('actions')
-        if not isinstance(process_paths, list) or not process_paths or any(not isinstance(p, str) for p in process_paths):
-            raise ValueError(f'{app_id} needs one or more process_paths identity patterns.')
-        if not isinstance(actions, list) or any(not isinstance(a, str) or a not in ALLOWED_ACTIONS for a in actions):
-            raise ValueError(f'{app_id} needs an explicit list of supported interaction actions.')
-        result[app_id] = {
-            'app_id': app_id, 'label': label.strip(), 'launch_path': launch,
-            'process_paths': tuple(_expand_windows_path(p, allow_wildcards=True) for p in process_paths),
-            'actions': frozenset(actions),
-        }
-    return result
 
 
 def sensitive_control_label(control, *labels):
@@ -156,6 +105,10 @@ def is_blocked_window_exe(path: str) -> bool:
     base = ntpath.basename(path or '').lower()
     return bool(base in DISALLOWED_EXECUTABLES or base in BROWSER_PROCESSES or base in PROTECTED_PROCESSES
                 or VERSIONED_SHELL_PATTERN.match(base) or DISALLOWED_NAME_PATTERNS.search(base))
+
+
+def interactive_window_path(path):
+    return bool(path and not is_blocked_window_exe(path))
 
 
 def _slugify(text: str, fallback_exe: str = '') -> str:
@@ -211,7 +164,7 @@ class WindowsAppDiscoveryBackend:
         if os.name != 'nt':
             return []
         sys32 = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')
-        items = (('Calculator', 'calc.exe'), ('Paint', 'mspaint.exe'), ('WordPad', 'write.exe'), ('Character Map', 'charmap.exe'))
+        items = (('Notepad', 'notepad.exe'), ('Calculator', 'calc.exe'), ('Paint', 'mspaint.exe'), ('WordPad', 'write.exe'), ('Character Map', 'charmap.exe'))
         return [(label, p) for label, exe in items if os.path.isfile(p := os.path.join(sys32, exe))]
 
     def read_shortcuts(self, paths: List[Tuple[str, str]]) -> List[Dict[str, Any]]:
@@ -381,40 +334,44 @@ class WindowsAppDiscovery:
                 return False, reason, denied
         return True, None, {'can_launch': True, 'can_observe': not browser, 'can_interact': not browser}
 
-    def discover_applications(self, existing_apps: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    def discover_applications(self) -> List[Dict[str, Any]]:
         seen_targets: Set[str] = set()
-        seen_ids: Set[str] = set(existing_apps or ())
-        configured = {_norm(app['launch_path']): aid for aid, app in (existing_apps or {}).items()
-                      if isinstance(app, dict) and app.get('launch_path')}
+        seen_ids: Set[str] = set()
         prog_files = _norm(os.environ.get('ProgramFiles', r'C:\Program Files'))
         results: List[Dict[str, Any]] = []
         for cand in self.discover_raw_candidates():
             target = cand.get('target', '').strip()
             norm_target = _norm(target)
-            if norm_target in seen_targets:
-                continue
-            is_safe, _reason, caps = self.validate_candidate(cand)
-            if not is_safe:
-                continue
-            seen_targets.add(norm_target)
+            if target:
+                if norm_target in seen_targets:
+                    continue
+                is_safe, _reason, caps = self.validate_candidate(cand)
+                if not is_safe:
+                    continue
+            else:
+                caps = {'can_launch': False, 'can_observe': True, 'can_interact': True}
             clean_name = (cand.get('name') or os.path.splitext(ntpath.basename(target))[0]).strip()
-            base_slug = app_id = _slugify(clean_name, fallback_exe=target)
+            base_slug = app_id = cand.get('app_id') or _slugify(clean_name, fallback_exe=target)
             counter = 2
             while app_id in seen_ids:
                 app_id = f'{base_slug[:28]}_{counter}'
                 counter += 1
             seen_ids.add(app_id)
             base_name = ntpath.basename(target).lower()
-            process_paths = [norm_target]
-            resolved = self.backend.resolve_executable(target)
-            if _norm(resolved) != norm_target:
-                safe, _, resolved_caps = self.validate_candidate({**cand, 'target': resolved})
-                if not safe:
-                    continue
-                caps = {k: caps[k] and resolved_caps[k] for k in caps}
-                process_paths.append(_norm(resolved))
+            process_paths = [norm_target] if target else []
+            if target:
+                resolved = self.backend.resolve_executable(target)
+                if _norm(resolved) != norm_target:
+                    safe, _, resolved_caps = self.validate_candidate({**cand, 'target': resolved})
+                    if not safe:
+                        continue
+                    caps = {k: caps[k] and resolved_caps[k] for k in caps}
+                    process_paths.append(_norm(resolved))
+                seen_targets.add(norm_target)
             activation_id = cand.get('activation_id')
-            if caps['can_interact'] and not activation_id:
+            if caps['can_interact']:
+                process_paths.extend(cand.get('process_paths', ()))
+            if target and caps['can_interact'] and not activation_id:
                 if 'windowsapps' in norm_target:
                     process_paths.append(f'{prog_files}\\windowsapps\\*\\{base_name}')
                     if 'mspaint' in base_name or 'pbrush' in base_name:
@@ -423,14 +380,13 @@ class WindowsAppDiscovery:
                     process_paths.append(f'{prog_files}\\windowsapps\\*\\{alias}')
                 if base_name != 'calc.exe' and (vendor := _vendor_dir_pattern(target)):
                     process_paths.append(vendor)
-            process_paths = [_norm(p) for p in process_paths]
             results.append({
-                'app_id': configured.get(norm_target, app_id), 'label': clean_name, 'launch_path': target,
+                'app_id': app_id, 'label': clean_name, 'launch_path': target or None,
                 # Let the OS start the browser, but keep web actions on the Chrome Bridge.
                 'launch_args': (cand.get('args') or None) if caps['can_interact'] else None,
-                'process_paths': tuple(process_paths), 'actions': ALLOWED_ACTIONS if caps['can_interact'] else frozenset(),
+                'process_paths': tuple(dict.fromkeys(_norm(p) for p in process_paths)),
                 **({'activation_id': activation_id} if activation_id else {}),
-                'discovered': True, **caps,
+                **caps,
             })
         return results
 
@@ -439,23 +395,42 @@ def _combined_text(metadata: Dict[str, Any]) -> str:
     return f"{metadata.get('name') or ''} {metadata.get('automation_id') or ''} {' '.join(metadata.get('ancestor_labels', ()))}"
 
 
-def is_file_dialog_control(metadata: Dict[str, Any], window: Optional[Dict[str, Any]] = None) -> bool:
-    if window and (window.get('class_name') == '#32770' or FILE_DIALOG_TITLE_PATTERN.search(window.get('title') or '')):
-        return True
-    return bool(FILE_DIALOG_CONTROL_PATTERN.search(_combined_text(metadata)))
-
-
-def is_ambiguous_confirmation(metadata: Dict[str, Any], window: Optional[Dict[str, Any]] = None) -> bool:
-    if not GENERIC_CONFIRMATION_PATTERN.match((metadata.get('name') or '').strip()):
-        return False
-    ancestors = metadata.get('ancestor_labels', ())
-    return bool(
-        (window and (window.get('class_name') == '#32770' or _DIALOG_TITLE_RE.search(window.get('title') or '')))
-        or any(_DIALOG_ANCESTOR_RE.search(label) for label in ancestors)
-        or (metadata.get('parent_type') or '') in ('WindowControl', 'PaneControl', 'CustomControl')
-        or not ancestors
-    )
-
-
 def is_unsafe_text_input(metadata: Dict[str, Any]) -> bool:
-    return bool(UNSAFE_TEXT_INPUT_PATTERN.search(_combined_text(metadata)))
+    labels = re.sub(r'(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', ' ', _combined_text(metadata))
+    return bool(UNSAFE_TEXT_INPUT_PATTERN.search(labels))
+
+
+def sensitive_action_label(value):
+    return bool(value and (ACTION_CONTEXT_PATTERN.search(value) or _RISKY_CONTROL.search(value)))
+
+
+def needs_approval(action, meta, window):
+    if action not in _RISKY_ACTIONS:
+        return False
+    name = (meta.get('name') or '').strip()
+    if action == 'invoke' and re.fullmatch(r'(?:取消|cancel)(?:\s*\(&?[a-z]\))?', name, re.I):
+        return False
+    own = (name, meta.get('automation_id'), meta.get('help_text'))
+    if any(map(sensitive_action_label, own)):
+        return True
+    generic = GENERIC_CONFIRMATION_PATTERN.fullmatch(name)
+    if not generic and re.search(r'\w', name):
+        return False
+    ancestors, title = meta.get('ancestor_labels', ()), window.get('title') or ''
+    if any(map(sensitive_action_label, (*ancestors, *meta.get('details', ()), title))):
+        return True
+    return bool(generic and generic['confirm'] and (
+        re.match(r'^(?:确认|confirm)', name, re.I)
+        or window.get('class_name') == '#32770' or _DIALOG_TITLE_RE.search(title)
+        or any(_DIALOG_ANCESTOR_RE.search(label) for label in ancestors)
+        or meta.get('parent_type') in ('WindowControl', 'PaneControl', 'CustomControl')
+        or not ancestors
+    ))
+
+
+def approval_control_label(meta, window):
+    fields = [window.get('title'), *meta.get('ancestor_labels', ()), *meta.get('details', ()), meta.get('help_text'),
+              meta.get('automation_id'), meta.get('name')]
+    if not (meta.get('name') or meta.get('automation_id')):
+        fields.append('控件用途不明')
+    return ' / '.join(dict.fromkeys(' '.join(field.split()) for field in fields if field))

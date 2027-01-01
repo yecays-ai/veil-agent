@@ -5,15 +5,12 @@ G1 S2: a local save that never calls the vector service books no vector cost, an
         limit must not block the local body save.
 G1 S3: the real image rejection closes only the dispatched reservation.
 """
-from tests.chat_fixture import record_fixture
-from tests.chat_fixture import write_character
-from test_brain_writer import seed_memory
-from contextlib import closing
 import base64
 import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -21,10 +18,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from embedding_fixture import embedding_client
+from test_brain_writer import seed_memory
+
+from tests.chat_fixture import record_fixture, write_character
 from veil.brain.memory_agent import Memory
 from veil.brain.storage import brain_authority, brain_writer
 from veil.core.agent_types import RequestFailed, RequestNotSent
-from veil.core.veil_agent import (ActivityState, Budget, Chat, Character, Store)
+from veil.core.veil_agent import ActivityState, Budget, Character, Chat, Store
 from veil.life.lab_preview import LabPreviewResult
 
 

@@ -111,14 +111,6 @@ class FakeInteractionBackend:
         self.actions.append((action, None))
         return {'confirmed': True, 'verification': 'fake_window_state'}
 
-    def apply_canvas_action(self, _selected, action, params, _stopped, _monitor, _input_snapshot):
-        self.actions.append((action, params))
-        if self.on_action:
-            self.on_action()
-        if self.raise_on_action:
-            raise self.raise_on_action
-        return {'confirmed': self.confirm_action, 'action': action}
-
     def capture_window(self, _selected, _stopped):
         # 1x1 transparent PNG data URI
         return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='

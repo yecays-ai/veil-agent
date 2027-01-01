@@ -8,7 +8,7 @@ import { AppearanceControls } from "./AppearanceControls";
 import { errorMessage, HairlineSwitch, useAsyncTask } from "./uiPrimitives";
 
 type Directive = { text: string; max_chars: number };
-const loadDirective = () => api<Directive>("/api/peter-page", { action: "load_response_directive" });
+const loadDirective = () => api<Directive>("/api/character-page", { action: "load_response_directive" });
 
 interface ChatSettingsDrawerProps extends Pick<ChatWorkspaceProps,
   "mobile" | "appearance" | "onChangeAppearance" | "chatWallpaperUrl" | "onChangeChatWallpaper" |
@@ -57,7 +57,7 @@ export function ChatSettingsDrawer(props: ChatSettingsDrawerProps) {
     if (!directive) return;
     setNotice("");
     try {
-      const saved = await api<Directive>("/api/peter-page", {
+      const saved = await api<Directive>("/api/character-page", {
         action: "save_response_directive", text: directiveDraft, previous_text: directive.text,
       });
       setDirective(saved);

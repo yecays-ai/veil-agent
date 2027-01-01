@@ -5,8 +5,8 @@ d = read-only subagent mode may use it, f = full subagent (including non-host wo
 o = polling: confirmed repeats are safe in a fresh wake after an interruption.
 This module owns registration policy and model-facing availability. Implementations enforce their operation-specific scope.
 """
-from dataclasses import dataclass
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Protocol
 
@@ -19,14 +19,13 @@ LOCAL_TOOL_POLICIES = {
                      'memory_history', 'memory_timeline'), 'allow'),
     **dict.fromkeys(('eye_window',
                      'scout_desktop'), 'desktop_read'),
-    **dict.fromkeys(('open_app', 'herd_window', 'poke_control',
-                     'poke_canvas', 'tidy_icons'), 'desktop_control'),
+    **dict.fromkeys(('open_app', 'herd_window', 'poke_control', 'tidy_icons'), 'desktop_control'),
     **dict.fromkeys(('test_drive', 'launch_game'), 'lab'),
 }
 
 
 def tool_policy(name):
-    return 'allow' if name in ('set_my_alarm', 'adjust_my_clock', 'beg_lan') else LOCAL_TOOL_POLICIES.get(name, 'deny')
+    return 'allow' if name in ('set_my_alarm', 'adjust_my_clock', 'request_approval') else LOCAL_TOOL_POLICIES.get(name, 'deny')
 
 
 def local_tool(name, description, properties, required=()):
@@ -42,7 +41,7 @@ def function_schema(tool):
     }}
 
 
-def permitted_tools(server_tools, *, host_execution=True, base='workspace'):
+def permitted_tools(server_tools, *, host_execution=True, host_paths=True, base='workspace'):
     """Convert only application-allowlisted MCP tools to OpenAI tool schemas."""
     result = []
     for tool in server_tools:
@@ -55,7 +54,7 @@ def permitted_tools(server_tools, *, host_execution=True, base='workspace'):
         if tool.name in ('case_the_lab', 'read_notes', 'scribble') and isinstance(parameters, dict):
             props = parameters.get('properties', {})
             if 'path' in props:
-                scope = f'Absolute path or relative to {base}.' if host_execution else f'Path relative to {base}.'
+                scope = f'Absolute path or relative to {base}.' if host_execution and host_paths else f'Path relative to {base}.'
                 path = props['path']
                 path = {**path, 'description': (scope + ' ' + path.get('description', '')).strip()}
                 parameters = {**parameters, 'properties': {**props, 'path': path}}
@@ -68,7 +67,7 @@ WINDOWS_WRITES = frozenset(name for name, policy in LOCAL_TOOL_POLICIES.items() 
 TOOL_ACCESS = {
     **dict.fromkeys(WINDOWS_WRITES, 'w'),
     **dict.fromkeys(('append_file', 'create_directory', 'delete_file', 'edit_file', 'hold',
-                     'jot_about_lan', 'trace_mem'), 'w'),
+                     'profile_edit', 'trace_mem'), 'w'),
     **dict.fromkeys(('shell', 'scribble'), 'wf'),
     **dict.fromkeys(('directory_tree', 'get_file_info', 'case_the_lab',
                      'list_directory_with_sizes', 'read_multiple_files', 'read_notes', 'search_files',

@@ -185,12 +185,12 @@ class GlanceContinuityTests(unittest.TestCase):
         glance._desktop_is_open = lambda: True
         request = dict(kind='budget', activity='glance', amount_cny=1, summary='Look later', reason='Check in')
         self.model.side_effect = [
-            (_tool_message(('ask', 'beg_lan', request)), 20, 5, 0),
+            (_tool_message(('ask', 'request_approval', request)), 20, 5, 0),
             (_tool_message(('receipts', 'my_log', dict(view='current'))), 20, 5, 0),
             (_text_message('Done'), 20, 5, 0)]
         glance.run()
         self.assertEqual(chat.pending_approvals.pending_for('budget', 'glance')['status'], 'pending')
-        self.assertIn('beg_lan', self.model.call_args.args[0][-1]['content'])
+        self.assertIn('request_approval', self.model.call_args.args[0][-1]['content'])
         self.assertEqual(chat.budget.current_grant(), 0)
 
     def test_stop_during_glance_does_not_report_completion(self):

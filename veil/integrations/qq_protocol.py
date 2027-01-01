@@ -4,8 +4,8 @@ import asyncio
 import json
 import logging
 import re
-import time
 import threading
+import time
 from urllib.parse import urlsplit
 
 import httpx

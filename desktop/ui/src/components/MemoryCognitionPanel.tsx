@@ -63,12 +63,12 @@ export function MemoryCognitionPanel() {
   const [cogBase, setCogBase] = useState("");
   const [message, setMessage] = useState("");
   const { busy, error, setError, run } = useAsyncTask(true);
-  const { loading, reload } = useMemoryRead<Cognition>("/api/peter-page?view=cognition", setCognition, setError);
+  const { loading, reload } = useMemoryRead<Cognition>("/api/character-page?view=cognition", setCognition, setError);
 
   const saveCognition = () =>
     cogEdit &&
     run(async () => {
-      await api("/api/peter-page", { action: "save_learned", section: cogEdit, text: cogText, expected_updated_at: cogBase });
+      await api("/api/character-page", { action: "save_learned", section: cogEdit, text: cogText, expected_updated_at: cogBase });
       setCogEdit(null);
       reload();
       setMessage("已保存");
@@ -78,7 +78,7 @@ export function MemoryCognitionPanel() {
   const learned = cognition?.learned;
   const section = learned && { ...learned, ...learned.sections };
   const itemAction = (key: Collection, patch: Record<string, unknown>) => run(async () => {
-    await api("/api/peter-page", { expected_updated_at: section?.[key]?.updated_at, ...patch });
+    await api("/api/character-page", { expected_updated_at: section?.[key]?.updated_at, ...patch });
     setItemEdit(null);
     reload();
     setMessage("已保存");

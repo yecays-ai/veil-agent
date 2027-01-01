@@ -10,7 +10,6 @@ from veil.brain.storage import brain_events
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.primitives import SCHEMA
 
-
 UPGRADE_REQUIRED = '旧记忆格式尚未完成升级。请保留完整数据备份，先用 55d371f5 完成迁移及旧故事归一，再启动当前版本。'
 MIGRATIONS = ('raw_card_prefix_v1', 'continuations_v1', 'event_history_v1',
               'event_native_fields_v1', 'p7_sidecar_state_v1')

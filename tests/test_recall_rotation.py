@@ -3,18 +3,18 @@
 Deterministic: real BrainAuthority over fictional SQLite memories, a seeded random source, no network.
 """
 import array
-from contextlib import closing
 import json
 import random
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
 from veil.brain.memory_agent import Memory
-from veil.brain.storage.brain_authority import Sidecar
 from veil.brain.recall.recall_rotation import directory_line, settings
+from veil.brain.storage.brain_authority import Sidecar
 from veil.core.veil_agent import Budget, Character, Store
 
 

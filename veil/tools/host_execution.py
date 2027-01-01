@@ -3,19 +3,23 @@ from __future__ import annotations
 
 import base64
 import codecs
-from contextlib import suppress
-from dataclasses import dataclass
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
 
 from veil.core.agent_types import TruncatedToolResult
-from veil.tools.host_files import DEFAULT_MAX_RESULT_BYTES, HOST_FILE_TOOLS, resolve_host_path
+from veil.tools.host_files import (
+    DEFAULT_MAX_RESULT_BYTES,
+    HOST_FILE_TOOLS,
+    resolve_host_path,
+)
 from veil.tools.host_turn import current_subagent_id
 from veil.tools.job_control import MAX_LABEL_CHARS, job_label
 from veil.tools.tool_access import local_tool
@@ -30,7 +34,7 @@ HOST_COMMAND_TOOL = local_tool(
     HOST_COMMAND_TOOL_NAME,
     'Run PowerShell under the current Windows user (Python, Git, tests, etc.). Returns '
     'output and exit code, or a job ID in background. Unhandled cmdlet errors stop the script. '
-    'Redirect app logs to a file when needed.',
+    'Redirect app logs to a file when needed. Outside an owner task, execution requires one-time approval.',
     {
         'background': {'type': 'boolean', 'description': 'Return a job ID. Without timeout, no timer.'},
         'command': {'type': 'string'},
@@ -170,6 +174,7 @@ def pipe_reader_until(stream, closing):
     fd = stream.fileno()
     if os.name == 'nt':
         import msvcrt
+
         import pywintypes
         import win32pipe
         handle = msvcrt.get_osfhandle(fd)

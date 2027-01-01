@@ -40,11 +40,11 @@ from veil.core.budget import UsageUnavailable
 from veil.core.facts import (
     activity_deliveries,
     activity_evidence,
-    short_activity_text,
     estimate_request_tokens,
     minimum_output_tokens,
     native_token_limits,
     request_byte_size,
+    short_activity_text,
     visible_activity,
 )
 from veil.core.model_settings import SettingsError, request_config

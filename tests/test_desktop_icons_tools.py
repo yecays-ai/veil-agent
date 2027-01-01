@@ -2,13 +2,17 @@ import json
 import unittest
 from pathlib import Path
 
-from tests.chat_fixture import _model_script, _text_message, _tool_message, write_character
+from tests.chat_fixture import (
+    _model_script,
+    _text_message,
+    _tool_message,
+    write_character,
+)
 from tests.test_desktop_icons import DesktopIconsFixture, FakeDesktopIconsBackend
 from tests.windows_interaction_fixture import FakeInputMonitor
-from veil.windows.desktop_icons import DesktopIcon
-from veil.tools.tool_access import READ_ONLY_TOOLS
-from veil.tools.tool_access import tool_policy
 from veil.core.veil_agent import Store
+from veil.tools.tool_access import READ_ONLY_TOOLS, tool_policy
+from veil.windows.desktop_icons import DesktopIcon
 from veil.windows.windows_interaction import WindowsInteractionTools
 
 
@@ -22,7 +26,6 @@ class DesktopIconsToolsTests(DesktopIconsFixture):
         self.backend = FakeDesktopIconsBackend(icons=self.icons, metrics=self.metrics)
         self.interaction_tools = WindowsInteractionTools(
             enabled=True,
-            applications={},
             platform_enabled=True,
             input_monitor=FakeInputMonitor(),
             desktop_icons_backend=self.backend,
@@ -48,7 +51,7 @@ class DesktopIconsToolsTests(DesktopIconsFixture):
 
     def test_desktop_icon_pages_can_drive_arrangement(self):
         icons = [DesktopIcon(f'icon_{i}', f'文件{i}', 'shortcut', i % 15 * 100, i // 15 * 100) for i in range(100)]
-        tools = WindowsInteractionTools(enabled=True, applications={}, platform_enabled=True,
+        tools = WindowsInteractionTools(enabled=True, platform_enabled=True,
             input_monitor=FakeInputMonitor(), desktop_icons_backend=FakeDesktopIconsBackend(icons=icons, metrics=self.metrics),
             store=self.store, character_id='peter')
         seen = []

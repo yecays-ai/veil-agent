@@ -1,5 +1,4 @@
 """Phase 4 M2 acceptance tests: memory autonomy, full-section compaction, event rewrite/merge, and P7 pause."""
-from veil.chat import tool_schemas as chat_tools
 import json
 import sys
 import tempfile
@@ -9,14 +8,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from veil.chat import tool_schemas as chat_tools
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from veil.brain.storage import brain_writer
+from tests.test_learned_context import add_note
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
+from veil.brain.storage import brain_writer
 from veil.core.veil_agent import Budget, Character, Chat, Store
-from tests.test_learned_context import add_note
 
 
 class _ScriptedModel:
@@ -74,9 +75,9 @@ class Phase4M2MemoryTests(unittest.TestCase):
                     args = {'section': 'growth', 'ops': [{'op': 'replace', 'id': own_id, 'text': 'I can listen without fixing everything.', 'sources': ['memory:' + mid]}]}
                     call = SimpleNamespace(
                         id='c2', type='function',
-                        function=SimpleNamespace(name='jot_about_lan', arguments=json.dumps(args)),
+                        function=SimpleNamespace(name='profile_edit', arguments=json.dumps(args)),
                     )
-                    return SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c2', 'type': 'function', 'function': {'name': 'jot_about_lan', 'arguments': json.dumps(args)}}]}), 120, 30, 0, 'tool_calls'
+                    return SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c2', 'type': 'function', 'function': {'name': 'profile_edit', 'arguments': json.dumps(args)}}]}), 120, 30, 0, 'tool_calls'
                 return SimpleNamespace(content='Condensed my growth note.', tool_calls=[]), 100, 15, 0, 'stop'
 
             cfg.profile = {'learned': True, 'file': 'learned-context.json'}
@@ -89,7 +90,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
             self.assertIn(lan_text, growth)
             self.assertIn('I can listen without fixing everything.', growth)
             self.assertNotIn(authored, growth)
-            self.assertEqual(out['changes'][0]['tool'], 'jot_about_lan')
+            self.assertEqual(out['changes'][0]['tool'], 'profile_edit')
             version = profile.read_version_history()[0]
             before = json.loads(version['before'])['growth']['text']
             self.assertIn(authored, before)
@@ -98,6 +99,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
 
     def test_event_rewrite_merge_and_recall_loop(self):
         from dataclasses import replace
+
         from test_p6_s2_review_fixes import _brain_memory
 
         memory = _brain_memory(Path(self.enterContext(tempfile.TemporaryDirectory())))

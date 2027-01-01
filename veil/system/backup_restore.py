@@ -1,13 +1,10 @@
 """Manual, offline cold backup and guarded restore for VEIL Agent local state."""
 
 import argparse
-from contextlib import ExitStack, contextmanager, suppress
-from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
 import os
-from pathlib import Path, PurePosixPath
 import shutil
 import sqlite3
 import subprocess
@@ -15,13 +12,15 @@ import sys
 import tempfile
 import tomllib
 import uuid
+from contextlib import ExitStack, contextmanager, suppress
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
 
 from veil.core.facts import long_task_rows
 from veil.core.runtime_env import lock_file
+from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import RECOVERY_MARKER_NAME, utc_stamp
-from veil.paths import atomic_write_bytes
-
 
 FORMAT_VERSION = 1
 DATA_LAYOUT_VERSION = 1

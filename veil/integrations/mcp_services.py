@@ -1,28 +1,40 @@
 """Local stdio MCP services, isolated from VEIL's built-in tool runtime."""
-from contextlib import nullcontext, suppress
-from dataclasses import dataclass
-from datetime import datetime
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import socket
 import sys
 import threading
 import time
+from contextlib import nullcontext, suppress
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 
 from veil.core.agent_types import RequestNotSent, ToolRejected, identity_text
 from veil.core.facts import decode_tool_arguments, stable_hash
-from veil.integrations.mcp_local import (
-    BUILTIN_ADAPTERS, CHROME_BRIDGE_PORT, CHROME_BRIDGE_SERVICE, GITHUB_SERVICE,
-    MCPConfigError, MCPSourceError, TOOL_PREFIX, default_services, editable_config, local_failure, local_script, local_source,
-    registry_config, split_tool_name, validate_config,
-)
 from veil.integrations import mcp_policy
+from veil.integrations.mcp_local import (
+    BUILTIN_ADAPTERS,
+    CHROME_BRIDGE_PORT,
+    CHROME_BRIDGE_SERVICE,
+    GITHUB_SERVICE,
+    TOOL_PREFIX,
+    MCPConfigError,
+    MCPSourceError,
+    default_services,
+    editable_config,
+    local_failure,
+    local_script,
+    local_source,
+    registry_config,
+    split_tool_name,
+    validate_config,
+)
 from veil.integrations.mcp_policy import parse_json_result
 from veil.integrations.mcp_schema import model_schema
-from veil.integrations.mcp_stdio import MCPCallUncertain, START_WATCHDOG, StdioWorker
+from veil.integrations.mcp_stdio import START_WATCHDOG, MCPCallUncertain, StdioWorker
 from veil.paths import atomic_write_bytes
 from veil.tools.tool_access import READ_ONLY_TOOLS
 
@@ -605,7 +617,7 @@ class MCPServices:
                     if self.can_enable(target):
                         if not can_request:
                             return f'{target} is switched off. Enable it in MCP settings.', '被拒绝', STATUS_TOOL_NAME
-                        return f'{target} is switched off. To ask the user to enable it, use beg_lan, kind=enable, setting=mcp:{target}.', '被拒绝', STATUS_TOOL_NAME
+                        return f'{target} is switched off. To ask the user to enable it, use request_approval, kind=enable, setting=mcp:{target}.', '被拒绝', STATUS_TOOL_NAME
                     return f'No enabled MCP service named {target}. Use mcp_status without arguments to list them.', '被拒绝', STATUS_TOOL_NAME
                 if self._worker_status(row, self._link(target)) == 'connected':
                     note = f'{target} is already connected; nothing to retry.\n'
@@ -829,7 +841,12 @@ class MCPServices:
         return detail, '结果未知' if uncertain else '出错', safe_detail
 
     def _attach_garden_capture(self, result, name, capture_floor):
-        from veil.chat.attachment_utils import CapturePayload, CaptureToolResult, decode_image_data_uri, render_garden_thread_png
+        from veil.chat.attachment_utils import (
+            CapturePayload,
+            CaptureToolResult,
+            decode_image_data_uri,
+            render_garden_thread_png,
+        )
         try:
             data = json.loads(result) if isinstance(result, str) else result
         except (TypeError, ValueError):

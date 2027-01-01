@@ -2,7 +2,9 @@
 from contextvars import ContextVar
 from typing import NamedTuple
 
-from veil.brain.storage.primitives import MERGED_MEMORY_LIMIT_BYTES as MERGED_MEMORY_LIMIT_BYTES
+from veil.brain.storage.primitives import (
+    MERGED_MEMORY_LIMIT_BYTES as MERGED_MEMORY_LIMIT_BYTES,
+)
 from veil.tools.tool_access import local_tool
 
 PINNED_LIMIT = 8

@@ -1,4 +1,3 @@
-from veil.chat.turn import BackgroundContext
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -6,10 +5,12 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
+from test_model_settings import RELAY, TOML, _capture_model_requests, _request_payload
+
+from veil.chat.turn import BackgroundContext
+from veil.core.model_client import make_model
 from veil.core.model_settings import FOLLOW_CHAT, SettingsError
 from veil.core.veil_agent import Budget, Chat, Store, TooLong, load_character
-from test_model_settings import RELAY, TOML, _capture_model_requests, _request_payload
-from veil.core.model_client import make_model
 
 
 class GlanceModelTests(unittest.TestCase):

@@ -5,23 +5,38 @@ Search and recall policy live in veil.brain.recall — never imported here.
 """
 from __future__ import annotations
 
+import json
+import sqlite3
+import time
 from contextlib import closing, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from datetime import datetime
-import json
 from pathlib import Path
-import sqlite3
 from threading import Lock
-import time
 from typing import NamedTuple
 from weakref import WeakValueDictionary
 
 from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import (
-    BrainRead, effective_memory_body, linked_events, memory_edit_guards, memory_story, read_dream_memories, stage_reasons,
+    BrainRead,
+    effective_memory_body,
+    linked_events,
+    memory_edit_guards,
+    memory_story,
+    read_dream_memories,
+    stage_reasons,
 )
-from veil.brain.storage.primitives import ACTIVE_MEMORY_SQL, SCHEMA, card_revision, direct_source_key, event_edit_state, is_finished, recall_visible, reopened
+from veil.brain.storage.primitives import (
+    ACTIVE_MEMORY_SQL,
+    SCHEMA,
+    card_revision,
+    direct_source_key,
+    event_edit_state,
+    is_finished,
+    recall_visible,
+    reopened,
+)
 
 dream_writes = ContextVar('dream_writes', default=None)
 

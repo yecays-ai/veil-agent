@@ -3,11 +3,11 @@ import json
 import os
 import threading
 from datetime import datetime, timezone
-from veil.paths import atomic_write_bytes
-from veil.core.agent_types import UserError
 from functools import wraps
 from pathlib import Path
 
+from veil.core.agent_types import UserError
+from veil.paths import atomic_write_bytes
 
 _locks = {}
 _registry_lock = threading.Lock()

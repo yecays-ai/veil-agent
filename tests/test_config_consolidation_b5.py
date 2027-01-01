@@ -1,5 +1,4 @@
 """B5-2 regression tests: config read/write consolidation across UI, runtime, ledger, and restart."""
-from veil.chat import tool_schemas as chat_tools
 import json
 import tempfile
 import threading
@@ -16,6 +15,7 @@ from veil.autonomy.autonomy import AutonomyController
 from veil.autonomy.glance import GlanceController
 from veil.brain.brain_p4_api import consolidation_status, set_consolidation_settings
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
+from veil.chat import tool_schemas as chat_tools
 from veil.core.agent_types import BudgetExceeded, UserError
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
@@ -23,7 +23,6 @@ from veil.core.config_registry import config_overview
 from veil.core.model_settings import SettingsError
 from veil.core.veil_agent import Chat, Store, make_model
 from veil.server.web_agent import Hub
-
 
 CHAR_TOML = """
 id = "probe"

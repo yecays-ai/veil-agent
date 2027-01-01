@@ -21,6 +21,7 @@ from veil.chat.chat_search import project_search_history
 from veil.chat.message_media import degrade_oldest_media
 from veil.chat.turn import activity_status, turn_output
 from veil.core.agent_types import (
+    CHAT_MODEL_SLOT,
     HISTORY_CLOCK_PREFIX,
     MESSAGE_ID_RE,
     QQ_CHANNEL_TAG,
@@ -71,9 +72,7 @@ PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 OMITTED_SUCCESS = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
-_UNTRUSTED_END = re.compile(
-    r'</(untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|host_output|web_history|tool_history|subagent)'
-    r'(?:_[1-9][0-9]*)?)>\s*$')
+_UNTRUSTED_END = re.compile(r'</(untrusted_[a-z][a-z0-9_]*)>\s*$')
 RAW_DSML_TOOL_CALL = re.compile(r'<\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:tool_calls?|function_calls?|invoke|calls)\b', re.I)
 RAW_SEND_MESSAGE_TEXT_CALL = re.compile(r'(?<![A-Za-z0-9_])(?:bubble_up|send_message)\s*[（(]\s*(?:参数\s*[:：]\s*)?[A-Za-z_][A-Za-z0-9_]*\s*[:：=]', re.I)
 RAW_MESSAGE_BATCH = re.compile(r'\A(?=[\s\S]*\[\s*message\s+1\s*\])(?=[\s\S]*\[\s*message\s+2\s*\])(?=[\s\S]*\bdone\s*[:：=]\s*(?:true|false)\b)', re.I)
@@ -473,7 +472,7 @@ class TurnContext:
                 self.labels[id(msg)] = label
 
     def sync_response_directive(self, chat, incoming=None):
-        if self.role not in ('peter', 'autonomy'):
+        if self.role not in (CHAT_MODEL_SLOT, 'autonomy'):
             return
         if incoming is not None:
             self.directive_input = incoming
@@ -820,7 +819,7 @@ class TurnContext:
 
 
 def start_request(chat, text, *, opening_turn, memory_query):
-    role = 'glance' if chat.bg and chat.bg.is_glance else 'autonomy' if chat.turn.autonomy else 'peter'
+    role = 'glance' if chat.bg and chat.bg.is_glance else 'autonomy' if chat.turn.autonomy else CHAT_MODEL_SLOT
     cfg = chat.model_router.primary_config(chat, role)
     recent = getattr(chat, 'model_history_events', None) or chat.history
     return TurnContext(text, role=role, cfg=cfg, memory=chat.memory, history=chat.history,
@@ -947,7 +946,7 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
     req = request.runtime_required
     request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(
-        t['function']['name'] == 'jot_about_lan' for t in tool_schema or ())
+        t['function']['name'] == 'profile_edit' for t in tool_schema or ())
     # Regeneration replays persisted user rows even without a retry batch.
     replay = chat.turn.input_message_ids or chat.turn.regeneration_parent_message_id
     targets = req if request.can_capture_relationship or replay else request.auxiliary_context

@@ -3,17 +3,18 @@
 Peter reads the manifest when he decides to tidy; it is never injected into every request.
 The manifest reports facts, permissions, provenance and capacity, never a "mergeable" score.
 """
-from collections import Counter
-from copy import deepcopy
 import hashlib
 import json
 import re
 import uuid
+from collections import Counter
+from copy import deepcopy
 
 from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK
 from veil.brain.memory_tool_protocol import turn_provenance
 from veil.brain.relationship_base import paragraphs as _paragraphs
-from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
+from veil.brain.storage.primitives import json_fingerprint
+from veil.brain.storage.primitives import norm_text as _norm_text
 from veil.core.agent_types import UserError, identity_text, now, user_name
 
 EDIT_SECTIONS = ('facts', 'growth', 'relationship')
@@ -53,7 +54,7 @@ def _bytes(value):
     return len(str(value or '').encode('utf-8'))
 
 
-def _full_section(section, before_bytes, after_bytes, limit, tool='jot_about_lan'):
+def _full_section(section, before_bytes, after_bytes, limit, tool='profile_edit'):
     return (f'{section} is full: {before_bytes} of {limit} UTF-8 bytes used; this write would reach {after_bytes}. '
             f'Nothing was changed. The {section} limit is {limit} UTF-8 bytes; merge, shorten or retire existing text with {tool} first. Other sections are unaffected.')
 
@@ -371,7 +372,7 @@ class ProfileMaintenance:
 
     def profile_edit(self, args, *, approval_preview=False, approved_base=None):
         def refused(msg):
-            return msg, '被拒绝', 'jot_about_lan'
+            return msg, '被拒绝', 'profile_edit'
 
         if not isinstance(args, dict):
             return refused('arguments must be an object.')
@@ -402,7 +403,7 @@ class ProfileMaintenance:
             sources = list(dict.fromkeys(ref for op in ops for ref in op.get('sources', [])))
             self._commit_with_version('profile_edit', data, plan['data'], sources=sources)
             versions[section] = plan['data'][section]['updated_at']
-            return plan['message'], '成功', 'jot_about_lan'
+            return plan['message'], '成功', 'profile_edit'
 
     def _plan_edit(self, data, args, allow_protected):
         section, ops = args['section'], args['ops']

@@ -12,7 +12,11 @@ from uuid import uuid4
 from veil.core.agent_types import UserError, now
 from veil.paths import atomic_write_bytes
 from veil.tools.host_execution import decode_host_output, run_host_command
-from veil.tools.host_turn import current_execution_task, current_host_work, current_subagent_id
+from veil.tools.host_turn import (
+    current_execution_task,
+    current_host_work,
+    current_subagent_id,
+)
 from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES
 
 ACTIVE = ('running', 'stopping')
@@ -170,7 +174,7 @@ class HostJobs(JobRecords):
     def start(self, command, cwd, timeout, should_stop, *, detach=False, label=''):
         task = current_execution_task()
         if not task:
-            raise ValueError('Background execution needs an active owner chat task.')
+            raise ValueError('Background execution needs an active execution task.')
         if not cwd.is_dir():
             raise ValueError(f'Working directory is not a folder: {cwd}')
         job = 'host-' + uuid4().hex[:16]

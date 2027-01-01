@@ -1,17 +1,33 @@
 """Unified model transport: OpenAI-compatible, Gemini native generateContent, and optional image generation."""
 import base64
-from concurrent.futures import Future, wait
-from pathlib import Path
 import re
 import threading
+from concurrent.futures import Future, wait
+from pathlib import Path
 from types import SimpleNamespace
 
-from veil.core.agent_types import HISTORY_CLOCK_PREFIX, RequestNotSent, UserError
-from veil.core.facts import (
-    CacheUsage, is_deepseek_official, is_openai_official, minimum_output_tokens, parse_cache_usage,
-    response_tools, uses_official_responses,
+from veil.core.agent_types import (
+    CHAT_MODEL_SLOT,
+    HISTORY_CLOCK_PREFIX,
+    RequestNotSent,
+    UserError,
 )
-from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL, output_capacity, read_request_key, request_options_for
+from veil.core.facts import (
+    CacheUsage,
+    is_deepseek_official,
+    is_openai_official,
+    minimum_output_tokens,
+    parse_cache_usage,
+    response_tools,
+    uses_official_responses,
+)
+from veil.core.model_settings import (
+    PLAN_PROTOCOL,
+    PLAN_URL,
+    output_capacity,
+    read_request_key,
+    request_options_for,
+)
 
 MODEL_TIMEOUT_SECONDS = 180
 CONNECTION_KEEPALIVE_SECONDS = 90.0
@@ -536,7 +552,7 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
     def _call(messages, *, max_tokens=None, thinking=None, detail=False,
               tools=None, message_output=False, request_timeout=None, _provider=None, _purpose=None):
         raw_p = _provider if _provider is not None else cfg.provider
-        role = _purpose or 'peter'
+        role = _purpose or CHAT_MODEL_SLOT
         p, key, options = _snapshot(raw_p, role)
         duration = httpx.Timeout(timeout, read=None) if role == 'dream' else min(timeout, request_timeout or timeout)
         if p.get('protocol') == PLAN_PROTOCOL:
@@ -600,8 +616,14 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
 def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ratio=None, stopped=None, http_client=None):
     """Generate one image using the optional image_gen model; reserves and settles via Budget."""
     from dataclasses import replace
+
     import httpx
-    from veil.chat.attachment_utils import decode_image_data_uri, inspect_attachment, sniff_image
+
+    from veil.chat.attachment_utils import (
+        decode_image_data_uri,
+        inspect_attachment,
+        sniff_image,
+    )
     from veil.core.model_settings import SettingsError, request_config
 
     try:

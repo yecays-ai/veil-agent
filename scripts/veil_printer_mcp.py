@@ -2,10 +2,10 @@
 import base64
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
+from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 

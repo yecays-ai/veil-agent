@@ -1,23 +1,23 @@
 """Offline delivery, channel binding and per-turn isolation."""
 from __future__ import annotations
 
-from decimal import Decimal
-from pathlib import Path
-from types import SimpleNamespace
 import tempfile
 import threading
 import unittest
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.chat_fixture import _call, _text_message, tool_response, write_character
-from veil.chat import bubbles
 from veil.autonomy.autonomy import AutonomyController
 from veil.autonomy.glance import GlanceController
 from veil.autonomy.wake_recovery import PausedTasks
+from veil.chat import bubbles
 from veil.chat import delivery as chat_delivery
-from veil.chat.turn import TurnState
 from veil.chat.request_context import TurnContext
 from veil.chat.tool_turn import ToolTurn
+from veil.chat.turn import TurnState
 from veil.core.agent_types import RequestNotSent, SavedBubble, now
 from veil.core.budget import ActivityState, Budget
 from veil.core.veil_agent import Chat
@@ -201,8 +201,8 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertIs(chat.cfg, self.cfg)
 
     def test_headless_chat_without_hub(self):
-        from veil.tools.tools_agent import FilesystemTools
         from tests.file_tool_fixture import file_tool_options
+        from veil.tools.tools_agent import FilesystemTools
 
         files = FilesystemTools(self.root, self.cfg, self.store)
         (files.workspace / 'note.txt').write_text('secret-fact-42', encoding='utf-8')
@@ -444,10 +444,10 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
 
     def test_user_stop_halts_subsequent_tools_in_same_batch(self):
         """Setting user_stop during one tool in a batch prevents any later tool in the same batch from running."""
+        from tests.file_tool_fixture import file_tool_options
         from veil.chat import tool_dispatch as chat_dispatch
         from veil.core.agent_types import RequestFailed
         from veil.tools.tools_agent import FilesystemTools
-        from tests.file_tool_fixture import file_tool_options
 
         files = FilesystemTools(self.root, self.cfg, self.store)
         (files.workspace / 'note.txt').write_text('hello', encoding='utf-8')

@@ -1,20 +1,34 @@
 """Authorize and account for runtime spending."""
+import hashlib
+import json
+import threading
+import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
-import hashlib
-import json
 from pathlib import Path
-import threading
-import uuid
 
-from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent, UserError, format_cny, now
 from veil.core import budget_reporting
+from veil.core.agent_types import (
+    CHAT_MODEL_SLOT,
+    BudgetExceeded,
+    RequestFailed,
+    RequestNotSent,
+    UserError,
+    format_cny,
+    now,
+)
 from veil.core.facts import (
-    CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio, estimate_request_tokens,
-    image_tokens_for_provider, is_deepseek_official, native_token_limits, usage_status_for,
+    MIN_TOKEN_CALIBRATION_BYTES,
+    CacheUsage,
+    conservative_token_ratio,
+    estimate_request_tokens,
+    image_tokens_for_provider,
+    is_deepseek_official,
+    native_token_limits,
+    usage_status_for,
 )
 from veil.core.model_client import complete_reserved_request, invalid_payload
 from veil.core.model_settings import PLAN_PROTOCOL, billing_route_key
@@ -647,7 +661,7 @@ class Budget:
             highest = ratio if highest is None else max(highest, ratio)
         return highest
 
-    def request_model(self, cfg, model, messages, *, category, accounting, role='peter', **options):
+    def request_model(self, cfg, model, messages, *, category, accounting, role=CHAT_MODEL_SLOT, **options):
         _, window = native_token_limits(cfg.provider)
         tokens, in_tok = self.fit_request(cfg, cfg.max_output_tokens, messages=messages, tools=None, context_window=window)
         if tokens < 1:
@@ -656,7 +670,7 @@ class Budget:
         req_id, _ = self.reserve(cfg, estimated_input_tokens=in_tok, category=category, accounting=accounting)
         return self.dispatch_reserved_model(req_id, cfg, model, messages, accounting=accounting, role=role, **options)[0]
 
-    def dispatch_reserved_model(self, request_id, cfg, model, messages, *, accounting, role='peter', category=None,
+    def dispatch_reserved_model(self, request_id, cfg, model, messages, *, accounting, role=CHAT_MODEL_SLOT, category=None,
                                 input_bytes=None, accept_unknown_usage=True, **options):
         try:
             self.mark_dispatched(request_id)

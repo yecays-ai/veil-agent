@@ -6,7 +6,6 @@ import unittest
 
 import check_architecture_growth as arch
 
-
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BRAIN_DIR = ROOT / 'veil' / 'brain'
 STORAGE_DIR = BRAIN_DIR / 'storage'

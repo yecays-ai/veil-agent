@@ -11,6 +11,77 @@ from veil.tools.tool_access import LOCAL_TOOL_POLICIES, tool_policy
 
 
 class ToolNameTests(unittest.TestCase):
+    def test_renamed_tool_descriptions_load_edit_and_reset_old_files(self):
+        import tempfile
+        from pathlib import Path
+
+        from veil.prompts.tools import ToolText
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'tool.beg_lan.md').write_text('Owner instructions', encoding='utf-8')
+            text = ToolText(root)
+            self.assertEqual(text.all()['request_approval'], 'Owner instructions')
+            text.save('request_approval', 'Updated instructions')
+            self.assertEqual(text.all()['request_approval'], 'Updated instructions')
+            text.reset('request_approval')
+            self.assertNotIn('request_approval', text.all())
+
+    def test_capability_history_uses_my_log_in_model_requests_and_historical_receipts(self):
+        import tempfile
+        from contextlib import ExitStack
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from tests.chat_fixture import (
+            _call,
+            _model_script,
+            _text_message,
+            tool_response,
+            write_character,
+        )
+        from veil.core.capability_state import record_capability_change
+        from veil.prompts.tools import ToolText
+        from veil.tools.recorded_tools import recorded_target
+        from veil.tools.tools_agent import FilesystemTools, open_tool_services
+
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            root = Path(folder)
+            cfg = write_character(root, input_tokens=16384,
+                                  config='[tools]\nenabled = true\nmax_steps = 4\n[windows_interaction]\nenabled = true')
+            store = Store(root / 'data')
+            directory, *_ = open_tool_services(stack, FilesystemTools(root, cfg, store), None, None, None)
+            record_capability_change(store.root / 'test/capabilities.json', 'Fictional preview enabled.')
+            overrides = ToolText(root / 'overrides')
+            retired = {'patch_notes', 'capability_history'}
+            for name in retired:
+                overrides.save(name, 'Retired capability-only description.')
+            model, sent = _model_script(
+                tool_response([_call('patch_notes', {}, 'retired'),
+                               _call('my_log', {'view': 'capabilities'}, 'current')]),
+                _text_message('Done.'),
+            )
+            chat = Chat(cfg, store, Budget(store), model, tools=directory, output=lambda *_: None)
+            stack.callback(chat.mcp_services.close)
+            with patch('veil.chat.tool_schemas.prompts.tool_overrides', side_effect=overrides.all):
+                self.assertEqual(chat.send('What changed in your capabilities?'), 'Done.')
+            for _, offered in sent:
+                functions = {tool['function']['name']: tool['function'] for tool in offered}
+                self.assertTrue(retired.isdisjoint(functions))
+                self.assertTrue({'scout_apps', 'scout_icons', 'restore_icons', 'read_multiple_files',
+                                 'search_files', 'append_file'}.isdisjoint(functions))
+                log = functions['my_log']
+                self.assertIn('capabilities', log['parameters']['properties']['view']['enum'])
+                self.assertNotIn('Retired capability-only description.', log['description'])
+            replies = {message['tool_call_id']: message['content'] for message in sent[-1][0] if message['role'] == 'tool'}
+            self.assertIn('not offered', replies['retired'])
+            self.assertIn('Fictional preview enabled.', replies['current'])
+            for name in retired:
+                row = {'tool': name, 'path': 'capability_history'}
+                self.assertEqual(recorded_tool_name(row), 'my_log')
+                self.assertEqual(recorded_target(row, row['path']), '')
+                self.assertEqual(row['tool'], name)
+
     def test_retired_media_tool_is_not_offered_or_authorized(self):
         self.assertNotIn('windows_now_playing', LOCAL_TOOL_POLICIES)
         self.assertEqual(tool_policy('windows_now_playing'), 'deny')

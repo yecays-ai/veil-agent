@@ -1,11 +1,12 @@
 """Regression checks for the #662 Dream and library review."""
-from test_brain_writer import seed_memory
+import sqlite3
 from contextlib import closing
 from pathlib import Path
-import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
+
+from test_brain_writer import seed_memory
 
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory

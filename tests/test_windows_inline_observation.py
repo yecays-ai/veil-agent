@@ -44,9 +44,10 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         discovery = Mock()
         discovery.discover_applications.return_value = list(discovery_items)
         apps = {'notepad': {'app_id': 'notepad', 'label': 'Notepad', 'launch_path': NOTEPAD_PATH,
-                            'process_paths': (NOTEPAD_PATH.lower(),), 'actions': frozenset({'activate', 'minimize', 'restore', 'invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text'})}}
-        tools = WindowsInteractionTools(True, apps, backend=backend, platform_enabled=True,
+                            'process_paths': (NOTEPAD_PATH.lower(),), 'can_launch': True, 'can_interact': True, 'can_observe': True}}
+        tools = WindowsInteractionTools(True, backend=backend, platform_enabled=True,
                                         input_monitor=FakeInputMonitor(), discovery=discovery, observer=observer)
+        tools.discovered_applications.update(apps)
         observer.application_id_for, observer.candidate_for_window = tools.application_id_for, tools.candidate_for_window
         return tools, observer, backend, discovery, png
 
@@ -104,11 +105,11 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             self.assertEqual(state, '成功', listing)
             row = json.loads(listing.split('\n', 1)[1])['windows'][0]
             ids = {k: row[k] for k in ('app_id', 'window_id')}
-            result, state, _ = tools.invoke('herd_window', dict(ids, action='activate', observe='force'), owner_task=True)
+            result, state, _ = tools.invoke('herd_window', dict(ids, action='activate', observe='force'))
             self.assertEqual(state, '成功', result)
             frame = json.loads(result.split('\n', 1)[1])['observation']['screenshot_frame']
             click_args = dict(ids, action='visual_click', frame_id=frame['frame_id'], x=10, y=10)
-            result, state, _ = tools.invoke('poke_control', click_args, owner_task=True)
+            result, state, _ = tools.invoke('poke_control', click_args)
             self.assertNotEqual(state, '成功')
             self.assertIn('target changed', result)
             dispatched.assert_not_called()
@@ -145,7 +146,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             windows=[mini],
             controls=lambda w: [{'type': 'PaneControl', 'name': w['title']}],
         )
-        tools.applications['player'] = {'app_id': 'player', 'label': 'Player', 'launch_path': None,
+        tools.discovered_applications['player'] = {'app_id': 'player', 'label': 'Player', 'launch_path': None,
                                         'process_paths': (player_exe.lower(),),
                                         'actions': frozenset({'activate', 'invoke'})}
         backend.visual_click_target = lambda sel, fid, pt, _s: ((), pt, {'type': 'ButtonControl', 'name': 'Play', 'automation_id': '', 'ancestor_labels': ()})
@@ -163,7 +164,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             res1, st1, _ = tools.invoke('poke_control', {
                 'app_id': 'player', 'window_id': mini_wid, 'action': 'visual_click',
                 'frame_id': 'a' * 24, 'x': 10, 'y': 10, 'observe': 'force',
-            }, owner_task=True)
+            })
             self.assertEqual(st1, '成功', res1)
             d1 = json.loads(res1.split('\n', 1)[1])
             self.assertTrue(d1['after']['window_unavailable'])
@@ -174,7 +175,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             res2, st2, _ = tools.invoke('poke_control', {
                 'app_id': 'player', 'window_id': main_wid, 'action': 'visual_double_click',
                 'frame_id': 'a' * 24, 'x': 20, 'y': 20,
-            }, owner_task=True)
+            })
             self.assertEqual(st2, '成功', res2)
             d2 = json.loads(res2.split('\n', 1)[1])
             self.assertEqual(d2['after']['window']['title'], 'Track B')
@@ -191,7 +192,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             res3, st3, _ = tools.invoke('poke_control', {
                 'app_id': 'player', 'window_id': main_wid, 'action': 'visual_click',
                 'frame_id': 'a' * 24, 'x': 20, 'y': 20, 'observe': 'force',
-            }, owner_task=True)
+            })
             self.assertEqual(st3, '成功', res3)
             d3 = json.loads(res3.split('\n', 1)[1])
             self.assertNotIn('observation', d3)
@@ -202,7 +203,6 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         from contextlib import ExitStack
         from dataclasses import replace
 
-        from veil.tools.host_turn import HostWork, execution_task, host_work_scope
         from veil.tools.tools_agent import open_tool_services
         from veil.windows.windows_observer import WindowsToolResult
 
@@ -210,23 +210,24 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'characters/test').mkdir(parents=True)
-            (root / 'characters/test/windows-apps.toml').write_text(
-                f'[applications.notepad]\nlabel = "Notepad"\nlaunch_path = "{NOTEPAD_PATH.replace(chr(92), chr(92) * 2)}"\n'
-                f'process_paths = ["{NOTEPAD_PATH.replace(chr(92), chr(92) * 2)}"]\n'
-                'actions = ["activate", "minimize", "restore", "invoke", "select", "toggle", "expand", "collapse", "set_text"]\n',
-                encoding='utf-8',
-            )
             cfg = write_chat_character(
                 root, input_tokens=32768, persona='Persona',
-                config='[windows_observation]\nenabled = true\n[windows_interaction]\nenabled = true\napps_file = "windows-apps.toml"',
+                config='[windows_observation]\nenabled = true\n[windows_interaction]\nenabled = true',
             )
-            cfg = replace(cfg, tools={'enabled': True, 'max_steps': 5})
+            launcher = r'C:\Program Files\FixtureLaunch\StartEditor.exe'
+            cfg = replace(cfg, tools={'enabled': True, 'max_steps': 10})
             store, files = Store(root / 'data'), FilesystemTools(root, cfg, Store(root / 'data'))
             backend = FakeInteractionBackend()
-            backend.windows[0].update(foreground=False, state='visible')
-            backend.read_controls = lambda _sel, _stop: [{'control_id': CONTROL_ID, 'type': 'PaneControl', 'name': 'Mini'}]
-            backend.manage_window = lambda *_a: (backend.windows[0].update(foreground=True, state='visible, foreground'),
-                                                 {'confirmed': True, 'verification': 'foreground_window'})[1]
+            window = backend.windows.pop()
+            window['process_path'] = launcher
+            backend.read_controls = lambda _sel, _stop: [backend.control]
+            applied = {'type': 'ButtonControl', 'name': 'Apply', 'parent_type': 'PaneControl', 'ancestor_labels': ('Settings',)}
+
+            def launch(app, *_):
+                self.assertEqual(app['launch_path'], launcher)
+                backend.windows.append(window)
+
+            backend.start_application = Mock(side_effect=launch)
 
             def capture(sel, _stop):
                 img = WindowsToolResult(png)
@@ -234,8 +235,14 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                 return img
 
             backend.capture_window = capture
-            backend.visual_click_target = lambda _s, _f, pt, _st: ((), pt, {'type': 'ButtonControl', 'name': 'Play', 'automation_id': '', 'ancestor_labels': ()})
-            backend.apply_visual_input = lambda *_a, **_kw: backend.windows[0].update(title='Playing - Notepad')
+            backend.visual_click_target = lambda _s, _f, pt, _st: ((), pt, applied)
+
+            def apply_settings(selected, *_args, validate_control, **_kwargs):
+                validate_control(selected, applied)
+                window['title'] = 'Settings applied - Notepad'
+                backend.control.update(name='Pay', type='ButtonControl', patterns=['invoke'], details=('Total $88',))
+
+            backend.apply_visual_input = apply_settings
             stack = ExitStack()
             self.addCleanup(stack.close)
             from types import SimpleNamespace
@@ -245,30 +252,68 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                  patch('veil.tools.tools_agent.WindowsInteractionBackend', return_value=backend), \
                  patch('veil.windows.windows_interaction.DesktopInputMonitor', return_value=FakeInputMonitor()):
                 directory, windows, interaction, _ = open_tool_services(stack, files, None, None, None)
+            interaction.discovery.discover_raw_candidates = lambda: [
+                {'name': 'Local Editor', 'target': launcher, 'args': '', 'source': 'start_menu'}]
+            interaction.discovery.backend.file_exists = lambda path: path == launcher
+            interaction.discovery.backend.resolve_executable = lambda path: path
             seen = []
 
             def model(messages, **kwargs):
                 seen.append(list(messages))
-                if len(seen) == 1:
-                    return tool_response([_call('open_app', {'app_id': 'notepad', 'observe': 'force'}, 'c1')]), 100, 20, 0, 'stop'
-                if len(seen) == 2:
-                    tool_text = next(m['content'] for m in messages if m.get('role') == 'tool')
-                    data = json.loads(tool_text[tool_text.index('{'):tool_text.rindex('}') + 1])
-                    fid = data['observation']['screenshot_frame']['frame_id']
-                    return tool_response([_call('poke_control', {
-                        'app_id': 'notepad', 'window_id': data['window_id'], 'action': 'visual_click',
-                        'frame_id': fid, 'x': 10, 'y': 10,
-                    }, 'c2')]), 120, 20, 0, 'stop'
-                tool_texts = [m['content'] for m in messages if m.get('role') == 'tool']
-                self.assertIn('Playing - Notepad', tool_texts[-1])
-                return _text_message('Done.'), 130, 10, 0, 'stop'
+                available = {spec['function']['name'] for spec in kwargs.get('tools') or ()}
+                receipts = [m['content'] for m in messages if m.get('role') == 'tool']
+                frame = {}
+                if receipts and '{' in receipts[-1]:
+                    text = receipts[-1]
+                    frame = json.loads(text[text.index('{'):text.rindex('}') + 1])
+                turn = len(seen)
+                if turn == 1:
+                    name, args = 'scout_desktop', {'view': 'apps'}
+                elif turn == 2:
+                    name, args = 'open_app', {'app_id': frame['applications'][0]['app_id'], 'observe': 'force'}
+                elif turn == 3:
+                    screenshot = frame['observation']['screenshot_frame']
+                    name = 'poke_control'
+                    args = {key: frame[key] for key in ('app_id', 'window_id')}
+                    args.update(action='visual_click', frame_id=screenshot['frame_id'], x=10, y=10, observe='force')
+                elif turn == 4:
+                    self.assertIn('Settings applied - Notepad', receipts[-1])
+                    control, = frame['observation']['controls']
+                    name = 'poke_control'
+                    args = {key: frame[key] for key in ('app_id', 'window_id')}
+                    args.update(action='invoke', control_id=control['control_id'])
+                elif turn == 5:
+                    self.assertIn('not approve', receipts[-1])
+                    name = 'scribble'
+                    args = {'path': 'drawing.svg', 'content': '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>'}
+                elif turn == 6:
+                    name, args = 'read_notes', {'path': 'drawing.svg'}
+                elif turn == 7:
+                    self.assertIn('<circle cx="10" cy="10" r="8"/>', receipts[-1])
+                    name, args = 'scribble', {'path': 'drawing.svg', 'operation': 'edit',
+                                             'edits': [{'oldText': 'r="8"', 'newText': 'r="6"'}]}
+                elif turn == 8:
+                    name, args = 'read_notes', {'path': 'drawing.svg'}
+                else:
+                    self.assertIn('<circle cx="10" cy="10" r="6"/>', receipts[-1])
+                    return _text_message('Done.'), 130, 10, 0, 'stop'
+                self.assertIn(name, available, f'model step {turn}')
+                return tool_response([_call(name, args, f'c{turn}')]), 120, 20, 0, 'stop'
 
-            chat = Chat(cfg, store, Budget(store), model, tools=directory, files=files, output=lambda _: None)
+            approval = Mock(return_value='n')
+            chat = Chat(cfg, store, Budget(store), model, tools=directory, files=files, approval=approval, output=lambda _: None)
             self.addCleanup(chat.mcp_services.close)
-            with execution_task('e2e-task'), host_work_scope(HostWork('test', 'play')):
-                self.assertEqual(chat.send('Play in Notepad'), 'Done.')
-            self.assertEqual(len(seen), 3)
-            images = [p['image_url']['url'] for m in seen[1] if m.get('role') == 'user' and isinstance(m.get('content'), list)
+            self.assertEqual(chat.send('Open the local editor, apply display settings, ask before payment, and save an SVG drawing'), 'Done.')
+            self.assertEqual(len(seen), 9)
+            approval.assert_called_once()
+            self.assertIn('Total $88', approval.call_args.args[0])
+            self.assertEqual(backend.actions, [])
+            backend.start_application.assert_called_once()
+            reopened = FilesystemTools(root, cfg, Store(root / 'data'))
+            drawing, state, _ = reopened.invoke('read_notes', {'path': 'drawing.svg'})
+            self.assertEqual(state, '成功')
+            self.assertIn('<circle cx="10" cy="10" r="6"/>', drawing)
+            images = [p['image_url']['url'] for m in seen[2] if m.get('role') == 'user' and isinstance(m.get('content'), list)
                       for p in m['content'] if p.get('type') == 'image_url']
             self.assertEqual(images, [png])
             self.assertNotIn(png, str(store.read('test/tools.jsonl')))
@@ -402,7 +447,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
 
     def test_launch_only_app_returns_no_observation_and_bad_mode_never_dispatches(self):
         tools, observer, backend, _, _ = self._setup_pair()
-        tools.applications['notepad']['can_observe'] = False
+        tools.discovered_applications['notepad']['can_observe'] = False
         observer.invoke = Mock(side_effect=AssertionError('launch-only app must not be read'))
         res, state, _ = tools.invoke('open_app', {'app_id': 'notepad', 'observe': 'force'})
         self.assertEqual(state, '成功', res)

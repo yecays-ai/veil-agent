@@ -11,7 +11,8 @@ import threading
 from datetime import datetime, timedelta
 
 from veil import prompts
-from veil.brain.consolidation_state import load_experience_settings as load_settings, load_state
+from veil.brain.consolidation_state import load_experience_settings as load_settings
+from veil.brain.consolidation_state import load_state
 from veil.brain.content_safety import contains_secret
 from veil.brain.learned_evidence import chat_unchanged_since, message_version
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
@@ -21,7 +22,11 @@ from veil.brain.storage.primitives import (
     json_fingerprint,
     load_json_dict,
 )
-from veil.core.agent_types import character_chat_text, is_shared_chat_message, message_id_for
+from veil.core.agent_types import (
+    character_chat_text,
+    is_shared_chat_message,
+    message_id_for,
+)
 
 __all__ = [
     'BACKFILL', 'ExperienceMemory', 'chat_source_guard', 'chat_source_version',
@@ -219,7 +224,10 @@ class ExperienceMemory:
         if not self.enabled() or self.memory is None or not self.settings['recent_days']:
             return None
         try:
-            from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS, bookends
+            from veil.brain.recall.recall_rotation import (
+                MEMORY_READ_PAGE_CHARS,
+                bookends,
+            )
             now = self._now()
             cutoff = now - timedelta(days=self.settings['recent_days'])
             budget = int(self.settings['recent_chars'])

@@ -1,5 +1,6 @@
 """Browser-driven contract for the actual React composer and its preload RPCs."""
 from test_chat_send_ui import open_renderer
+
 from tests.renderer_fixture import RendererTestCase
 
 

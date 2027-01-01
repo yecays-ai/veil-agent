@@ -3,10 +3,10 @@
 import argparse
 import hashlib
 import json
-from collections import defaultdict
-from pathlib import Path
 import sys
 import unittest
+from collections import defaultdict
+from pathlib import Path
 
 # Balancing only, module seconds from Windows PR runs 53043846986 and 53042385710; never a test allowlist.
 WEIGHTS = {

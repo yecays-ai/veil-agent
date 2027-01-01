@@ -1,21 +1,21 @@
 """Tests for P4 Brain APIs, P5 strictly read-only health engine, and expanded diagnostics."""
+import hashlib
+import json
+import sqlite3
 from contextlib import closing, contextmanager
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from datetime import datetime
-from urllib.request import Request, urlopen
 from unittest.mock import Mock, patch
-import hashlib
-import json
-import sqlite3
+from urllib.request import Request, urlopen
 
-from veil.brain.recall import recall_reports
 from veil.brain import brain_health, brain_p4_api
+from veil.brain.recall import recall_reports
 from veil.brain.storage import brain_read
-from veil.system import request_snapshots
 from veil.server import web_agent
+from veil.system import request_snapshots
 
 
 def create_report_fixture_schema(conn):
@@ -311,6 +311,7 @@ class P4P5BrainRoutesTest(TestCase):
 
     def test_library_search_reaches_visible_full_event_not_a_retired_story(self):
         from urllib.parse import urlencode
+
         from veil.brain.storage.brain_migrate import index_library_text
 
         def found(text, status='active'):

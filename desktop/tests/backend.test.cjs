@@ -7,7 +7,6 @@ const path = require('node:path');
 const http = require('node:http');
 const vm = require('node:vm');
 const { readEndpoint, connect, validRoot, launchArgs, availableRoles, waitForEndpointRemoval } = require('../backend.cjs');
-const { allowedChatRequest } = require('../api-allowlist.cjs');
 const { createScreenPopHost, screenPopURL } = require('../screen-pop-host.cjs');
 const { createVoiceWake } = require('../voice-wake.cjs');
 
@@ -306,60 +305,7 @@ test('missing Agent installation fails before invoking a launcher', async () => 
   await assert.rejects(connect('relative', () => { throw new Error('must not launch'); }), /setup.bat/);
 });
 
-test('Peter page API is allowed for the main and detached window', async () => {
-  const allowed = allowedChatRequest;
-  assert.equal(allowed('/api/peter-page', 'GET'), true);
-  assert.equal(allowed('/api/peter-page', 'POST'), true);
-  assert.equal(allowed('/api/peter-page?x=1', 'GET'), false);
-  for (const view of ['peter', 'my-profile']) {
-    assert.equal(allowed('/api/chat/together', 'GET', view), true);
-    assert.equal(allowed('/api/chat/together', 'POST', view), false);
-  }
-  for (const action of ['relationship_state','block','remark','signature','pat_text','pat'])
-    assert.equal(allowed('/api/message/action', 'POST', 'peter', { action }), true);
-  for (const action of ['react','favorite','delete','recall','card_receive','create_transfer'])
-    assert.equal(allowed('/api/message/action', 'POST', 'peter', { action }), false);
-  assert.equal(allowed('/api/message/action', 'POST', 'activity', { action: 'pat' }), false);
-  assert.equal(allowed('/api/pending-approvals', 'GET'), true);
-  assert.equal(allowed('/api/pending-approvals', 'POST'), true);
-  assert.equal(allowed('/api/instructions', 'GET'), true);
-  assert.equal(allowed('/api/instructions', 'POST'), true);
-  assert.equal(allowed('/api/instructions?x=1', 'GET'), false);
-  assert.equal(allowed('/api/request-snapshots', 'GET'), true);
-  assert.equal(allowed('/api/request-snapshots?limit=12', 'GET'), true);
-  assert.equal(allowed('/api/request-snapshots?x=1', 'GET'), false);
-  assert.equal(allowed('/api/request-snapshot?id=abc', 'GET'), true);
-  assert.equal(allowed('/api/request-snapshot?message_id=abc', 'GET'), true);
-  assert.equal(allowed('/api/request-snapshot?x=1', 'GET'), false);
-  assert.equal(allowed('/api/not-peter', 'GET'), false);
-  assert.equal(allowed('/api/memory/library?id=mem_fixture', 'GET', 'memory'), true);
-  assert.equal(allowed('/api/memory/library?id=mem_fixture', 'GET', 'activity'), false);
-  assert.equal(allowed('/api/memory/library?id=../invalid', 'GET', 'memory'), false);
-  assert.equal(allowed('/api/health', 'GET'), true);
-  assert.equal(allowed('/api/health', 'GET', 'chat'), false);
-  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET'), true);
-  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET', 'chat'), true);
-  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET', 'memory'), false);
-  assert.equal(allowed('/api/chat/search?kind=media&sender=assistant', 'GET', 'activity'), false);
-  assert.equal(allowed('/api/chat/search?kind=invalid', 'GET'), false);
-  assert.equal(allowed('/api/chat/search?sender=invalid', 'GET'), false);
-  assert.equal(allowed('/api/events?after=0&context=none', 'GET', 'activity'), true);
-  assert.equal(allowed('/api/events?after=0&context=voice', 'GET', 'context'), false);
-  assert.equal(allowed('/api/events?context=voice&after=0', 'GET'), false);
-  assert.equal(allowed('/api/events?after=0&context=full', 'GET'), false);
-  assert.equal(allowed('/api/events?after=0&context=none&compact=1', 'GET'), false);
-  assert.equal(allowed('/api/events?after=0', 'GET', 'unknown-window'), false);
-  assert.equal(allowed('/api/mcp?retry=1', 'GET', 'mcp'), true);
-  assert.equal(allowed('/api/mcp?retry=1', 'GET', 'more'), false);
-  assert.equal(allowed('/api/diagnostics/memory-review', 'GET', 'diagnostics'), false);
-  assert.equal(allowed('/api/diagnostics/memory-review', 'POST', 'brain-health'), false);
-  assert.equal(allowed('/api/diagnostics/verify-tool', 'POST', 'brain-health'), false);
-  assert.equal(allowed('/api/brain/health?format=markdown', 'GET', 'brain-health'), true);
-  assert.equal(allowed('/api/brain/health?format=html', 'GET', 'brain-health'), false);
-  assert.equal(allowed('/api/brain/health/scan', 'POST', 'brain-home'), true);
-  assert.equal(allowed('/api/brain/health/scan', 'POST', 'activity'), false);
-});
-test('chat IPC scopes memory and maintenance actions to their supported windows', async () => {
+test('trusted desktop pages forward only their permitted backend operations', async () => {
   const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
   const start = source.indexOf("ipcMain.handle('chat:request'");
   const end = source.indexOf("ipcMain.handle('chat:copy-text'", start);
@@ -367,9 +313,10 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
   let handler;
   const forwarded = [];
   const context = {
-    URL, AbortSignal, allowedChatRequest, roleSwitching: false,
+    URL, AbortSignal, roleSwitching: false,
     ipcMain: { handle: (_name, fn) => { handler = fn; } },
     detachedViewFromEvent: event => event.view,
+    allowedDetachedRequest: require('../api-allowlist.cjs').allowedDetachedRequest,
     fromChatPage: event => event.trusted,
     agentEndpoint: { url: 'http://127.0.0.1:1234/?t=fixture-token', origin: 'http://127.0.0.1:1234' },
     fetch: async (url, options) => {
@@ -379,64 +326,27 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
   };
   vm.createContext(context);
   vm.runInContext(source.slice(start, end), context);
-  for (const view of [null, 'chat', 'memory', 'workspace-events']) {
-    for (const [route, body] of [
-      ['/api/memory/library?q=fictional&status=all', null],
-      ['/api/memory/read?id=fictional&offset=0', null],
-      ['/api/memory/events', null], ['/api/memory/event?id=fictional', null],
-      ['/api/memory/event/split', { id: 'event', stage_ids: ['stage'] }],
-      ['/api/memory/event/move', { id: 'stage', to: 'event' }],
-      ['/api/memory/restore-version', { id: 'memory', index: 0 }],
-      ['/api/memory/lock', { id: 'memory', locked: true }],
-    ]) assert.equal((await handler({ view, trusted: true }, route, body)).status, 200);
+  for (const view of [null, 'chat', 'peter', 'my-profile', 'brain-cognition']) {
+    const event = { trusted: true, view };
+    const route = '/api/character-page';
+    assert.equal((await handler(event, view === 'brain-cognition' ? route + '?view=cognition' : route)).status, 200);
+    assert.equal((await handler(event, route, { action: 'load_response_directive' })).status, 200);
   }
-  assert.equal((await handler({ view: 'diagnostics', trusted: true }, '/api/diagnostics/overview', {})).status, 403);
-  const diagnostics = { view: 'diagnostics', trusted: true };
-  assert.equal((await handler(diagnostics, '/api/diagnostics/links')).status, 403);
-  for (const retired of ['handoff', 'verify-tool', 'memory-review'])
-    assert.equal((await handler(diagnostics, '/api/diagnostics/' + retired, {})).status, 403);
-  for (const route of [
-    '/api/diagnostics/overview?failures=1',
-    '/api/diagnostics/overview?failures=1&hours=24',
-    '/api/diagnostics/trace?request_id=r&run_id=w&call_id=c',
-    '/api/diagnostics/trace?call_id=c',
-    '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&hours=72',
-    '/api/diagnostics/report?scope=overview&failures=1&hours=72',
-  ]) assert.equal((await handler(diagnostics, route)).status, 200);
-  for (const route of [
-    '/api/diagnostics/overview?failures=0',
-    '/api/diagnostics/overview?failures=1&hours=1000',
-    '/api/diagnostics/overview?failures=1&failures=1',
-    '/api/diagnostics/overview?hours=24',
-    '/api/diagnostics/trace',
-    '/api/diagnostics/trace?request_id=r&request_id=other',
-    '/api/diagnostics/trace?request_id=r&run_id=',
-    '/api/diagnostics/trace?request_id=r&call_id=%2F',
-    '/api/diagnostics/trace?request_id=r&extra=x',
-    '/api/diagnostics/issues?failures=1&hours=72',
-    '/api/diagnostics/report?scope=overview&failures=0',
-    '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&extra=x',
-  ]) assert.equal((await handler(diagnostics, route)).status, 403);
-  assert.equal(forwarded[0].options.headers['X-Token'], 'fixture-token');
-  const count = forwarded.length;
-  for (const view of [null, 'chat', 'memory', 'workspace-events', 'context']) {
-    for (const [route, body] of [
-      ['/api/memory/panel', null], ['/api/memory/catalog', null],
-      ['/api/memory/archived', { id: '' }], ['/api/recall-judge', { enabled: true }],
-    ]) assert.equal((await handler({ view, trusted: true }, route, body)).status, 403);
+  assert.equal((await handler({trusted:true}, '/api/new-route')).status, 200);
+  assert.equal(forwarded[8].url, context.agentEndpoint.origin + '/api/character-page?view=cognition');
+  assert.equal(forwarded[9].options.method, 'POST');
+  assert.equal(forwarded[9].options.headers['X-Token'], 'fixture-token');
+  assert.equal((await handler({}, '/api/character-page')).status, 403);
+  const ledger = { trusted: true, view: 'bookkeeping' };
+  assert.equal((await handler(ledger, '/api/wallet')).status, 200);
+  for (const route of ['/api/approve', '/api/exit', '/api/memory/delete']) {
+    assert.equal((await handler(ledger, route, { fixture: true })).status, 403);
   }
-  for (const route of ['/api/memory/not-a-route', '/api/memory/read?id=fixture&offset=bad',
-    '/api/memory/library?limit=bad', '/api/memory/events?id=V01']) {
-    assert.equal((await handler({ view: 'memory', trusted: true }, route)).status, 403);
-  }
-  assert.equal((await handler({ view: 'context', trusted: true }, '/api/memory/event/move', { id: 's', to: 'e' })).status, 403);
-  assert.equal((await handler({ trusted: false }, '/api/memory/read?id=m')).status, 403);
-  assert.equal(forwarded.length, count);
-  context.roleSwitching = true;
-  assert.equal((await handler({ trusted: true }, '/api/health')).status, 409);
-  context.roleSwitching = false; context.agentEndpoint = null;
-  assert.equal((await handler({ trusted: true }, '/api/health')).status, 503);
-  assert.equal(forwarded.length, count);
+  assert.equal((await handler({ trusted: true, view: 'peter' }, '/api/character-page?view=cognition')).status, 403);
+  for (const path of ['https://example.invalid/api/', '//example.invalid/api/', '/api/../media/test'])
+    assert.equal((await handler({trusted:true}, path)).status, 403);
+  assert.equal((await handler({trusted:true}, '/api/diagnostics/trace?request_id=r&run_id=w&call_id=c')).status, 200);
+  assert.equal(forwarded.length, 13);
 });
 
 test('a detached button opens the correct target in its own window or in the main window', () => {
@@ -476,7 +386,8 @@ test('desktop chat and composing requests carry the same authenticated origin', 
   const origin = 'http://127.0.0.1:12345', headers = [];
   let handle;
   vm.runInNewContext(source.slice(start,end), {ipcMain:{handle:(_name,fn)=>{handle=fn}},
-    detachedViewFromEvent:()=>null,fromChatPage:()=>true,allowedChatRequest:()=>true,
+    detachedViewFromEvent:()=>null,fromChatPage:()=>true,
+    allowedDetachedRequest:require('../api-allowlist.cjs').allowedDetachedRequest,
     agentEndpoint:{origin,url:origin+'/?t=fixture'},roleSwitching:false,URL,AbortSignal,
     fetch:async(_url,opts)=>{headers.push(opts.headers);return {ok:true,status:200,json:async()=>({})}}});
   for (const endpoint of ['/api/send','/api/composing']) await handle({},endpoint,{fixture:true});

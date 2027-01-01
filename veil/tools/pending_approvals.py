@@ -478,25 +478,25 @@ def request_screen_share(chat, args):
 def request(chat, args):
     pending = chat.pending_approvals
     if not isinstance(args, dict):
-        return 'Give kind, summary and reason.', '被拒绝', 'beg_lan'
+        return 'Give kind, summary and reason.', '被拒绝', 'request_approval'
     kind = args.get('kind')
     summary = ' '.join(str(args.get('summary') or '').split())[:200]
     reason = ' '.join(str(args.get('reason') or '').split())[:200]
     if kind not in ('budget', 'action', 'extra_wake', 'enable') or not summary or not reason:
-        return 'Choose budget, action, extra_wake or enable, with summary and reason.', '被拒绝', 'beg_lan'
+        return 'Choose budget, action, extra_wake or enable, with summary and reason.', '被拒绝', 'request_approval'
     activity = args.get('activity') or 'autonomy'
     if activity not in ('autonomy', 'glance', 'chat'):
-        return 'activity must be autonomy, glance or chat.', '被拒绝', 'beg_lan'
+        return 'activity must be autonomy, glance or chat.', '被拒绝', 'request_approval'
     run_id = (chat.bg.run_id if getattr(chat, 'bg', None) else '') or ''
     try:
         if kind == 'budget':
             try:
                 amount = Decimal(str(args.get('amount_cny')))
             except (ArithmeticError, ValueError):
-                return 'amount_cny must be a number for a budget request.', '被拒绝', 'beg_lan'
+                return 'amount_cny must be a number for a budget request.', '被拒绝', 'request_approval'
             from veil.core.budget import MAX_RUN_BUDGET_REQUEST
             if not amount.is_finite() or not Decimal(0) < amount <= MAX_RUN_BUDGET_REQUEST:
-                return f'amount_cny must be greater than 0 and at most {MAX_RUN_BUDGET_REQUEST}.', '被拒绝', 'beg_lan'
+                return f'amount_cny must be greater than 0 and at most {MAX_RUN_BUDGET_REQUEST}.', '被拒绝', 'request_approval'
             labels = {'autonomy': '自主活动', 'glance': '瞄一眼', 'chat': '聊天'}
             item = pending.add(f'预算申请：{summary}（¥{format_cny(amount)}，放行给{labels[activity]}）。理由：{reason}',
                                run_id, kind='budget', amount_cny=str(amount), target={'activity': activity})
@@ -507,7 +507,7 @@ def request(chat, args):
                 service_id = setting.removeprefix('mcp:')
                 label = f'「{service_id}」' if chat.mcp_services.can_enable(service_id) else None
             if not label:
-                return 'Choose glance, autonomy, or an available disabled MCP service.', '被拒绝', 'beg_lan'
+                return 'Choose glance, autonomy, or an available disabled MCP service.', '被拒绝', 'request_approval'
             item = pending.add(f'开启{label}并保持开启。理由：{reason}', run_id, kind=kind, target={'setting': setting})
         elif kind == 'extra_wake':
             item = pending.add(f'今天多醒一次。理由：{reason}', run_id, kind=kind, dedupe_key=kind)
@@ -515,9 +515,9 @@ def request(chat, args):
             item = pending.add(f'动作申请：{summary}。理由：{reason}', run_id, kind='action',
                                scope={'op': 'deferred_action', 'summary': summary})
     except UserError as exc:
-        return f'The request could not be recorded: {exc}', '出错', 'beg_lan'
+        return f'The request could not be recorded: {exc}', '出错', 'request_approval'
     if item is None:
-        return 'The request could not be recorded.', '出错', 'beg_lan'
+        return 'The request could not be recorded.', '出错', 'request_approval'
     if item['status'] != 'pending':
         return f'Today’s extra wake request was already {item["status"]}.', '成功', summary
     return 'Request submitted to the user’s pending decisions.', '成功', summary

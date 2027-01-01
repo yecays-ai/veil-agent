@@ -4,11 +4,11 @@ import os
 import tempfile
 import threading
 import unittest
-from veil.core.capability_state import capability_record, record_capability_change
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from veil.core.capability_state import capability_record, record_capability_change
 from veil.core.veil_agent import Store, UserError
 from veil.tools.tools_agent import FilesystemTools
 
@@ -107,6 +107,7 @@ class CapabilityTransactionTests(unittest.TestCase):
 
     def test_utc_entry_reads_as_local_time(self):
         import time
+
         from veil.core.capability_state import local_stamp
         if not hasattr(time, 'tzset'):
             self.skipTest('time zone switching needs tzset')

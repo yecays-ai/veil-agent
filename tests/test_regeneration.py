@@ -1,9 +1,9 @@
-from tests.chat_fixture import write_character
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
+from tests.chat_fixture import write_character
 from veil.chat import processing
 from veil.core.veil_agent import Budget, Chat, Store, UserError
 

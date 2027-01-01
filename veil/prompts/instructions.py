@@ -1,8 +1,8 @@
 """Read and edit registered instructions and live tool descriptions."""
 from datetime import datetime
 
-from veil.core.agent_types import UserError
 from veil import prompts
+from veil.core.agent_types import UserError
 from veil.prompts import registry
 
 TOOL_ID_PREFIX = 'tool.'

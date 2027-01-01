@@ -1,33 +1,34 @@
 """MCP access, side effects and durable tool receipts."""
 from __future__ import annotations
 
-from tests.chat_fixture import _call, write_character
-from tests.timeline_support import historical_user_receipt
-
 import base64
 import json
-from pathlib import Path
-from types import SimpleNamespace
 import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
+from tests.chat_fixture import _call, write_character
+from tests.timeline_support import historical_user_receipt
 from veil.chat.chat_search import search_tool_history
 from veil.core.agent_types import now
 from veil.core.budget import Budget
-from veil.system.ledger_recovery import Store
 from veil.core.facts import ToolHistory, tool_arguments_hash
 from veil.integrations.mcp_services import MCPServices
 from veil.integrations.qq_adapter import QQAdapter
 from veil.integrations.qq_social import Social
 from veil.system.diagnostics import recent_issues
+from veil.system.ledger_recovery import Store
 from veil.tools.subagents import Subagents, _build_subagent_tools
 from veil.tools.tool_access import ToolDirectory
 from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_facts
 from veil.tools.tool_facts import (
-    classify_tool_fact_row, record_tool_activity, replay_receipt,
-    side_effect_receipts, tool_fact_rows,
+    classify_tool_fact_row,
+    record_tool_activity,
+    replay_receipt,
+    side_effect_receipts,
+    tool_fact_rows,
 )
-
 
 _PNG_1X1 = base64.b64decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII='

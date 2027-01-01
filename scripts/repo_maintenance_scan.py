@@ -1,16 +1,16 @@
 """Run the small, reviewed deep-scan set and write structured findings."""
 
 import argparse
-from collections import Counter, defaultdict
-from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import sys
 import time
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote
 

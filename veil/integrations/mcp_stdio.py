@@ -1,15 +1,15 @@
 """Synchronous access to a single official MCP SDK stdio session."""
 import asyncio
-from concurrent.futures import Future, wait
-from contextlib import suppress
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import Future, wait
+from contextlib import suppress
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from veil.brain.content_safety import resource_location
@@ -50,7 +50,11 @@ def _mcp_result_value(text, blocks, *, browser_capture=False):
               for block in blocks
               if getattr(block, 'type', None) == 'image' and isinstance(getattr(block, 'data', None), str)]
     if images:
-        from veil.chat.attachment_utils import CapturePayload, CaptureToolResult, decode_image_data_uri
+        from veil.chat.attachment_utils import (
+            CapturePayload,
+            CaptureToolResult,
+            decode_image_data_uri,
+        )
         payloads = ()
         if browser_capture and (decoded := decode_image_data_uri(images[0])):
             suffix, raw = decoded

@@ -5,8 +5,8 @@ from veil.brain.content_safety import safe_tool_activity_detail
 from veil.brain.memory_tool_protocol import NATIVE_TOOLS
 from veil.core.agent_types import UserError
 from veil.core.facts import ToolHistory, queued_delivery
+from veil.tools.recorded_tools import recorded_target, recorded_tool_name
 from veil.tools.tool_facts import tool_call_outcome, tool_display_state
-from veil.tools.recorded_tools import recorded_tool_name, recorded_target
 
 
 def _current_deliveries(chat, snapshot):

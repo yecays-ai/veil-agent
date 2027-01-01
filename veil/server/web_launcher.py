@@ -1,19 +1,20 @@
 """Short-lived launcher for the detached local web chat service."""
-from veil.core.agent_types import UserError, identity_text
-import ctypes
 import argparse
+import ctypes
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import time
 from ctypes import wintypes
+from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
+
+from veil.core.agent_types import UserError, identity_text
+from veil.paths import PROJECT_ROOT as ROOT
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
-from veil.paths import PROJECT_ROOT as ROOT
 ENDPOINT = ROOT / 'data' / 'web_service.json'
 STARTUP_ERROR = ROOT / 'data' / 'web_service_error.txt'
 FAILED = identity_text('{character_name} 网页服务没有启动。请检查安装状态后重新双击 start-desktop.vbs。', None)

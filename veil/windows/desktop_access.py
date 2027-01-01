@@ -1,11 +1,10 @@
 """One process-wide gate and thin pywin32 helpers for Windows desktop state."""
-from contextlib import contextmanager
 import os
-from pathlib import Path
 import stat
 import threading
 import weakref
-
+from contextlib import contextmanager
+from pathlib import Path
 
 _DESKTOP_LOCK = threading.RLock()
 DWMWA_CLOAKED = 14
@@ -96,6 +95,7 @@ def enumerate_top_level_windows():
     """Visible top-level windows in z-order (front to back), from Win32 only."""
     import ctypes
     from ctypes import wintypes
+
     import win32con
     import win32gui
 

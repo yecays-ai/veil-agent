@@ -129,15 +129,15 @@ class ToolFirstDreamTests(unittest.TestCase):
                         'close_event': True,
                         'edit_reason': 'Found the umbrella at the cafe per chat:u2.',
                     }),
-                    ('c6', 'jot_about_lan', {
+                    ('c6', 'profile_edit', {
                         'section': 'facts',
                         'ops': [{'op': 'add', 'text': 'Prefers quiet weekend mornings.', 'sources': ['chat:u1']}],
                     }),
-                    ('c7', 'jot_about_lan', {
+                    ('c7', 'profile_edit', {
                         'section': 'relationship',
                         'ops': [{'op': 'add', 'text': 'Keep Sunday mornings unhurried.', 'status': 'confirmed', 'sources': ['chat:u1']}],
                     }),
-                    ('c8', 'jot_about_lan', {
+                    ('c8', 'profile_edit', {
                         'section': 'growth',
                         'ops': [{'op': 'add', 'text': 'Solo sketching helped me slow down.', 'sources': ['memory:' + primary]}],
                     }),
@@ -167,7 +167,7 @@ class ToolFirstDreamTests(unittest.TestCase):
         # Only Dream-scoped generic tools are exposed (no live chat / host / screen tools).
         self.assertTrue(seen_tools)
         self.assertTrue(seen_tools[0] <= DREAM_TOOLS)
-        self.assertTrue({'recall', 'read_memory', 'memory_timeline', 'hold', 'trace_mem', 'profile_sheet', 'jot_about_lan', 'dig_back', 'thought'} <= seen_tools[0])
+        self.assertTrue({'recall', 'read_memory', 'memory_timeline', 'hold', 'trace_mem', 'profile_sheet', 'profile_edit', 'dig_back', 'thought'} <= seen_tools[0])
         self.assertNotIn('bubble_up', seen_tools[0])
         self.assertNotIn('shell', seen_tools[0])
 
@@ -195,7 +195,7 @@ class ToolFirstDreamTests(unittest.TestCase):
 
         # Real changes and note are recorded in the run log.
         changed_tools = [c['tool'] for c in out['changes']]
-        self.assertEqual(changed_tools, ['trace_mem', 'trace_mem', 'jot_about_lan', 'jot_about_lan', 'jot_about_lan', 'thought'])
+        self.assertEqual(changed_tools, ['trace_mem', 'trace_mem', 'profile_edit', 'profile_edit', 'profile_edit', 'thought'])
         self.assertIn('Merged walk memories', out['note'])
         self.assertEqual(cons.recent_runs(1)[0]['changes'], out['changes'])
 
@@ -222,10 +222,10 @@ class ToolFirstDreamTests(unittest.TestCase):
                 return _tool_msg([
                     ('c1', 'trace_mem', {'bucket_id': mid, 'content': 'Try editing locked memory', 'edit_reason': 'test'}),
                     ('c2', 'trace_mem', {'bucket_id': mid, 'close_event': True, 'edit_reason': 'test'}),
-                    ('c3', 'jot_about_lan', {'section': 'relationship', 'ops': [{'op': 'replace', 'id': 'rel-lock', 'text': 'Overwrite locked rule'}]}),
-                    ('c4', 'jot_about_lan', {'section': 'facts', 'ops': [{'op': 'add', 'text': 'Fake fact', 'sources': ['chat:does-not-exist']}]}),
-                    ('c5', 'jot_about_lan', {'section': 'growth', 'ops': [{'op': 'add', 'text': 'Fake growth', 'sources': ['memory:does-not-exist']}]}),
-                    ('c6', 'jot_about_lan', {'section': 'relationship', 'ops': [{'op': 'add', 'text': 'Unbacked agreement', 'status': 'confirmed', 'sources': ['chat:does-not-exist']}]}),
+                    ('c3', 'profile_edit', {'section': 'relationship', 'ops': [{'op': 'replace', 'id': 'rel-lock', 'text': 'Overwrite locked rule'}]}),
+                    ('c4', 'profile_edit', {'section': 'facts', 'ops': [{'op': 'add', 'text': 'Fake fact', 'sources': ['chat:does-not-exist']}]}),
+                    ('c5', 'profile_edit', {'section': 'growth', 'ops': [{'op': 'add', 'text': 'Fake growth', 'sources': ['memory:does-not-exist']}]}),
+                    ('c6', 'profile_edit', {'section': 'relationship', 'ops': [{'op': 'add', 'text': 'Unbacked agreement', 'status': 'confirmed', 'sources': ['chat:does-not-exist']}]}),
                 ]), 200, 60, 0, 'tool_calls'
             for msg in messages:
                 if msg.get('role') == 'tool':
@@ -262,7 +262,7 @@ class ToolFirstDreamTests(unittest.TestCase):
                 return _tool_msg([('sheet', 'profile_sheet', {'section': 'facts'})]), 100, 10, 0, 'tool_calls'
             if messages[-1].get('tool_call_id') == 'sheet':
                 chat.profile.save_section('facts', 'I prefer roses.')
-                return _tool_msg([('edit', 'jot_about_lan', {'section': 'facts', 'ops': [
+                return _tool_msg([('edit', 'profile_edit', {'section': 'facts', 'ops': [
                     {'op': 'add', 'text': 'She likes orchids.'}]})]), 100, 10, 0, 'tool_calls'
             receipts.append(messages[-1]['content'])
             return _text_msg('Done.'), 100, 10, 0, 'stop'

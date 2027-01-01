@@ -255,11 +255,13 @@ class LifeRecordsTest(unittest.TestCase):
             history = json.loads(records.invoke(dict(action='history', id=edited['id']))[0])
             self.assertEqual((edited['created_by'], history[0]['date'], history[0]['title']),
                              ('user', private['date'], 'Lan diary'))
-            with self.assertRaises(ValueError): records.delete(private['id'],'Peter')
+            with self.assertRaises(ValueError):
+                records.delete(private['id'],'Peter')
             # Ticket 427: plans are calendar records now; Peter creates and converts them here.
             self.assertEqual(records.write({'kind':'plan','title':'Duplicate plan'},'Peter')['kind'],'plan')
             self.assertEqual(records.write({'id':private['id'],'kind':'plan'},'Peter')['kind'],'plan')
-            with self.assertRaises(ValueError): records.write({'kind':'event','title':'Bad date','date':'2026-02-31'},'Lan')
+            with self.assertRaises(ValueError):
+                records.write({'kind':'event','title':'Bad date','date':'2026-02-31'},'Lan')
             peter_note=records.write({'kind':'note','title':'Peter note'},'Peter')
             self.assertEqual(records.write({'id':peter_note['id'],'kind':'plan'},'Peter')['kind'],'plan')
             self.assertEqual(stored_records(records)[1]['title'],'Lan diary')
@@ -278,8 +280,10 @@ class LifeRecordsTest(unittest.TestCase):
                 again = records.write({'id': todo['id'], 'state': 'completed'}, 'Peter')
             self.assertTrue(again['completed_at'].startswith('2099-01-01'))
             self.assertEqual(effective(again, '2099-01-01')['state'], 'completed')
-            with self.assertRaises(ValueError): records.write({'kind':'event','title':'x','repeat':'daily'},'Lan')
-            with self.assertRaises(ValueError): records.write({'kind':'diary','title':'new diary'},'Lan')
+            with self.assertRaises(ValueError):
+                records.write({'kind':'event','title':'x','repeat':'daily'},'Lan')
+            with self.assertRaises(ValueError):
+                records.write({'kind':'diary','title':'new diary'},'Lan')
             # Ticket 385: moods moved to the two daily slots; a record no longer takes one, old text is kept.
             event=records.write({'kind':'event','title':'Out','mood':'😊','date':'2026-11-03'},'Peter')
             self.assertEqual(event['mood'],'')
@@ -297,12 +301,14 @@ class LifeRecordsTest(unittest.TestCase):
                 db.execute('INSERT INTO archived_diary VALUES (?,?)', ('old', json.dumps({'title': 'Old diary'})))
             self.assertEqual(stored_records(records), [])
             self.assertEqual(json.loads(records.invoke({'action':'list'})[0]),[])
-            with self.assertRaises(ValueError): records.write({'id':'old','title':'changed'},'Peter')
+            with self.assertRaises(ValueError):
+                records.write({'id':'old','title':'changed'},'Peter')
             with records.transaction() as db:
                 archived = db.execute("SELECT body FROM archived_diary WHERE id='old'").fetchone()
                 self.assertEqual(json.loads(archived[0])['title'], 'Old diary')
             note=records.write({'kind':'note','title':'Visible','owner':'共同'},'Lan')
-            with self.assertRaises(ValueError): records.write({'id':note['id'],'kind':'diary'},'Lan')
+            with self.assertRaises(ValueError):
+                records.write({'id':note['id'],'kind':'diary'},'Lan')
             self.assertEqual([r['title'] for r in json.loads(records.invoke({'action':'list'})[0])],['Visible'])
 
     def test_life_list_filters_and_peter_can_delete_only_own_plan_and_deadline(self):
@@ -333,7 +339,10 @@ class LifeRecordsTest(unittest.TestCase):
             with records.transaction() as db:
                 saved = db.execute('SELECT body FROM deleted').fetchone()[0]
             self.assertIn('Typo',saved)
-            with self.assertRaises(ValueError): records.delete(plan['id'])
-            with self.assertRaises(ValueError): records.delete('missing')
+            with self.assertRaises(ValueError):
+                records.delete(plan['id'])
+            with self.assertRaises(ValueError):
+                records.delete('missing')
 
-if __name__ == '__main__': unittest.main()
+if __name__ == '__main__':
+    unittest.main()
