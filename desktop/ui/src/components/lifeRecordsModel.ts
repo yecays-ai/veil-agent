@@ -69,6 +69,7 @@ export type Row = {
   state: string;
   repeat?: string;
   occurrence_day?: string | null;
+  exceptions?: Record<string, Partial<Row>>;
   interval_days?: number;
   created_by?: string;
   owner?: string;
@@ -142,15 +143,15 @@ export const lifeCard = { backgroundColor: "var(--veil-surface)", border: "1px s
 export const recurring = (row: Row) => row.repeat === "daily" || row.repeat === "weekly";
 export const due = (row: Row, day: string, check?: unknown) =>
   !!row.interval_days && row.date <= day && dayDifference(day, row.date) % row.interval_days === 0 &&
-  (!row.created_at || day >= row.created_at.slice(0, 10) || !!check || row.occurrence_day === day || row.date === day);
+  (row.kind === "event" ? row.exceptions?.[day]?.state !== "cancelled" && row.state !== "cancelled" : !row.created_at || day >= row.created_at.slice(0, 10) || !!check || row.occurrence_day === day || row.date === day);
 
 export function todoDone(row: Row, check?: DayCheck) {
-  return (recurring(row) ? check?.state : row.state) === "completed";
+  return (row.kind === "note" && recurring(row) ? check?.state : row.state) === "completed";
 }
 
-export function todoCanToggle(row: Row, selected: string) {
+export function todoCanToggle(row: Row, selected: string, current: string) {
   return !row.read_only && !["expired", "cancelled"].includes(row.state) &&
-    (!recurring(row) || selected === row.occurrence_day);
+    (!recurring(row) || (row.state !== "paused" && selected <= current && due(row, selected)));
 }
 
 export function recordTarget(row: Row) {
@@ -188,7 +189,7 @@ export function selectLifeRows(
   dayChecks: Record<string, DayCheck> = {},
 ) {
   const byDate = (r: Row) =>
-    r.date === selected ||
+    (r.kind === "event" && recurring(r) ? due(r, selected) : r.date === selected) ||
     r.kind === "sticky" ||
     (r.kind === "plan" && r.state === "active") ||
     (r.kind === "deadline" && r.state === "active") ||

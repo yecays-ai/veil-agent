@@ -20,6 +20,7 @@ from veil.brain.recall.recall_budget import (
     protected_recent_tokens,
     split,
     tokens_for,
+    without_recalled_notes,
 )
 from veil.brain.storage.brain_authority import Sidecar
 from veil.core.veil_agent import Store, estimate_message_tokens
@@ -32,6 +33,11 @@ LONG_PARAGRAPHS = [
 
 
 class BudgetArithmeticTests(unittest.TestCase):
+    def test_matching_revision_does_not_mean_the_full_note_was_shown(self):
+        note = dict(id='a', revision='same', body='morning and evening', line='full note')
+        hit = dict(id='a', revision='same', text='morning', partial=True, limit=0)
+        self.assertEqual(without_recalled_notes('Notes\nfull note', [note], [hit]), 'Notes\nfull note')
+
     def test_the_token_estimate_matches_the_request_builder(self):
         text = '一段中文和三 English words'
         self.assertEqual(estimate_message_tokens([{'role': 'system', 'content': text}], 0.4),

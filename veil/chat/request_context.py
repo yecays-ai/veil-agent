@@ -7,7 +7,11 @@ from dataclasses import replace
 from datetime import datetime
 
 from veil import interaction, prompts
-from veil.brain.recall.recall_budget import protected_recent_tokens, reading_tools
+from veil.brain.recall.recall_budget import (
+    protected_recent_tokens,
+    reading_tools,
+    tokens_for,
+)
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.relationship_base import build as build_relationship_base
 from veil.brain.relationship_base import message as relationship_message
@@ -549,13 +553,12 @@ class TurnContext:
                 calibration=self.calibration, read_tools=self.read_tools)
             budget = getattr(self.memory, 'last_memory_budget', {}) or {}
             history_allowance, auxiliary_allowance = budget.get('history_allowance'), budget.get('auxiliary_allowance')
+            self.dedup_experience(self.auxiliary_context, allowance=auxiliary_allowance)
         fit_messages(self.history, 0, history_count, lambda: self.bound() > self.limit,
                      cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens,
                      history_allowance=history_allowance, auxiliary_allowance=auxiliary_allowance,
                      auxiliary=self.auxiliary_context, search_evidence=search_evidence)
         self._label_recall()
-        if self.defer_recall:
-            self.dedup_experience(self.runtime_required)
         def fmt_usage(comps, pos):
             parts = [f'{n}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
                      for n, items in comps]
@@ -614,10 +617,13 @@ class TurnContext:
         messages.insert(len(messages) if index is None else index, block)
         return block
 
-    def dedup_experience(self, messages, *, insert_at=None):
+    def dedup_experience(self, messages, *, insert_at=None, allowance=None):
         if not self.experience_entries:
             return
-        content, prev = self.memory.without_recalled_notes(self.experience_original['content'], self.experience_entries), self.experience_message
+        prev = self.experience_message
+        content = self.memory.without_recalled_notes(
+            self.experience_original['content'], self.experience_entries,
+            fits=lambda text: allowance is None or tokens_for(text, self.calibration) <= allowance)
         if (idx := next((i for i, row in enumerate(messages) if row is prev), insert_at)) is None:
             return
         if messages[idx] is prev:
@@ -881,7 +887,8 @@ def _runtime_facts(chat, request, stamp, system_event, events):
     if not chat.turn.autonomy and request.role != 'glance':
         tasks, life = chat.long_tasks, chat.life_records
         try:
-            blocks.append(state_brief(list(tasks.read_all().values()), tasks.history(MAX_FINISHED),
+            active = tasks.read_all()
+            blocks.append(state_brief(list(active.values()), tasks.history(MAX_FINISHED, current=active),
                                       reference=stamp, cfg=cfg, **life.context(stamp[:10])))
         except (OSError, ValueError, UserError, KeyError, TypeError):
             blocks.append('Some life data could not be read. Missing entries are unknown.')
@@ -933,7 +940,8 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
         except UserError:
             pass
     request.work_checkpoint = work_cp
-    request.add(request.auxiliary_context, ('work_checkpoint', work_cp), ('background', request.background_message),
+    request.add(request.auxiliary_context, ('memory.experience', request.experience_message),
+                ('work_checkpoint', work_cp), ('background', request.background_message),
                 ('recall_candidates', message_actions.recall_context(chat) if tool_schema else None),
                 ('virtual_cards', virtual_cards.virtual_card_context(chat) if tool_schema else None),
                 ('recent_experiences', recent_experience_context(
@@ -944,7 +952,7 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
         request.add(request.auxiliary_context, ('followups', followups.pending_context(chat)),
                     ('life.links', followup_context.linked_context(chat)))
     req = request.runtime_required
-    request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
+    request.add(req, ('memory.heart', request.heart_message))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(
         t['function']['name'] == 'profile_edit' for t in tool_schema or ())
     # Regeneration replays persisted user rows even without a retry batch.

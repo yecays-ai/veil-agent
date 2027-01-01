@@ -22,12 +22,12 @@ from veil.core.url_requests import NoRedirect
 from veil.paths import atomic_write_bytes
 from veil.tools.tool_access import STICKER_MANAGEMENT_ACTIONS, sticker_write_requested
 
-NAME_MAX, PACK_NAME_MAX, MAX_PACKS, MAX_PER_PACK = 10, 30, 60, 500
+MAX_STICKERS = 30_000
 MAX_IMAGE_BYTES, MAX_SVG_BYTES = 2 * 1024 * 1024, 40 * 1024
-MAX_URL_CHARS, DOWNLOAD_TIMEOUT, DOWNLOAD_DEADLINE = 2000, 10, 15
+DOWNLOAD_TIMEOUT, DOWNLOAD_DEADLINE = 10, 15
 DOWNLOAD_WORKERS, MAX_REDIRECTS, MAX_NAMES_LISTED = 6, 3, 300
 FILE_RE = re.compile(r'^[0-9a-f]{32}\.(?:png|jpg|gif|webp|svg)$')
-MARKER_RE = re.compile(r'^\[表情包：([^\[\]/\n]{1,%d})/([^\[\]\n]{1,%d})\]' % (PACK_NAME_MAX, NAME_MAX))
+MARKER_RE = re.compile(r'^\[表情包：([^\[\]/\n]+)/([^\[\]\n]+)\]')
 MIME_BY_SUFFIX = {'png': 'image/png', 'jpg': 'image/jpeg', 'gif': 'image/gif', 'webp': 'image/webp', 'svg': 'image/svg+xml'}
 _UNSAFE_SVG = re.compile(r'<\s*(?:script|foreignobject|iframe|object|embed)|\son\w+\s*=|javascript:|'
                          r'(?:href|src)\s*=\s*["\']?\s*(?!#|data:image/)', re.I)
@@ -45,8 +45,8 @@ def marker(pack_name, name):
     return f'[表情包：{pack_name}/{name}]'
 
 
-def clean_name(value, limit=NAME_MAX):
-    return re.sub(r'\s+', ' ', re.sub(r'[\x00-\x1f\x7f\[\]/\\]', ' ', value)).strip()[:limit].strip() if isinstance(value, str) else ''
+def clean_name(value):
+    return re.sub(r'\s+', ' ', re.sub(r'[\x00-\x1f\x7f\[\]/\\]', ' ', value)).strip() if isinstance(value, str) else ''
 
 
 def check_svg(text):
@@ -107,7 +107,7 @@ def parse_sticker_text(text):
                 parsed = urllib.parse.urlsplit(url)
             except ValueError:
                 parsed = None
-            if not parsed or len(url) > MAX_URL_CHARS or parsed.scheme not in ('http', 'https'):
+            if not parsed or parsed.scheme not in ('http', 'https'):
                 skipped.append(line[:120])
             elif url not in seen:
                 seen.add(url)
@@ -322,7 +322,7 @@ class StickerLibrary:
         cand, n = name, 2
         while cand.casefold() in taken:
             suffix = f' {n}'
-            cand, n = name[:NAME_MAX - len(suffix)] + suffix, n + 1
+            cand, n = name + suffix, n + 1
         return cand
 
     def snapshot(self):
@@ -336,14 +336,12 @@ class StickerLibrary:
 
     @staticmethod
     def _new_pack(data, name, by):
-        if len(data['packs']) >= MAX_PACKS:
-            raise StickerError(f'At most {MAX_PACKS} packs.')
         pack = {'id': secrets.token_hex(8), 'name': name, 'stickers': [], 'by': by}
         data['packs'].append(pack)
         return pack
 
     def add_pack(self, name, *, by='user'):
-        if not (name := clean_name(name, PACK_NAME_MAX)):
+        if not (name := clean_name(name)):
             raise StickerError('Give the pack a name.')
         with self.lock:
             data = self._load()
@@ -362,7 +360,7 @@ class StickerLibrary:
             packs.insert(ids.index(target_id), packs.pop(ids.index(pack_id)))
 
     def rename_pack(self, pack_id, name, *, by=None):
-        if not (name := clean_name(name, PACK_NAME_MAX)):
+        if not (name := clean_name(name)):
             raise StickerError('Give the pack a name.')
         with self._edit() as data:
             pack, other = self._pack(data, pack_id), self._pack(data, name)
@@ -406,11 +404,11 @@ class StickerLibrary:
             if pack is None:
                 if not create_pack:
                     raise StickerError('That pack does not exist.')
-                if not (label := clean_name(pack_ref, PACK_NAME_MAX)):
+                if not (label := clean_name(pack_ref)):
                     raise StickerError('Give the pack a name.')
                 pack = self._pack(data, label) or self._new_pack(data, label, by)
-            if len(pack['stickers']) >= MAX_PER_PACK:
-                raise StickerError(f'A pack holds at most {MAX_PER_PACK} stickers.')
+            if sum(len(p['stickers']) for p in data['packs']) >= MAX_STICKERS:
+                raise StickerError(f'The library holds at most {MAX_STICKERS} stickers.')
             file_name = secrets.token_hex(16) + '.' + suffix
             self.files.mkdir(parents=True, exist_ok=True)
             (self.files / file_name).write_bytes(raw)
@@ -549,15 +547,15 @@ def tool_schema(library):
             'To add, supply pack, a short sticker name in add, and svg or Lab file. New pack names create packs. '
             'Rename/delete only your own stickers, or packs you made containing only yours. Past messages stay.'),
         'parameters': {'type': 'object', 'properties': {
-            'pack': {'type': 'string', 'maxLength': PACK_NAME_MAX}, 'look': {'type': 'string', 'maxLength': NAME_MAX},
+            'pack': {'type': 'string'}, 'look': {'type': 'string'},
             'offset': {'type': 'integer', 'minimum': 0},
-            'rename': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'Your sticker’s current name.'},
-            'delete': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'Your sticker to remove.'},
-            'name': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'New name for rename.'},
-            'rename_pack': {'type': 'string', 'maxLength': PACK_NAME_MAX, 'description': 'New name for your pack.'},
+            'rename': {'type': 'string', 'description': 'Your sticker’s current name.'},
+            'delete': {'type': 'string', 'description': 'Your sticker to remove.'},
+            'name': {'type': 'string', 'description': 'New name for rename.'},
+            'rename_pack': {'type': 'string', 'description': 'New name for your pack.'},
             'delete_pack': {'type': 'boolean', 'enum': [True], 'description': 'Remove your pack.'},
-            'add': {'type': 'string', 'maxLength': NAME_MAX}, 'svg': {'type': 'string', 'maxLength': MAX_SVG_BYTES},
-            'file': {'type': 'string', 'maxLength': 240},
+            'add': {'type': 'string'}, 'svg': {'type': 'string', 'maxLength': MAX_SVG_BYTES},
+            'file': {'type': 'string'},
         }, 'required': ['pack'], 'additionalProperties': False}}}
 
 
@@ -576,7 +574,7 @@ def _manage(library, pack_ref, args, action, author):
     with library.lock:
         if action == 'rename_pack':
             library.rename_pack(pack_ref, args[action], by=author)
-            return f'Renamed pack to "{clean_name(args[action], PACK_NAME_MAX)}".'
+            return f'Renamed pack to "{clean_name(args[action])}".'
         if action == 'delete_pack':
             if args[action] is not True:
                 raise StickerError('Use delete_pack: true to remove a pack.')

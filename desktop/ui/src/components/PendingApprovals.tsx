@@ -11,7 +11,6 @@ export type Approval = {
   decided_at?: string;
   expires_at?: string;
   amount_cny?: string;
-  target?: { screen_share?: boolean };
 };
 
 const when = (s?: string | null) => formatShortTime(s || undefined);
@@ -93,7 +92,7 @@ export function usePendingApprovals(enabled: boolean, notify: boolean) {
     try {
       const { items } = await api<{ items: Approval[] }>("/api/pending-approvals");
       if (seq !== approvalSequence.current) return;
-      const pending = items.filter((item) => item.status === "pending" && !item.target?.screen_share);
+      const pending = items.filter((item) => item.status === "pending");
       const fresh = pending.filter((item) => !seenApprovals.current.has(item.id));
       if (notify && primed.current && fresh.length && !document.hasFocus()) {
         void window.veilDesktop.notifyApproval?.(fresh[0]);

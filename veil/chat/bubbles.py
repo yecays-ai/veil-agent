@@ -81,7 +81,7 @@ def _validate_bubble(captures, args, allowed):
             raise ValueError('bubble_up text must be a string.')
     elif not isinstance(args.get('text'), str) or not args['text'].strip():
         raise ValueError('bubble_up requires non-empty text (or sticker/capture_ref).')
-    if 'file' in args and (not isinstance(args['file'], str) or not args['file'].strip() or len(args['file']) > 240):
+    if 'file' in args and (not isinstance(args['file'], str) or not args['file'].strip()):
         raise ValueError('bubble_up file must be one Lab-relative path.')
     return capture_payload
 

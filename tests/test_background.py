@@ -55,18 +55,17 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(current=current, recent=recent):
                 self.assertEqual(self.pick(current, recent), expected)
 
-    def test_at_most_three_items_and_the_character_limit(self):
+    def test_matching_passages_share_the_character_budget(self):
         library = '\n\n'.join(f'Paragraph {i} about pizza.' for i in range(6))
         _, retrievable = split_background(library)
         chosen, _ = select_background(retrievable, 'pizza', '')
-        self.assertEqual(len(chosen), LIMITS['items'])
+        self.assertEqual(len(chosen), 6)
         long = {'index': 1, 'text': ('A sentence about pizza. ' * 100).strip(), 'keywords': ['pizza']}
         chunks, skipped = chunk_paragraph(long)
         self.assertGreater(len(chunks), 1)
         self.assertTrue(all(len(chunk['text']) <= LIMITS['chunk'] for chunk in chunks))
         self.assertEqual(skipped, 0)
         chosen, _ = select_background([long], 'pizza', '')
-        self.assertLessEqual(len(chosen), LIMITS['chunks_per_paragraph'])
         self.assertLessEqual(sum(len(item['chunk']['text']) for item in chosen), LIMITS['characters'])
 
 

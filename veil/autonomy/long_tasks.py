@@ -24,19 +24,19 @@ MAX_PROGRESS_ITEMS = 40
 
 TASK_UPDATE_TOOL = local_tool(
     'quest_update',
-    'Create with title + goal. Update or focus by task_id. '
+    'Create with title + goal. Update or focus by task_id. Set status=active to reopen completed work. '
     'Completion needs progress_update evidence. Task text grants no permissions.',
     {
         'action': {'type': 'string', 'enum': ['create', 'update', 'focus']},
         'task_id': {'type': 'string'},
         'thought_id': {'type': 'string'},
-        'title': {'type': 'string', 'minLength': 1, 'maxLength': 120},
-        'goal': {'type': 'string', 'minLength': 1, 'maxLength': 2000},
+        'title': {'type': 'string', 'minLength': 1},
+        'goal': {'type': 'string', 'minLength': 1},
         'status': {'type': 'string', 'enum': list(TASK_STATUS)},
-        'progress_update': {'type': 'string', 'minLength': 1, 'maxLength': 500,
+        'progress_update': {'type': 'string', 'minLength': 1,
                             'description': 'Result and evidence (paths or IDs).'},
-        'next_step': {'type': 'string', 'maxLength': 500},
-        'waiting_for': {'type': 'string', 'maxLength': 500},
+        'next_step': {'type': 'string'},
+        'waiting_for': {'type': 'string'},
     },
     required=['action'],
 )
@@ -187,7 +187,7 @@ class LongTaskStore:
             task = next(reversed(tasks.values()), None)
             action = args.get('action')
             if args.keys() <= DIRECTORY_KEYS and (action == 'current' or (action == 'history' and (owner or wake_id))):
-                rows = tasks if action == 'current' else {row['task_id']: row for row in self.history()}
+                rows = tasks if action == 'current' else {row['task_id']: row for row in self.history(current=tasks)}
                 return directory_page(args, 'tasks', list(reversed(rows)), rows.get, ('task_id', 'title', 'status', 'updated_at', 'thought_id'))
             if args.get('action') == 'detail' and args.keys() <= DIRECTORY_KEYS | {'task_id'}:
                 if len(tasks) > 1 and 'task_id' not in args:
@@ -262,15 +262,13 @@ class LongTaskStore:
             raise ValueError('invalid long task edit')
         with self.store.mutex:
             tasks = self.read_all()
-            task = tasks.get(task_id)
-            if not task or task['task_id'] != task_id or task['status'] == 'completed':
-                raise ValueError('long task is no longer editable')
+            task = self._editable(tasks, task_id, body.get('state'))
             revision = task.get('edit_revision', 0)
             if body.get('expected_revision') not in (None, revision):
                 raise ValueError('任务内容已更新，请重新打开后再保存。')
             if 'title' in body or 'content' in body:
                 title, goal = body.get('title', task['title']), body.get('content', task['goal'])
-                if not self._valid_text(title, 120) or not self._valid_text(goal, 2000):
+                if not self._valid_text(title) or not self._valid_text(goal):
                     raise ValueError('invalid long task title or goal')
                 task.update(title=title.strip(), goal=goal.strip())
             if 'state' in body:
@@ -283,14 +281,24 @@ class LongTaskStore:
             return task
 
     @staticmethod
-    def _valid_text(value, limit):
-        return isinstance(value, str) and 0 < len(value.strip()) <= limit
+    def _valid_text(value):
+        return isinstance(value, str) and bool(value.strip())
 
-    def _apply_progress(self, task, status, progress):
+    def _editable(self, tasks, key, status):
+        if key in tasks and tasks[key]['status'] != 'completed':
+            return tasks[key]
+        if key and status == 'active' and (task := self.find(key)) and task['status'] == 'completed':
+            return task
+        raise ValueError('This active task does not exist. Reopen completed work with status=active.')
+
+    def _apply_progress(self, task, status, progress, stamp=None):
         if status is not None and status not in TASK_STATUS:
             raise ValueError('The task status is invalid. Choose active, paused, blocked, or completed.')
-        if progress is not None and (not isinstance(progress, str) or not progress.strip() or len(progress) > 500):
-            raise ValueError('Progress must include a concise, confirmed result and its evidence, within the 500-character limit.')
+        if progress is not None and not self._valid_text(progress):
+            raise ValueError('Progress must include a concise, confirmed result and its evidence.')
+        if task['status'] == 'completed' and status == 'active':
+            self._apply_progress(task, None, task.get('completion_evidence') or None, task['updated_at'])
+            task['completion_evidence'] = ''
         if status == 'completed':
             task['completion_evidence'] = progress.strip() if progress else '用户手动标记完成。'
         elif progress:
@@ -303,7 +311,7 @@ class LongTaskStore:
                 oldest = items.pop(0)
                 if not rows or rows[0].get('number') != number:
                     self.store.append(path, {'task_id': task['task_id'], 'title': task['title'], 'number': number, **oldest})
-            items.append({'time': now(), 'text': progress.strip()})
+            items.append({'time': stamp or now(), 'text': progress.strip()})
         if status is not None:
             task['status'] = status
             if status != 'paused':
@@ -318,32 +326,27 @@ class LongTaskStore:
                     'status': 'active', 'progress': [], 'next_step': '', 'waiting_for': '',
                     'completion_evidence': '', 'created_at': now()}
         else:
-            task = tasks.get(args.get('task_id'))
-            if not task or task['task_id'] != args.get('task_id'):
-                raise ValueError('The current task does not exist or the task ID does not match.')
+            task = self._editable(tasks, args.get('task_id'), args.get('status'))
             if task.get('pause_revision') is not None:
                 raise ValueError('The user paused this task. Resume it in the task panel before continuing.')
-            if task['status'] == 'completed':
-                raise ValueError('This task is complete. Create a new task for further work.')
         if 'thought_id' in args:
             idea = args['thought_id']
             if not isinstance(idea, str) or len(idea) > 80:
                 raise ValueError('Use a thought ID or an empty string.')
             task['thought_id'] = idea.strip()
         previous_definition = (task.get('title'), task.get('goal'))
-        for key, limit in (('title', 120), ('goal', 2000)):
+        for key in ('title', 'goal'):
             if creating or key in args:
                 value = args.get(key)
-                if not self._valid_text(value, limit):
-                    raise ValueError(f'{key} must contain 1–{limit} characters.')
+                if not self._valid_text(value):
+                    raise ValueError(f'{key} must contain text.')
                 task[key] = value.strip()
         progress, status = args.get('progress_update'), args.get('status')
-        if status == 'completed':
-            if not progress:
-                raise ValueError('To mark the task complete, include verifiable final-result evidence in this progress_update.')
+        if status == 'completed' and not progress:
+            raise ValueError('To mark the task complete, include verifiable final-result evidence in this progress_update.')
         for key in args.keys() & {'next_step', 'waiting_for'}:
-            if not isinstance(args[key], str) or len(args[key]) > 500:
-                raise ValueError(f'{key} must be 500 characters or fewer.')
+            if not isinstance(args[key], str):
+                raise ValueError(f'{key} must be text.')
             task[key] = args[key].strip()
         previous_status = task['status']
         self._apply_progress(task, status, progress)
@@ -391,10 +394,11 @@ class LongTaskStore:
                 snapshots[task_id] = row
         return snapshots
 
-    def history(self, limit=None):
+    def history(self, limit=None, *, current=None):
         """Keep the latest snapshot of each archived task, in archive order."""
         path = f'{self.character_id}/long-task-history.jsonl'
-        current = self.read_all()
+        if current is None:
+            current = self.read_all()
         if limit is None:
             return [row for key, row in self._latest_tasks(self.store.read_incremental(path)).items() if key not in current]
         scan = limit

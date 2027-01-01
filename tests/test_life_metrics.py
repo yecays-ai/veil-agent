@@ -55,6 +55,11 @@ class MetricsGatewayTests(unittest.TestCase):
         self.admin('metrics_settings', enabled=['sleep'], care=True)
         self.admin('care', op='create', goal_minutes=goal_minutes, nights=nights, time=time)
 
+    def test_long_sleep_agreement_waits_for_actual_nights(self):
+        self.agree(nights=90)
+        self.assertEqual(self.rule()['nights'], 90)
+        self.assertFalse(self.rule().get('short_due'))
+
     def rule(self):
         return self.admin('metrics_info')['rule']
 

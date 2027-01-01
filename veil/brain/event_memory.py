@@ -99,7 +99,7 @@ def _new_event(stage, title):
     eid = 'e-' + when.strftime('%Y%m%d') + '-' + hashlib.sha1(f'{stage["stage_id"]}|{title}'.encode('utf-8')).hexdigest()[:6]
     return {
         'event_id': eid,
-        'title': (title or event_title(stage['text']) or 'Event')[:100],
+        'title': (title or event_title(stage['text']) or 'Event'),
         'status': 'open', 'story': None,
         'first_at': stage['at'], 'last_at': stage['at'],
         'first_saved_at': stage.get('saved_at'), 'last_saved_at': stage.get('saved_at'),
@@ -143,7 +143,7 @@ class EventMemory:
         with BrainRead(self.db_path) as reader:
             row = brain_read.memory_edit_guards(reader.connection, [mid]).get(mid)
             body = effective_memory_body(reader.connection, mid, row['body'], archived=row['bucket'] == 'archive') if row else None
-        state = 'unknown' if mid in self.memory.replacing_ids else event_edit_state(row, event)
+        state = 'unknown' if mid in self.memory.replacing_ids else event_edit_state(row)
         return state, body
 
     # --- read side ---
@@ -344,7 +344,7 @@ class EventMemory:
         if event_id and existing.get('event_id') != event_id:
             raise ProjectionLocked('This stage moved to another experience. Read the timeline before editing.')
         event = self.event(existing.get('event_id')) or {}
-        interpretation = ' '.join(interpretation.split())[:300]
+        interpretation = ' '.join(interpretation.split())
         changed = bool(interpretation and existing.get('interpretation') != interpretation)
 
         if not event or is_retired(event) or not self.visible(event):
@@ -415,7 +415,7 @@ class EventMemory:
         if related_memory_id:
             stage['related_memory_id'] = related_memory_id
         if interpretation:
-            stage['interpretation'] = ' '.join(interpretation.split())[:300]
+            stage['interpretation'] = ' '.join(interpretation.split())
 
         current = before = None
         committed = seed = ()
@@ -427,14 +427,14 @@ class EventMemory:
                 raise ValueError('unknown event')
             state, before = self._projection(current)
             if state:
-                raise ProjectionLocked('This experience is locked or edited on the memory page; nothing was changed.')
+                raise ProjectionLocked('This experience is locked; nothing was changed.')
             event = reopened(current)
         elif memory_id:
             with BrainRead(self.db_path) as reader:
                 reader.connection.execute('BEGIN')
                 initial = brain_read.standalone_event(reader.connection, memory_id)
             if not initial or memory_id in self.memory.replacing_ids:
-                raise ProjectionLocked('The target is unavailable, locked or user-edited.')
+                raise ProjectionLocked('The target is unavailable or locked.')
             event, original, before = initial
             committed = seed = (original,)
         else:
@@ -454,7 +454,7 @@ class EventMemory:
 
     @_serialized
     def _regroup(self, stage_ids, why, **destination):
-        result = self.memory.brain_authority.write_event_rows(lambda db: regroup_stages(db, stage_ids, why, **destination))
+        result = self.memory.brain_authority.write_event_rows(lambda db: regroup_stages(db, stage_ids, why, **destination), notify=True)
         if result and self.memory.reverify_relationship_evidence:
             self.memory.reverify_relationship_evidence()
         return result

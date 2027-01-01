@@ -73,7 +73,7 @@ MODEL_ROUTING_TOOL = {'type': 'function', 'function': {
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['inspect', 'select', 'reset']},
         'model_id': {'type': 'string', 'maxLength': 80, 'description': 'Select an authorized ID from inspect.'},
-        'reason': {'type': 'string', 'maxLength': 200},
+        'reason': {'type': 'string'},
     }, 'required': ['action'], 'additionalProperties': False},
 }}
 
@@ -448,7 +448,7 @@ class ModelRouter:
         if reason:
             reason = PLAN_LOGIN if reason == 'plan_login' else reason
             return f'Model {mid!r} cannot be selected right now ({reason}).', '被拒绝', 'swap_brain'
-        self.turn.override = {'id': mid, 'reason': str(args.get('reason') or '').strip()[:200]}
+        self.turn.override = {'id': mid, 'reason': str(args.get('reason') or '').strip()}
         return (f"Temporarily switched to authorized candidate {cand['id']} "
                 f"({cand['provider'].get('model')}, channel {cand['name']}) for this turn. Long-term default is unchanged."), '成功', 'swap_brain'
 

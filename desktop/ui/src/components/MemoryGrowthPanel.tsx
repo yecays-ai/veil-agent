@@ -10,6 +10,7 @@ import {
 export type Growth = {
   days?: { date: string; added?: number; updated?: number }[];
   summary?: {
+    sparse?: boolean;
     from_date?: string;
     to_date?: string;
     last_updated_at?: string;
@@ -72,7 +73,7 @@ export function MemoryGrowthPanel({ initialGrowth }: { initialGrowth?: Growth | 
   const shown = currentGrowth?.days || [];
   const dayTotal = (day: NonNullable<Growth["days"]>[number]) =>
     typeof day.added === "number" && typeof day.updated === "number" ? day.added + day.updated : undefined;
-  const high = Math.max(1, ...shown.map((day) => dayTotal(day) ?? 0));
+  const high = shown.reduce((max, day) => Math.max(max, dayTotal(day) ?? 0), 1);
 
   return (
     <section>
@@ -94,6 +95,7 @@ export function MemoryGrowthPanel({ initialGrowth }: { initialGrowth?: Growth | 
         </div>
       )}
 
+      {currentGrowth?.summary?.sparse && <p>仅列有变化的日期，报告涵盖整个所选时段。</p>}
       {currentGrowth?.summary?.history_incomplete && (
         <p className="text-xs mt-2 text-ink-muted" role="status">
           历史记录不完整：{currentGrowth.summary.history_incomplete_reason || "部分变化无法精确重建"}
@@ -112,7 +114,7 @@ export function MemoryGrowthPanel({ initialGrowth }: { initialGrowth?: Growth | 
       {growthLoading ? null : !currentGrowth ? (
         <p className="text-xs py-4 text-ink-muted">无法读取记忆增长数据</p>
       ) : shown.length ? (
-        <div className="mt-5 flex items-end gap-1.5 h-24" aria-label="记忆变化图">
+        <div className="mt-5 flex items-end gap-1.5 h-24 overflow-x-auto" aria-label="记忆变化图">
           {shown.map((day) => {
             const total = dayTotal(day);
             return (
@@ -121,7 +123,7 @@ export function MemoryGrowthPanel({ initialGrowth }: { initialGrowth?: Growth | 
                 onClick={() => void openDay(day.date)}
                 key={day.date}
                 title={`${day.date} 新增 ${day.added ?? "未知"} 修订 ${day.updated ?? "未知"}`}
-                className="flex-1 rounded-t-md"
+                className="flex-1 min-w-2 rounded-t-md"
                 style={{
                   height: total === undefined ? "3%" : Math.max(3, (total / high) * 100) + "%",
                   background: "var(--veil-accent)",

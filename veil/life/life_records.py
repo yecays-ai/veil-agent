@@ -1,10 +1,12 @@
 """Role-local life records shared with Lan through the local desktop service."""
+import heapq
 import json
 import logging
 import re
 import secrets
 from datetime import date as calendar_date
 from datetime import datetime, timedelta
+from itertools import islice
 
 from emoji import is_emoji as valid_emoji
 
@@ -33,11 +35,13 @@ from veil.tools.tool_access import local_tool
 READ_ACTIONS = ('list', 'history')
 LIFE_TOOL = local_tool(
     'life_record',
-    description='Create: kind + title. Dates YYYY-MM-DD. Events: date range, alerts with HH:MM + remind=true. '
-    'Notes daily/weekly, plans for goals, deadlines without alerts. List/history(id): offset/limit. '
+    description='Create: kind + title. Dates YYYY-MM-DD. Events and deadlines: alerts with HH:MM + remind=true. '
+    'Notes/events repeat daily or weekly. List a date range for occurrences. Update an event with occurrence_day '
+    'to change that date only (state=cancelled skips it), omit to edit the series. Delete removes the series. '
+    'List/history(id): offset/limit. '
     'Read before edit or pass expected_revision. Delete only yours. Sticky: reply(id,content), delete_reply(id,reply_id). '
     'Period read-only. Empty emoji clears mood. Omit occurrence_day for the due check, or use YYYY-MM-DD '
-    '(yesterday: weekly, daily before 06:00). snoozed_until needs timezone.',
+    'for a past occurrence. Remind/snooze/cancel apply to weekly notes. snoozed_until needs timezone.',
     properties={
         'action': {'type': 'string', 'enum': [*READ_ACTIONS, 'create', 'update', 'delete', 'mood', 'reply', 'delete_reply', 'followup']},
         'id': {'type': 'string'},
@@ -56,10 +60,10 @@ LIFE_TOOL = local_tool(
         'date_to': {'type': 'string'},
         'emoji': {'type': 'string'},
         'state': {'type': 'string', 'enum': ['active', 'completed', 'paused', 'cancelled']},
-        'followup_status': {'type': 'string', 'enum': ['reminded', 'snoozed', 'completed', 'cancelled', 'active']},
+        'followup_status': {'type': 'string', 'enum': ['reminded', 'snoozed', 'cancelled']},
         'snoozed_until': {'type': 'string'},
         'remind': {'type': 'boolean'},
-        'remind_before': {'type': 'integer', 'enum': [0, 15, 30]},
+        'remind_before': {'type': 'integer', 'minimum': 0},
     },
     required=['action'],
 )
@@ -135,7 +139,7 @@ def effective(row, today=None, checks=None):
     if isinstance(row, dict) and row.get('kind') == 'sticky':
         return {**row, 'replies': LifeRecords.visible_sticky_replies(row)}
     today = today or now()[:10]
-    if not isinstance(row, dict):
+    if not isinstance(row, dict) or row.get('kind') != 'note':
         return row
     entry = check_on(row, today, checks)
     state = effective_state(row.get('repeat'), row.get('state'), entry['state'])
@@ -165,8 +169,36 @@ def _ok_date(value):
     return True
 
 
+def event_series(row):
+    return row and row['kind'] == 'event' and row['repeat'] in ('daily', 'weekly')
+
+
+def occurrence_matches(actual, state):
+    return actual != 'cancelled' and state in (None, actual)
+
+
+def series_days(row, start, end):
+    first = calendar_date.fromisoformat(row['date']).toordinal()
+    step = 7 if row['repeat'] == 'weekly' else 1
+    if row['kind'] == 'note' and step == 1:
+        start = max(start, row['created_at'][:10])
+    lo = max(first, calendar_date.fromisoformat(start).toordinal())
+    return range(lo + (first - lo) % step, calendar_date.fromisoformat(end).toordinal() + 1, step)
+
+
+def reminder_schedule(row):
+    return row['reminder_revision'] + ('/' + row['date'] if event_series(row) else '')
+
+
+def series_item(row, day):
+    base = row.copy()
+    change = base.pop('exceptions', {}).get(day, {})
+    return {**base, **change, 'date': day, 'occurrence_day': day, 'series_start': row['date']}
+
+
 def _event_summary(row, *, details=False):
-    fields = ('id', 'revision', 'kind', 'date', 'time', 'title', 'state', 'created_by', 'remind', 'remind_before')
+    fields = ('id', 'revision', 'kind', 'date', 'time', 'title', 'state', 'created_by', 'remind', 'remind_before',
+              'repeat', 'occurrence_day', 'series_start')
     summary = {k: row[k] for k in fields if k in row}
     if details:
         summary['content'] = row.get('content', '')
@@ -184,7 +216,9 @@ class LifeRecords(CalendarDB):
     def context(self, today):
         day = calendar_date.fromisoformat(today)
         with self.transaction(read=True):
-            rows = self.context_rows(today, (day + timedelta(days=EVENT_DAYS)).isoformat())
+            through = (day + timedelta(days=EVENT_DAYS)).isoformat()
+            rows = [item for row in self.context_rows(today, through)
+                    for item in (self._occurrences(row, today, through, 'active') if event_series(row) else [row])]
             checks = self.daily_checks(since=(day - timedelta(days=1)).isoformat(), through=today)
             try:
                 moods = self.moods(today)
@@ -192,6 +226,13 @@ class LifeRecords(CalendarDB):
                 logging.warning('Life mood unavailable (%s)', type(exc).__name__)
                 moods = None
         return dict(life_rows=rows, checks=checks, moods=moods, today=today)
+
+    @staticmethod
+    def _occurrences(row, start, end, state=None):
+        for ordinal in series_days(row, start, end):
+            item = series_item(row, calendar_date.fromordinal(ordinal).isoformat())
+            if occurrence_matches(item['state'], state):
+                yield item
 
     def edit_period(self, body):
         if not isinstance(body, dict):
@@ -241,33 +282,58 @@ class LifeRecords(CalendarDB):
             original = prior
             current = datetime.fromisoformat(now())
             today = current.date().isoformat()
-            repeating = prior and prior.get('repeat') in ('daily', 'weekly')
-            checks = (self.daily_checks(record_id=key, since=(current.date() - timedelta(days=1)).isoformat(), through=today)
-                      if repeating else {'days': {}})
-            if prior:
-                prior = effective(prior, today, checks)
+            single = event_series(prior) and 'occurrence_day' in body
+            repeating = prior and prior['kind'] == 'note' and prior.get('repeat') in ('daily', 'weekly')
             check_only = (repeating and prior['state'] != 'paused' and body.get('state') in ('active', 'completed')
                           and set(body) == {'id', 'state'})
             if repeating and body.get('state') == 'completed' and set(body) == {'id', 'state', 'date'}:
                 raise ValueError('Use occurrence_day to check a repeating note. date changes the series.')
             day = today
-            if 'occurrence_day' in body or check_only:
-                day = self._target_day(prior, body, actor, current)
+            if not single and ('occurrence_day' in body or check_only):
+                day = self._target_day(prior, body, today)
                 body = {'id': key, 'state': body['state']}
+            checks = self.daily_checks(record_id=key, since=day, through=day, extra=[today]) if repeating else None
+            prior = effective(prior, today, checks)
             undo_id = None
             if day != today:
-                row, previous = self._check_yesterday(db, prior, body['state'], actor, current.isoformat(), day, checks)
+                row, previous = self._check_past(db, prior, body['state'], actor, current.isoformat(), day, checks)
             else:
+                if single:
+                    target = body['occurrence_day']
+                    if (not _ok_date(target) or not series_days(prior, target, target)
+                            or body.get('date', target) != target or body.get('kind', 'event') != 'event'
+                            or body.get('repeat', prior['repeat']) != prior['repeat']):
+                        raise ValueError('Choose an occurrence in this series. Change the date or repeat on the series itself.')
+                    prior = series_item(prior, target)
                 row = self._build_validated_row(body, prior, actor, current)
-                event_change = row['kind'] == 'event' or (prior and prior['kind'] == 'event')
+                event_change = row['kind'] in ('event', 'deadline') or (prior and prior['kind'] in ('event', 'deadline'))
                 if calendar_receipt and actor == 'character' and event_change and (
                         not prior or any(prior.get(k) != row[k] for k in RECORD_FIELDS)):
                     undo_id = secrets.token_hex(12)
                 if original:
-                    append_edit(db, original)
-                save_record(db, row)
+                    append_edit(db, prior if single else original)
+                saved = row
+                if single:
+                    saved = {**original, **{k: row[k] for k in ('updated_at', 'updated_by', 'revision')}}
+                    exceptions = saved.pop('exceptions', {}).copy()
+                    old = exceptions.pop(target, {})
+                    change = {k: row[k] for k in (*RECORD_FIELDS, 'completed_at') if k != 'date'
+                              and (row[k] != original[k] or (k in old and row[k] == prior[k]))}
+                    # A separately enabled alert owns its time. Moving an event alone inherits the series switch.
+                    if row['remind'] and (not original['remind'] or old.get('remind')):
+                        change.update(remind=True, time=row['time'], remind_before=row['remind_before'])
+                    elif change.get('time') == '':
+                        change['remind'] = False
+                    if change.keys() & {'time', 'remind', 'remind_before'}:
+                        change['reminder_revision'] = row['reminder_revision']
+                    if change:
+                        exceptions[target] = change
+                    if exceptions:
+                        saved['exceptions'] = exceptions
+                    row = series_item(saved, target)
+                save_record(db, saved)
                 previous_check = None
-                if row['repeat'] in ('daily', 'weekly'):
+                if row['kind'] == 'note' and row['repeat'] in ('daily', 'weekly'):
                     if not repeating:
                         checks = self.daily_checks(record_id=row['id'], since=today, through=today)
                     checked = checks['days'].get(today, {}).get(row['id'], {})
@@ -283,29 +349,19 @@ class LifeRecords(CalendarDB):
             self._notify_record_change(previous, {**row, 'date': day}, actor)
         return row
 
-    def _target_day(self, row, body, actor, current):
-        today = current.date().isoformat()
-        yesterday = (current.date() - timedelta(days=1)).isoformat()
+    def _target_day(self, row, body, today):
         if (not row or row.get('state') == 'paused' or row.get('repeat') not in ('daily', 'weekly')
                 or body.get('state') not in ('active', 'completed')
                 or set(body) - {'id', 'state', 'occurrence_day'}):
             raise ValueError('Use occurrence_day only to check or reopen a repeating note.')
         day = body.get('occurrence_day')
-        if row['repeat'] == 'weekly':
-            due = occurrence_day(row, today)
-            if not due or (day is not None and day != due):
-                raise ValueError('This weekly occurrence is no longer editable. Refresh the calendar.')
-            return due
-
         if day is None:
-            day = today
-        if day != today and not (actor == 'character' and day == yesterday and current.hour < 6):
-            raise ValueError('This daily occurrence is no longer editable. Refresh the calendar.')
-        if not daily_due(row, day):
-            raise ValueError('This daily to-do has not started.')
+            day = occurrence_day(row, today)
+        if not _ok_date(day) or day > today or occurrence_day(row, day) != day:
+            raise ValueError('This occurrence is not scheduled or no longer editable.')
         return day
 
-    def _check_yesterday(self, db, prior, state, actor, stamp, day, checks):
+    def _check_past(self, db, prior, state, actor, stamp, day, checks):
         entry = check_on(prior, day, checks)
         before = 'completed' if entry.get('state') == 'completed' else 'active'
         changed = before != state or entry.get('followup')
@@ -345,33 +401,36 @@ class LifeRecords(CalendarDB):
 
         if kind not in ('event', 'note', 'plan', 'sticky', 'deadline'):
             raise ValueError('Use kind event, note, plan or deadline to create a record.')
-        if repeat not in ('none', 'daily', 'weekly') or (repeat != 'none' and kind != 'note'):
-            raise ValueError('Only notes can repeat daily or weekly.')
-        if not isinstance(title, str) or not title.strip() or len(title) > 240:
-            raise ValueError('title must contain 1 to 240 characters.')
-        if not isinstance(content, str) or len(content) > 12000:
-            raise ValueError('content must be text up to 12000 characters.')
-        if not isinstance(time, str) or (time and (kind != 'event' or not TIME_RE.fullmatch(time))):
-            raise ValueError('Use HH:MM time only for events.')
+        if repeat not in ('none', 'daily', 'weekly') or (repeat != 'none' and kind not in ('note', 'event')):
+            raise ValueError('Only notes and events can repeat daily or weekly.')
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError('title must contain text.')
+        if not isinstance(content, str):
+            raise ValueError('content must be text.')
+        if not isinstance(time, str) or (time and (kind not in ('event', 'deadline') or not TIME_RE.fullmatch(time))):
+            raise ValueError('Use HH:MM time for events or deadlines.')
         if not _ok_date(date):
             raise ValueError('invalid record date')
         if state not in ('active', 'completed', 'paused', 'cancelled') or (state == 'cancelled' and kind != 'event'):
             raise ValueError('Use active, completed or paused. Only events can be cancelled.')
         if (not isinstance(remind, bool) or type(remind_before) is not int
-                or remind_before not in (0, 15, 30) or (remind and (kind != 'event' or not time))):
-            raise ValueError('remind must be boolean. Alerts need an event time and remind_before of 0, 15 or 30 minutes.')
+                or remind_before < 0 or (remind and not time)):
+            raise ValueError('remind must be boolean. Alerts need a time and non-negative minutes.')
 
-        if repeat == 'daily' and state == 'completed' and date > today:
+        if kind == 'note' and repeat == 'daily' and state == 'completed' and date > today:
             raise ValueError('This daily to-do has not started.')
-        if repeat == 'weekly' and state == 'completed' and not weekly_due(date, today):
+        if kind == 'note' and repeat == 'weekly' and state == 'completed' and not weekly_due(date, today):
             raise ValueError('This weekly to-do is not scheduled for today.')
 
         stamp = current.isoformat()
         schedule_fields = {'date': date, 'time': time, 'remind': remind, 'remind_before': remind_before}
-        schedule_changed = not prior or any(prior.get(k) != v for k, v in schedule_fields.items())
-        if schedule_changed and remind and state == 'active':
+        changed = {k for k, v in schedule_fields.items() if previous.get(k) != v}
+        if previous.get('repeat') != repeat or previous.get('kind') != kind:
+            changed.add('repeat')
+        schedule_changed = bool(changed)
+        if schedule_changed and remind and state == 'active' and (repeat == 'none' or 'occurrence_day' in body):
             starts = datetime.fromisoformat(date + 'T' + time).replace(tzinfo=current.tzinfo)
-            if starts - timedelta(minutes=remind_before) < current:
+            if (starts - current).total_seconds() < remind_before * 60:
                 if starts > current:
                     raise ValueError('提前提醒的时间已过，请改为准时提醒或调整提前量。')
                 raise ValueError('提醒时间已过，请调整时间或关闭提醒。')
@@ -397,6 +456,11 @@ class LifeRecords(CalendarDB):
             'updated_by': actor,
             'completed_at': completed_at,
         }
+        if previous.get('exceptions'):
+            row['exceptions'] = {
+                day: {**change, 'reminder_revision': stamp} if 'reminder_revision' in change and changed.difference(change) else change
+                for day, change in previous['exceptions'].items()
+            }
         if kind == 'sticky':
             row['replies'] = prior['replies'] if prior else []
         return row
@@ -430,18 +494,45 @@ class LifeRecords(CalendarDB):
                 raise ValueError('record cannot be deleted')
             archive_record(db, row, actor, now())
 
+    @staticmethod
+    def _reminders(db, current):
+        for row, status in reminder_candidates(db):
+            if not event_series(row):
+                yield row, status
+                continue
+            # Recover the latest regular due date and individually rescheduled alerts.
+            days = set(row.get('exceptions', {}))
+            if row['remind']:
+                try:
+                    at = current + timedelta(minutes=row['remind_before'])
+                    if at.strftime('%H:%M') < row['time']:
+                        at -= timedelta(days=1)
+                    due = series_days(row, row['date'], at.date().isoformat())
+                    if due:
+                        days.add(calendar_date.fromordinal(due[-1]).isoformat())
+                except OverflowError:
+                    continue
+            for day in sorted(days):
+                if not series_days(row, day, day):
+                    continue
+                item = series_item(row, day)
+                if item['state'] != 'active' or not item['remind']:
+                    continue
+                schedule = reminder_schedule(item)
+                prior = db.execute('SELECT status FROM reminders WHERE id=? AND schedule=?', (row['id'], schedule)).fetchone()
+                if not prior or prior[0] != 'processed':
+                    yield item, prior and prior[0]
+
     def claim_due_reminder(self, at=None):
         """Claim one due event once, including reminders missed while VEIL was closed."""
         current = at or datetime.fromisoformat(now())
         with self.transaction() as db:
-            through = (current.date() + timedelta(days=1)).isoformat()
-            for row, status in reminder_candidates(db, through):
+            for row, status in self._reminders(db, current):
                 revision = row.get('updated_at')
-                schedule_revision = row['reminder_revision']
                 try:
                     starts = datetime.fromisoformat(f"{row['date']}T{row['time']}").replace(tzinfo=current.tzinfo)
                     due = starts - timedelta(minutes=row.get('remind_before', 0))
-                    changed = datetime.fromisoformat(schedule_revision)
+                    changed = datetime.fromisoformat(row['reminder_revision'])
                 except (ValueError, TypeError, OverflowError):
                     continue
                 if due > current or changed > due:
@@ -450,7 +541,7 @@ class LifeRecords(CalendarDB):
                 event = {
                     **{k: row.get(k) for k in ('id', 'title', 'date', 'time', 'created_by', 'remind_before')},
                     'revision': revision,
-                    'schedule_revision': schedule_revision,
+                    'schedule_revision': reminder_schedule(row),
                     'status': 'claimed',
                     'due': due.isoformat(),
                     'at': current.isoformat(),
@@ -469,8 +560,13 @@ class LifeRecords(CalendarDB):
             return None
         with self.transaction(read=True) as db:
             row = record(db, event.get('id'))
-        if (not row or row.get('kind') != 'event' or row.get('state') != 'active' or not row.get('remind')
-                or row['reminder_revision'] != event.get('schedule_revision')
+        if event_series(row):
+            day = event.get('date')
+            if row['state'] == 'cancelled' or not _ok_date(day) or not series_days(row, day, day):
+                return None
+            row = series_item(row, day)
+        if (not row or row.get('state') != 'active' or not row.get('remind')
+                or reminder_schedule(row) != event.get('schedule_revision')
                 or any(row.get(k) != event.get(k) for k in ('date', 'time', 'remind_before'))):
             return None
         return {
@@ -594,7 +690,7 @@ class LifeRecords(CalendarDB):
                               "ORDER BY body->>'updated_at' DESC, rowid DESC LIMIT 5").fetchall()
 
     def reply_to_sticky(self, key, content, expected=None):
-        if not isinstance(content, str) or not content.strip() or len(content) > 12000:
+        if not isinstance(content, str) or not content.strip():
             raise ValueError('Provide the reply text in content.')
         with self.transaction() as db:
             row = record(db, key)
@@ -609,17 +705,8 @@ class LifeRecords(CalendarDB):
 
     def _followup(self, args, expected):
         if 'date' in args:
-            raise ValueError('Use occurrence_day for weekly followup.')
+            raise ValueError('Use occurrence_day for followup.')
         key, status = args.get('id'), args.get('followup_status')
-        if status in ('completed', 'active'):
-            with self.transaction(read=True) as db:
-                row = record(db, key)
-                if not row or row.get('repeat') != 'weekly':
-                    raise ValueError('followup requires an active weekly note')
-                if expected is None:
-                    expected = row['revision']
-            change = dict(id=key, state=status, occurrence_day=args.get('occurrence_day'))
-            return self.write(change, 'character', expected_revision=expected), row['title']
         with self.transaction() as db:
             row = record(db, key)
             _check_revision(row, expected)
@@ -651,6 +738,42 @@ class LifeRecords(CalendarDB):
                             followup=status, snoozed_until=until)
             return {'id': key, 'revision': row['revision'], 'day': day, 'status': status, 'snoozed_until': until}, row['title']
 
+    def _occurrence_page(self, db, kind, key, start, end, state, limit, offset, checks):
+        # Count dates arithmetically. Only materialize the requested page, even for multi-year series.
+        streams, total = [], 0
+        completed = {}
+        for day, entries in checks.get('days', {}).items():
+            for rid, entry in entries.items():
+                if entry['state'] == 'completed':
+                    completed.setdefault(rid, {})[day] = {'state': 'completed', 'completed_at': entry['at']}
+        for body, in db.execute("""SELECT body FROM records WHERE kind=? AND day<=?
+                AND (day>=? OR repeat!='none') AND (? IS NULL OR id=?) ORDER BY rowid""", (kind, end, start, key, key)):
+            row = json.loads(body)
+            if row['repeat'] == 'none':
+                if state is None or row['state'] == state:
+                    streams.append([row])
+                    total += 1
+                continue
+            if row['state'] == 'cancelled':
+                continue
+            if kind == 'note':
+                row['exceptions'] = {} if row['state'] == 'paused' else completed.get(row['id'], {})
+                row.update(state=effective_state(row['repeat'], row['state'], None), completed_at=None)
+            days = series_days(row, start, end)
+            included = occurrence_matches(row['state'], state)
+            count = len(days) if included else 0
+            for day, change in row.get('exceptions', {}).items():
+                if calendar_date.fromisoformat(day).toordinal() in days:
+                    actual = change.get('state', row['state'])
+                    count += occurrence_matches(actual, state) - included
+            if count:
+                streams.append(self._occurrences(row, start, end, state))
+                total += count
+        if offset >= total:
+            return [], total
+        ordered = heapq.merge(*streams, key=lambda r: (r['date'], r.get('time') or '99:99'))
+        return list(islice(ordered, offset, min(total, offset + limit))), total
+
     def _list_records(self, args, limit, offset):
         kind = args.get('kind')
         start, end = args.get('date_from'), args.get('date_to')
@@ -661,8 +784,8 @@ class LifeRecords(CalendarDB):
                 raise ValueError('Use date YYYY-MM-DD.')
             start = end = args['date']
         ranged = start is not None or end is not None
-        if ranged and kind not in (None, 'event'):
-            raise ValueError('Date filters apply to events only.')
+        if ranged and kind == 'period':
+            raise ValueError('Period records do not support date filters.')
         if any(day is not None and not _ok_date(day) for day in (start, end)) or (start and end and start > end):
             raise ValueError('Use an ordered YYYY-MM-DD date range.')
         if kind == 'period':
@@ -678,30 +801,31 @@ class LifeRecords(CalendarDB):
         state = args.get('state', 'active' if kind == 'deadline' and key is None else None)
         if not all(isinstance(v, str) or v is None for v in (kind, state)):
             raise ValueError('invalid kind or state')
-        if ranged:
+        if ranged and kind is None:
             kind = 'event'
-        with self.transaction(read=True):
-            rows, total = self.record_page(key=key, kind=kind, state=state, start=start, end=end,
-                                           today=today, limit=limit, offset=offset)
+        with self.transaction(read=True) as db:
             checks = {}
-            if any(row.get('repeat') in ('daily', 'weekly') for row in rows):
+            if kind in ('event', 'note') and ranged:
+                if kind == 'note':
+                    checks = self.daily_checks(record_id=key, since=start, through=end)
+                rows, total = self._occurrence_page(db, kind, key, start or calendar_date.min.isoformat(),
+                                                    end or calendar_date.max.isoformat(), state, limit, offset, checks)
+            else:
+                rows, total = self.record_page(key=key, kind=kind, state=state, start=start, end=end,
+                                               today=today, limit=limit, offset=offset)
+            if not ranged and any(row['kind'] == 'note' and row.get('repeat') in ('daily', 'weekly') for row in rows):
                 checks = self.daily_checks(record_id=key, since=(current.date() - timedelta(days=1)).isoformat(), through=today)
         if kind == 'sticky':
             return [{k: row[k] for k in ('id', 'kind', 'revision', 'date', 'content')} | {'replies': self.visible_sticky_replies(row)}
                     for row in rows], total, 'sticky notes'
-        if kind == 'deadline':
-            return [
-                {**{k: row[k] for k in ('id', 'revision', 'title', 'content', 'date', 'state') if k in row},
-                 'days_left': (calendar_date.fromisoformat(row['date']) - current.date()).days}
-                for row in rows
-            ], total, 'deadlines'
-
-        rows = [effective(row, today, checks) for row in rows]
+        rows = [effective(row, row.get('occurrence_day', today), checks) for row in rows]
         for row in rows:
-            if row.get('repeat') not in ('daily', 'weekly'):
+            if row['kind'] == 'deadline':
+                row['days_left'] = (calendar_date.fromisoformat(row['date']) - current.date()).days
+            if row['kind'] != 'note' or row.get('repeat') not in ('daily', 'weekly'):
                 continue
-            row['occurrence'] = occurrence(row, today, checks, current)
-            if row['repeat'] == 'daily' and current.hour < 6:
+            row['occurrence'] = occurrence(row, row.get('occurrence_day', today), checks, current)
+            if row['repeat'] == 'daily' and not ranged:
                 yesterday = (current.date() - timedelta(days=1)).isoformat()
                 if previous := checks['days'].get(yesterday, {}).get(row['id']):
                     row['previous_occurrence'] = {'day': yesterday, **previous}
@@ -765,6 +889,8 @@ class LifeRecords(CalendarDB):
             elif action == 'delete':
                 if not isinstance(key, str):
                     raise ValueError('delete requires id')
+                if 'occurrence_day' in args:
+                    raise ValueError('Use update with state=cancelled to skip one event. Delete removes the entire series.')
                 self.delete(key, 'character', expected_revision=expected)
                 return 'Deleted.', '成功', 'life record'
             elif action in ('create', 'update'):

@@ -232,8 +232,8 @@ def edit_message(chat, message_id, content, previous_content=None):
         raise UserError('这条消息不能编辑。')
     if row.get('virtual_card') or row.get('virtual_card_event'):
         raise UserError('虚拟卡片不能编辑。')
-    if not isinstance(content, str) or not content.strip() or len(content) > 12000:
-        raise UserError('消息内容不能为空或超过 12,000 个字符。')
+    if not isinstance(content, str) or not content.strip():
+        raise UserError('消息内容不能为空。')
     if row.get('media'):
         raise UserError('图片和语音消息不能编辑。')
     content = content.strip()

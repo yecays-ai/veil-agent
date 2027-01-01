@@ -88,6 +88,22 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertNotEqual(separate['id'],first['id'])
             self.assertEqual(len(stored_records(records)),2)
 
+    def test_deadline_can_notify_days_early_and_remains_queryable(self):
+        with temporary_calendar('peter') as records:
+            with patch('veil.life.life_records.now', return_value='2026-11-20T19:00:00+08:00'):
+                row = records.write(dict(kind='deadline', title='Submit', date='2026-11-26', time='20:00',
+                                         remind=True, remind_before=3 * 1440 + 7), 'Lan')
+            at = datetime.fromisoformat('2026-11-23T19:53:00+08:00')
+            self.assertIsNone(records.claim_due_reminder(at - timedelta(seconds=1)))
+            due = records.claim_due_reminder(at)
+            self.assertEqual(records.current_due_reminder(due)['id'], row['id'])
+            records.complete_due_reminder(due)
+            self.assertIsNone(records.claim_due_reminder(at))
+            for field in ('id', 'date'):
+                found = json.loads(records.invoke({'action': 'list', 'kind': 'deadline', field: row[field]})[0])[0]
+                self.assertEqual((found['id'], found['time'], found['remind'], found['remind_before']),
+                                 (row['id'], '20:00', True, 3 * 1440 + 7))
+
     def test_reminder_claims_once_and_skips_inactive_events(self):
         with temporary_calendar('peter') as records:
             with patch('veil.life.life_records.now',return_value='2026-11-23T19:00:00+08:00'):
@@ -214,7 +230,7 @@ class LifeRecordsTest(unittest.TestCase):
             migrated = LifeRecords(store, 'peter')
             with migrated.transaction() as db:
                 db.execute("UPDATE checks SET body=json_set(body,'$.reconstructed',json('true'))")
-            chat = SimpleNamespace(life_records=migrated, long_tasks=SimpleNamespace(read_all=dict, history=lambda: []))
+            chat = SimpleNamespace(life_records=migrated, long_tasks=SimpleNamespace(read_all=dict, history=lambda current: []))
             page = desktop_records(chat, '2026-11')
             self.assertEqual(page['records'][0]['id'],todo['id'])
             self.assertEqual(page['periods'][0]['start'],'2026-11-24')
@@ -281,7 +297,7 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertTrue(again['completed_at'].startswith('2099-01-01'))
             self.assertEqual(effective(again, '2099-01-01')['state'], 'completed')
             with self.assertRaises(ValueError):
-                records.write({'kind':'event','title':'x','repeat':'daily'},'Lan')
+                records.write({'kind':'deadline','title':'x','repeat':'daily'},'Lan')
             with self.assertRaises(ValueError):
                 records.write({'kind':'diary','title':'new diary'},'Lan')
             # Ticket 385: moods moved to the two daily slots; a record no longer takes one, old text is kept.

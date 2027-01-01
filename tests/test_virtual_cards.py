@@ -33,16 +33,14 @@ class VirtualCardRuleTests(unittest.TestCase):
                 normalize_amount(bad)
         self.assertEqual(normalize_note(None), '')
         self.assertEqual(normalize_note('  hello '), 'hello')
-        with self.assertRaises(VirtualCardError):
-            normalize_note('x' * 241)
+        self.assertEqual(normalize_note('x' * 241), 'x' * 241)
         self.assertEqual(normalize_icon(None), '🎁')
         self.assertEqual(normalize_icon(''), '🎁')
         with self.assertRaises(VirtualCardError):
             normalize_icon('花' * 25)
         with self.assertRaises(VirtualCardError):
             normalize_gift('   ')
-        with self.assertRaises(VirtualCardError):
-            normalize_gift('礼' * 501)
+        self.assertEqual(normalize_gift('礼' * 501), '礼' * 501)
 
 
 class VirtualCardChatTests(unittest.TestCase):

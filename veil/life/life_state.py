@@ -268,7 +268,7 @@ def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, 
         if not isinstance(raw, dict) or not isinstance(raw.get('title'), str) or raw.get('kind') not in ('event', 'note', 'plan'):
             continue
         row = identity_fields(raw)
-        if row.get('repeat') in ('daily', 'weekly'):
+        if row['kind'] == 'note' and row.get('repeat') in ('daily', 'weekly'):
             entry = occurrence(row, today, checks, at)
             if not entry or entry.get('followup') == 'cancelled':
                 continue

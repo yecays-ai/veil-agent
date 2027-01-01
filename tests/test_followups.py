@@ -29,21 +29,24 @@ class FollowupTests(ChatTestCase):
         model, seen = _model_script(*steps)
         return Chat(self.cfg, self.store, Budget(self.store), model, output=Mock()), seen
 
-    def test_reply_later_reports_the_configured_pending_and_deferral_limits(self):
-        cfg = replace(self.cfg, tools={**self.cfg.tools, 'reply_later_max_pending': 1,
-                                      'reply_later_max_deferrals': 1})
-        chat = Chat(cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        reminder = dict(minutes=5, note='check later')
-        self.assertEqual(followups.invoke(chat, 'reply_later', reminder)[1], '成功')
-        result, state, _ = followups.invoke(chat, 'reply_later', reminder)
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('At most 1', result)
-        self.assertEqual(len(followups.pending(chat)), 1)
-        with minutes_later(6):
-            chat.turn.followup = chat.claim_due_reply_later()
-        result, state, _ = followups.invoke(chat, 'reply_later', reminder)
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('at most 1', result)
+    def test_future_reminders_keep_the_whole_note(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        for i in reversed(range(100)):
+            args = dict(minutes=7 * 1440 + i, note='记' * 301)
+            self.assertEqual(followups.invoke(chat, 'reply_later', args)[1], '成功')
+        self.assertEqual([r['note'] for r in followups.pending(chat)], ['记' * 301] * 100)
+        first = followups.pending(chat)[-1]
+        self.assertIn(first['id'], followups.pending_context(chat))
+        args, raw = {}, ''
+        while True:
+            page = json.loads(followups.invoke(chat, 'reply_later', args)[0])
+            raw += page['text']
+            if page['next_offset'] is None:
+                break
+            args = dict(offset=page['next_offset'], version=page['version'])
+        self.assertEqual(len(raw.splitlines()), 100)
+        self.assertEqual(followups.invoke(chat, 'reply_later', dict(minutes=1))[1], '被拒绝')
+        self.assertEqual(followups.invoke(chat, 'reply_later', dict(minutes=1, ref='memory:1'))[1], '成功')
 
     def test_due_renewal_normalizes_note_and_survives_supplement(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
@@ -55,7 +58,7 @@ class FollowupTests(ChatTestCase):
         result = followups.invoke(chat, 'reply_later', args)[0]
         self.assertIn('Saved', result)
         successor, = followups.pending(chat)
-        self.assertEqual(successor['depth'], 2)
+        self.assertNotEqual(successor['id'], due)
         chat.turn.begin_supplement()
         self.assertFalse(chat.turn.new_followups)
         followups.invoke(chat, 'stay_silent', {})
@@ -81,7 +84,7 @@ class FollowupTests(ChatTestCase):
         self.assertGreater(len(changed['note']), 300)
         self.assertIn('Updated', followups.invoke(chat, 'reply_later', dict(id=row['id'], minutes=4))[0])
         self.assertEqual(followups.pending(chat)[0]['source_ids'], ids)
-        self.assertNotIn('Updated', followups.invoke(chat, 'reply_later', dict(id=row['id'], note='a' * 301))[0])
+        self.assertIn('Updated', followups.invoke(chat, 'reply_later', dict(id=row['id'], note='a' * 301))[0])
 
     def test_silence_selects_a_reminder_and_failed_save_does_not_end_the_turn(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
@@ -142,7 +145,7 @@ class FollowupTests(ChatTestCase):
         chat_cadence.request_reply(chat, {}, Mock())
         self.assertFalse(chat.turn.delivered)
         migrated = pending()
-        self.assertEqual((migrated['state'], migrated['deferred'], migrated['depth']), ('pending', True, 1))
+        self.assertEqual((migrated['state'], migrated['deferred']), ('pending', True))
         self.assertEqual((migrated['reply_route'], migrated['source_ids']), ([None], []))
         chat.user_stop.clear()
         chat.wait_for_composer = None
@@ -188,6 +191,15 @@ class FollowupTests(ChatTestCase):
             clock.now.return_value = current + timedelta(days=1)
             self.assertEqual(chat.claim_due_reply_later()['id'], 'second')
             self.assertEqual(followups.read(chat)['wake_log'], [clock.now.return_value.isoformat()])
+
+    def test_overdue_followup_waits_for_quiet_hours_to_end_without_spending_a_wake(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        self.seed_due_reply_later()
+        chat.autonomy_controller = Mock()
+        chat.autonomy_controller.in_quiet.side_effect = [True, False]
+        self.assertIsNone(chat.claim_due_reply_later())
+        self.assertEqual(followups.read(chat)['wake_log'], [])
+        self.assertEqual(chat.claim_due_reply_later()['id'], 'rl-1')
 
     def test_reply_later_cap_does_not_starve_a_paused_turn(self):
         router = Mock()
@@ -316,9 +328,10 @@ class FollowupTests(ChatTestCase):
         chat.send('free time', autonomy=True, persist_user=False)
         prompt = str(seen[-1][0])
         self.assertIn('check lunch', prompt)
-        self.assertIn('garden:table', prompt)
+        self.assertNotIn('garden:table', prompt)
         block = next(m['content'] for m in seen[-1][0] if 'Pending reply_later' in str(m['content']))
-        food, game = [json.loads(line) for line in block.splitlines()[1:]]
+        food = json.loads(block.splitlines()[1])
+        game = followups.pending(chat)[1]
         self.assertEqual(food['source'], 'chat:meal')
         chat.model, actions = _model_script(
             _tool_message(('finish', 'reply_later', {'id': game['id'], 'complete': True}),
@@ -352,7 +365,8 @@ class FollowupTests(ChatTestCase):
         def visible():
             block = next(m['content'] for m in seen[-1][0] if 'Pending reply_later' in str(m['content']))
             return [json.loads(line) for line in block.splitlines()[1:]]
-        first, second = visible()
+        first, = visible()
+        second = followups.pending(chat)[1]
         self.assertEqual(first['current']['time'], '10:30')
         chat.life_records.write(dict(id=event['id'], time='12:30'), 'user')
         chat.send('free time', autonomy=True, persist_user=False)
@@ -509,25 +523,22 @@ class FollowupTests(ChatTestCase):
             chat_cadence.reply_later_due(chat, due, Mock())
             new, = followups.pending(chat)
             self.assertNotEqual(new['id'], due['id'])
-            self.assertEqual((new['ref'], new['note'], new['depth']), ('garden:table', 'check game', 2))
+            self.assertEqual((new['ref'], new['note']), ('garden:table', 'check game'))
             followups.cancel(chat)
 
-    def test_due_limit_does_not_apply_to_a_new_unlinked_note(self):
+    def test_renewal_and_new_note_can_coexist(self):
         self.seed_due_reply_later()
-        cfg = replace(self.cfg, tools={**self.cfg.tools, 'reply_later_max_deferrals': 1})
         model, seen = _model_script(
             _tool_message(('renew', 'reply_later', dict(id='rl-1', minutes=2)),
                           ('new', 'reply_later', dict(note='ask about tea', minutes=5))),
             _text_message('Checked.'))
         output = []
-        chat = Chat(cfg, self.store, Budget(self.store), model, output=output.append)
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=output.append)
         chat_cadence.reply_later_due(chat, chat.claim_due_reply_later(), output.append)
         results = {m['tool_call_id']: m['content'] for m in seen[-1][0] if m['role'] == 'tool'}
-        self.assertTrue(any('at most 1' in str(event) for event in output))
-        self.assertIn('at most 1', results['renew'])
+        self.assertIn('Saved', results['renew'])
         self.assertIn('Saved', results['new'])
-        row, = followups.pending(chat)
-        self.assertEqual((row['note'], row['depth']), ('ask about tea', 1))
+        self.assertEqual(len(followups.pending(chat)), 2)
 
     def test_sticky_directory_and_link_show_revision_without_unsolicited_content(self):
         chat, seen = self.scripted_chat(_text_message('Hi.'))

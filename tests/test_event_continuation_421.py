@@ -4,12 +4,12 @@ import threading
 import unittest
 from datetime import datetime
 from decimal import Decimal
+from unittest.mock import Mock
 
 from test_event_memory import EventFixture
 from test_memory import seed_brain_memory
 from test_native_memory import fixture_event_append
 
-from veil.brain.storage.brain_authority import ProjectionLocked
 from veil.core.veil_agent import Character
 
 
@@ -123,9 +123,12 @@ class ContinuationTests(Fixture):
         first = self.events.record('Draft note.', 'Lan Note')
         mid, eid = first['memory_id'], first['event_id']
         self.assertTrue(self.native.panel_edit(mid, {'content': 'Lan hand-edited note.'})[0])
-        with self.assertRaises(ProjectionLocked):
-            self.events.record('Another stage.', 'Lan Note', event_id=eid)
-        self.assertEqual(self.memory.content_for(mid), 'Lan hand-edited note.')
+        self.memory.brain_authority.notify_edit = notify = Mock()
+        self.events.record('Another stage.', 'Lan Note', event_id=eid)
+        updated = self.memory.content_for(mid)
+        self.assertIn('Lan hand-edited note.', updated)
+        self.assertIn('Another stage.', updated)
+        self.assertIn(updated, notify.call_args.args[1])
 
     def test_chat_edit_and_delete_withdraw_matching_chat_sourced_stages(self):
         self.chat_row('2026-11-20T10:00:00+08:00', 'Keep this memory.', 'm-keep')

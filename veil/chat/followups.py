@@ -30,7 +30,7 @@ def read(chat, batches=None, *, due_by=None):
         if 'source_ids' not in row or 'reply_route' not in row:
             if batches is None:
                 batches = processing.processing_batches(chat)
-            _upgrade(row, saved['pending'], batches, chat)
+            _upgrade(row, batches, chat)
             changed = True
         ids = row['source_ids']
         if not ids or (due_by is not None and timeline_time(row.get('due')) > due_by):
@@ -61,7 +61,7 @@ def read(chat, batches=None, *, due_by=None):
     return saved
 
 
-def _upgrade(row, rows, batches, chat):
+def _upgrade(row, batches, chat):
     """Convert unfinished reminders once. Completed history stays untouched."""
     key = row['batch_id']
     batch = batches.get(key)
@@ -75,7 +75,6 @@ def _upgrade(row, rows, batches, chat):
     row.setdefault('source_ids', ids or [])
     row.setdefault('reply_route', [row.pop('reply_source', None)])
     row.setdefault('deferred', True)
-    row.setdefault('depth', sum(isinstance(r, dict) and r.get('batch_id') == key for r in rows))
 
 
 def save(chat, saved):
@@ -107,10 +106,10 @@ def invoke(chat, name, args):
                 chat.turn.new_followups.clear()
                 chat.turn.renewed_followup_id = None
                 return f'Cancelled {dropped} pending reminders.', '成功', name
-            if args:
+            if args.keys() - {'offset', 'limit', 'version'}:
                 return _schedule(chat, args)
             rows = reminders(read(chat))
-        return pending_context(chat, rows) or 'No pending follow-ups.', '成功', name
+        return followup_context.schedule_page(chat, args, name, sorted(rows, key=lambda r: timeline_time(r['due'])))
     except UserError as exc:
         return str(exc), '出错', name
 
@@ -145,17 +144,17 @@ def pending(chat):
         return []  # The scheduler reports unreadable records without blocking ordinary chat.
 
 
-def pending_context(chat, rows=None):
-    if rows is None:
-        rows = pending(chat)
+def pending_context(chat):
+    rows = pending(chat)
     if rows:
-        return 'Pending reply_later (private data):\n' + '\n'.join(followup_context.describe_followup(chat, r) for r in rows)
+        first = min(rows, key=lambda r: timeline_time(r.get('due')))
+        return f'Pending reply_later ({len(rows)} private, nearest first; {{}} lists):\n' + followup_context.describe_followup(chat, first)
 
 
-def _changes(args, previous, current, max_hours):
-    note = args.get('note', previous.get('note'))
+def _changes(args, previous, current, sources):
+    note = args.get('note', previous.get('note', ''))
     ref = args.get('ref', previous.get('ref', ''))
-    if (not isinstance(note, str) or not note.strip() or ('note' in args and len(note.strip()) > 300)
+    if (not isinstance(note, str) or not (note.strip() or sources or ref)
             or not followup_context.valid_ref(ref)
             or ('minutes' in args and 'at' in args) or ('max_minutes' in args and 'minutes' not in args)):
         raise ValueError('Check note, ref and scheduling arguments.')
@@ -165,15 +164,15 @@ def _changes(args, previous, current, max_hours):
     try:
         if 'minutes' in args:
             lower, upper = args['minutes'], args.get('max_minutes', args['minutes'])
-            if type(lower) is not int or type(upper) is not int or not 1 <= lower <= upper <= max_hours * 60:
+            if type(lower) is not int or type(upper) is not int or not 1 <= lower <= upper:
                 raise ValueError
             due = current + timedelta(minutes=randint(lower, upper))
         else:
-            due = datetime.fromisoformat(args['at']).astimezone()
-        if not current < due <= current + timedelta(hours=max_hours):
+            due = followup_context.local_time(args['at'])
+        if due <= current:
             raise ValueError
     except (ValueError, TypeError, OverflowError, OSError) as exc:
-        raise ValueError(f'Choose a future time within {max_hours} hours.') from exc
+        raise ValueError('Choose a valid future time.') from exc
     return {**changes, 'due': due.isoformat()}
 
 
@@ -217,10 +216,11 @@ def _schedule(chat, args):
             turn.renewed_followup_id = None
         return f'Follow-up {key}: {state}.', '成功', 'reply_later'
 
-    cfg = chat.cfg.tools or {}
     current = datetime.now().astimezone()
     try:
-        changes = _changes(args, target or parent or {}, current, int(cfg.get('reply_later_max_hours', 24)))
+        prior = target or parent or {}
+        sources = prior.get('source_ids', list(turn.input_message_ids))
+        changes = _changes(args, prior, current, sources)
     except ValueError as exc:
         return str(exc), '被拒绝', 'reply_later'
     if 'due' not in changes and (not target or set(args) == {'id'}):
@@ -230,19 +230,12 @@ def _schedule(chat, args):
         save(chat, saved)
         return f"Updated {target['id']} for {target['due']}.", '成功', 'reply_later'
 
-    max_pending = int(cfg.get('reply_later_max_pending', 3))
-    max_deferrals = int(cfg.get('reply_later_max_deferrals', 2))
-    if len(pending_rows) >= max_pending:
-        return f'At most {max_pending} reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
-    depth = parent['depth'] + 1 if parent else 1
-    if depth > max_deferrals:
-        return f'The same follow-up may be postponed at most {max_deferrals} times.', '被拒绝', 'reply_later'
     key = uuid.uuid4().hex
     saved.setdefault('pending', []).append({
         'id': key, 'state': 'pending', 'created_at': current.isoformat(), **changes,
         'batch_id': turn.processing_batch or turn.reply_later_batch or turn.regeneration_parent_message_id or key,
-        'depth': depth, 'deferred': False,
-        'source_ids': parent['source_ids'] if parent else list(turn.input_message_ids),
+        'deferred': False,
+        'source_ids': sources,
         'reply_route': turn.reply_route or [None], 'reply_origin': turn.reply_origin,
     })
     save(chat, saved)

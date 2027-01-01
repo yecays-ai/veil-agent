@@ -196,7 +196,7 @@ class CalendarDB:
         with self.transaction(read=True) as db:
             return [json.loads(body) for body, in db.execute("""
                 SELECT body FROM records WHERE kind IN ('note','plan')
-                    OR (kind='event' AND state='active' AND day BETWEEN ? AND ?)
+                    OR (kind='event' AND state!='cancelled' AND (day BETWEEN ? AND ? OR repeat!='none'))
                 ORDER BY rowid
             """, (today, through))]
 
@@ -225,18 +225,15 @@ class CalendarDB:
         if end:
             filters.append("day <= :end")
         if state is not None and kind != 'sticky':
-            filters.append("""effective_state(repeat,state,
+            filters.append("""effective_state(CASE WHEN kind='note' THEN repeat END,state,
                 (SELECT c.body->>'state' FROM checks c WHERE c.day=:today AND c.id=records.id)) = :state""")
         order = 'rowid'
         if kind == 'deadline':
             order = "day, rowid"
         elif kind == 'event':
-            if start or end:
-                order = 'day, slot, rowid'
-            else:
-                order = """CASE WHEN day>=:today THEN day END ASC NULLS LAST,
-                           CASE WHEN day>=:today THEN slot END, day DESC, slot DESC,
-                           CASE WHEN day>=:today THEN rowid ELSE -rowid END"""
+            order = """CASE WHEN day>=:today THEN day END ASC NULLS LAST,
+                       CASE WHEN day>=:today THEN slot END, day DESC, slot DESC,
+                       CASE WHEN day>=:today THEN rowid ELSE -rowid END"""
         elif not kind:
             # Today's appointments, then standing tasks, then newest archived appointments.
             order = """CASE WHEN kind!='event' THEN 1 WHEN day=:today THEN 0 ELSE 2 END,
@@ -252,7 +249,7 @@ class CalendarDB:
             rows = db.execute("""
                 SELECT r.body FROM records r
                 LEFT JOIN checks c ON c.day=:day AND c.id=r.id
-                WHERE r.repeat='daily' AND r.state!='paused'
+                WHERE r.kind='note' AND r.repeat='daily' AND r.state!='paused'
                   AND (:ids IS NULL OR r.id IN (SELECT value FROM json_each(:ids)))
                   AND (c.body->>'state' IS NOT 'completed' OR (:allow AND c.body->>'by'='character'))
                 ORDER BY r.rowid
@@ -287,7 +284,10 @@ class CalendarDB:
         with self.transaction(read=True) as db:
             sql = 'SELECT id,schedule,missed FROM reminders WHERE missed IS NOT NULL'
             rows = db.execute(sql) if key is None else db.execute(sql + ' AND id=?', (key,))
-            return {(rid, schedule): missed for rid, schedule, missed in rows}
+            result = {}
+            for rid, schedule, missed in rows:
+                result.setdefault(rid, {})[schedule] = missed
+            return result
 
     def finish_daily_reminder(self, day, *, failed, hint=False):
         with self.transaction() as db:
@@ -360,14 +360,15 @@ class CalendarDB:
                 db.execute('INSERT INTO tracking VALUES (?)', (day,))
 
 
-def reminder_candidates(db, through):
+def reminder_candidates(db):
     candidates = db.execute("""
         SELECT r.body, m.status FROM records AS r
         LEFT JOIN reminders AS m ON m.id=r.id AND m.schedule=json_extract(r.body,'$.reminder_revision')
-        WHERE r.body->>'remind'=1 AND r.state='active'
-          AND r.day <= ? AND m.status IS NOT 'processed'
+        WHERE ((r.body->>'remind'=1 AND r.state='active') OR
+               (r.kind='event' AND r.repeat!='none' AND r.body->'exceptions' IS NOT NULL AND r.state!='cancelled'))
+          AND m.status IS NOT 'processed'
         ORDER BY r.day, r.rowid
-    """, (through,))
+    """)
     for body, status in candidates:
         yield json.loads(body), status
 

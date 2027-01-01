@@ -8,7 +8,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import Response
 
-from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES
+from veil.chat.attachment_utils import MAX_VOICE_UPLOAD_BYTES
 from veil.paths import atomic_write_bytes
 from veil.server.http_routes import MEMORY_FLAGS, ApiRoutes
 from veil.server.http_transport import (
@@ -46,7 +46,6 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
     GET_ROUTES = {
         '/api/health': ApiRoutes._get_health,
         '/api/events': ApiRoutes._get_events,
-        '/api/mobile/screen-share': lambda h, q: h._phone_screen_share(),
         '/api/screen-pop/next': ApiRoutes._get_screen_pop_next,
         '/api/chat/search': ApiRoutes._get_chat_archive,
         '/api/chat/together': ApiRoutes._get_chat_archive,
@@ -78,12 +77,11 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             ('/api/screen-pop/claim', '/api/screen-pop/event'),
             (ApiRoutes._post_screen_pop, (2048, 'invalid screen-pop request')),
         ),
-        '/api/life': (ApiRoutes._post_life, (20_000, 'invalid life record')),
+        '/api/life': (ApiRoutes._post_life, JSON_BODY),
         '/api/wallet': (ApiRoutes._wallet, JSON_BODY),
         '/api/bookkeeping': (ApiRoutes._bookkeeping, LARGE_JSON_BODY),
         '/api/stickers/upload': (ApiRoutes._post_sticker_upload, (3_300_000, 'bad request')),
         '/api/media': (ApiRoutes._post_upload, (MAX_MEDIA_BYTES * 2, 'invalid image')),
-        '/api/mobile/screen-share': (ApiRoutes._phone_screen_share, (MAX_PHOTO_BYTES * 2, 'invalid image')),
         '/api/voice': (lambda h, b: h._post_upload(b, voice=True), (MAX_VOICE_UPLOAD_BYTES * 2, 'invalid voice')),
         '/api/chat/together': (ApiRoutes._post_chat_archive, JSON_BODY),
         '/api/chat/translate': (ApiRoutes._post_translate, JSON_BODY),

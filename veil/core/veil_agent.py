@@ -160,6 +160,7 @@ class Chat:
             self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona, cfg=cfg)
         self.pending_replacements = set()
         if getattr(memory, 'event_memory', None):
+            memory.brain_authority.notify_edit = self.notify_edit
             self.pending_replacements.update(mid for row in store.read_incremental(self.path)
                                              for mid in row.get('replaced_message_ids', ()))
         if self.pending_replacements:
@@ -202,11 +203,23 @@ class Chat:
         self.history, self.rounds = self.recent()
         self.opening_pending, self.opening_refresh_needed, self.last_self, self.trim_noted = True, True, None, False
 
+    def notify_edit(self, section, changes):
+        text = f"{self.cfg.name} 修改了你写的内容（{section}）\n{changes}"
+        # The edit is already committed. A failed receipt must not turn it into a rejected write.
+        try:
+            row = self.user_notices.record_timeline(text, kind='memory_edit')
+            if self.publish_timeline:
+                self.publish_timeline(row)
+        except (OSError, UserError) as exc:
+            logging.warning('Edit saved but timeline notice failed (%s)', type(exc).__name__)
+            self.output(f'{text}\n修改已保存，时间线通知异常，请在相应页面核对。')
+
     def _notify_lan_record_changed(self, before, after, undo_id=None):
         label = lambda r: ' '.join(p for p in (str(r.get('date') or '')[5:].replace('-', '/'), r.get('time') or '', str(r.get('title') or '')) if p)
         sink = (self.bg.on_message if self.turn.autonomy and self.bg else None) or self.output
         if not before:
-            text = identity_text('{character_name} 记下了日程：', self.cfg) + label(after)
+            kind = '截止日' if after['kind'] == 'deadline' else '日程'
+            text = identity_text('{character_name} 记下了', self.cfg) + kind + '：' + label(after)
             sink(LifeNotice(text, after['id'], undo_id))
             return
         old, new = label(before), label(after)

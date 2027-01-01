@@ -224,10 +224,7 @@ class ExperienceMemory:
         if not self.enabled() or self.memory is None or not self.settings['recent_days']:
             return None
         try:
-            from veil.brain.recall.recall_rotation import (
-                MEMORY_READ_PAGE_CHARS,
-                bookends,
-            )
+            from veil.brain.recall.recall_rotation import bookends
             now = self._now()
             cutoff = now - timedelta(days=self.settings['recent_days'])
             budget = int(self.settings['recent_chars'])
@@ -246,10 +243,9 @@ class ExperienceMemory:
                 prefix = f'- [memory_id:{mid}] {title}: ' if title else f'- [memory_id:{mid}] '
                 body, pointer, truncated = ' '.join(text.split()), '', False
                 line = f'{prefix}{body}'
-                if len(line) > remaining or (read_tool and len(body) > MEMORY_READ_PAGE_CHARS):
-                    entry_cap = min(remaining, max(min(budget, 480), budget // 2))
+                if len(line) > remaining:
                     pointer = f' ({read_tool} with memory_id "{mid}")' if read_tool else ''
-                    body_limit = min(MEMORY_READ_PAGE_CHARS, entry_cap - len(prefix) - len(pointer)) if read_tool else entry_cap - len(prefix)
+                    body_limit = remaining - len(prefix) - len(pointer)
                     snippet = (bookends(text, lambda part: len(' '.join(part.split())) <= body_limit)
                                if read_tool else body[:max(0, body_limit - 1)].rstrip() + '…')
                     if body_limit < 0 or not (snippet or pointer):

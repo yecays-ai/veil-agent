@@ -23,7 +23,6 @@ from veil.life.wallet import transfer_message_id
 from veil.tools.tool_activity import display_call
 from veil.tools.tool_facts import tool_fact_rows
 
-REACTION_REPLY_WINDOW_SECONDS = 300
 CARD_ACTIONS = {'create_transfer': 'transfer', 'create_gift': 'gift', 'card_receive': 'receive', 'card_accept': 'accept', 'card_decline': 'decline'}
 MEMORY_KIND_LABELS = {
     'search': '搜索命中', 'feel': '情绪相关', 'context': '借上文命中', 'opening': '开场', 'rotation': '轮换选出',
@@ -58,7 +57,7 @@ def valid_message_action(body):
         return set(body) == {'action', 'media_id'} and isinstance(mid := body['media_id'], str) and bool(MEDIA_ID_PATTERN.fullmatch(mid))
     if action == 'read' or (action == 'delete' and 'message_ids' in body):
         ids = body.get('message_ids')
-        return set(body) == {'action', 'message_ids'} and isinstance(ids, list) and 1 <= len(ids) <= 100 and all(_valid_id(i) for i in ids)
+        return set(body) == {'action', 'message_ids'} and isinstance(ids, list) and bool(ids) and all(_valid_id(i) for i in ids)
     if action not in ('memory', 'heart', 'react', 'voice_state', 'delete', 'edit', 'favorite', 'recall', 'regenerate',
                       'card_receive', 'card_accept', 'card_decline') or not _valid_id(body.get('message_id')):
         return False
@@ -68,7 +67,7 @@ def valid_message_action(body):
         'voice_state': lambda: set(body) == base | {'state'} and body.get('state') in ('transcript_viewed', 'played_partial', 'played_complete'),
         'edit': lambda: set(body) in (base | {'content'}, base | {'content', 'previous_content'})
                 and isinstance(body.get('previous_content', ''), str)
-                and isinstance(v := body['content'], str) and 0 < len(v) <= 12000 and bool(v.strip()),
+                and isinstance(v := body['content'], str) and bool(v.strip()),
         'favorite': lambda: set(body) == base | {'favorite'} and type(body.get('favorite')) is bool,
     }
     return checks[action]() if action in checks else set(body) == base
@@ -219,15 +218,11 @@ def _offer_reaction_reply(hub, payload):
     with hub.cond:
         if not hub.ready or hub.chat_occupied or hub.stopping or hub.stopped or hub.is_user_composing():
             return
-        last = next((r for r in reversed(hub.events) if r['kind'] in ('user', 'assistant') and r.get('message_id')), None)
-        if (
-            last and last['kind'] == 'assistant' and last['message_id'] == payload['message_id']
-            and 0 <= timeline_time(payload['time']) - timeline_time(last['time']) <= REACTION_REPLY_WINDOW_SECONDS
-        ):
-            from veil.core.facts import wrap_untrusted_tool_data
-            notice = wrap_untrusted_tool_data('chat_reaction', 'Chat reaction:', f"{payload['text']} [chat:{last['message_id']}]")
-            hub.input_coordinator.enqueue(ChatAction('system_notice', (notice, (), (last['message_id'], payload['time'], payload['emoji']))))
-            hub.busy = True
+        from veil.core.facts import wrap_untrusted_tool_data
+        mid = payload['message_id']
+        notice = wrap_untrusted_tool_data('chat_reaction', 'Chat reaction:', f"{payload['text']} [chat:{mid}]")
+        hub.input_coordinator.enqueue(ChatAction('system_notice', (notice, (), (mid, payload['time'], payload['emoji']))))
+        hub.busy = True
 
 
 def publish_interaction_update(hub, chat, event):

@@ -229,7 +229,7 @@ export function ComposerDrawer({
                   <input
                     type="text"
                     value={giftEmoji}
-                    onChange={(e) => setGiftEmoji(e.target.value.slice(0, 4))}
+                    onChange={(e) => setGiftEmoji(e.target.value)}
                     className="w-10 h-10 rounded-[12px] text-center text-[19px] focus:outline-none shrink-0 bg-surface-strong border border-accent"
                     aria-label="礼物表情或记号"
                   />

@@ -155,6 +155,18 @@ class BookkeepingTests(unittest.TestCase):
             self.assertEqual(restored['transactions'], backup['transactions'])
             self.assertFalse(restored['wallet']['transactions'])
 
+    def test_short_month_billing_uses_its_last_day(self):
+        from datetime import date
+        from unittest.mock import patch
+
+        from veil.life.bookkeeping import period_keys
+        with patch('veil.life.bookkeeping.date', wraps=date) as clock:
+            for year, last in ((2027, 28), (2028, 29)):
+                clock.today.return_value = date(year, 2, last)
+                days = [f'{year}-02-{last-1}', f'{year}-02-{last}']
+                values = period_keys({'prefs': {'monthStartDay': 31}, 'transactions': [{'dateKey': d} for d in days]})
+                self.assertEqual((values[days[0]], values[days[1]], values['daysLeft']), (f'{year}-01', f'{year}-02', 31))
+
     def test_monthly_budget_conflicts_only_with_the_same_member_and_keeps_tool_view_current(self):
         def budget(member, amount):
             return {'walletPrefs': {member: {'monthlyBudget_cents': amount}}}

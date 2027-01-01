@@ -251,7 +251,6 @@ export const AddRecordPage: React.FC<AddRecordPageProps> = (props) => {
             <span className="text-[13px] text-ledger-ink-muted shrink-0 w-9">备注</span>
             <input
               type="text"
-              maxLength={40}
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="写一句备注或名称..."

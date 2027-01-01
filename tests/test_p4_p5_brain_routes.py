@@ -744,9 +744,12 @@ class P4P5BrainRoutesTest(TestCase):
         payload = self.get('/api/brain/recall-turns?page=abc&limit=xyz', 400)
         self.assertIn('整数', payload['error'])
 
-        # 2. Excessive custom date range (> 366 days) returns 400
-        payload = self.get('/api/brain/growth?range=custom&from_date=2020-01-01&to_date=2026-11-27', 400)
-        self.assertIn('366', payload['error'])
+        payload = self.get('/api/brain/growth?range=custom&from_date=2020-01-01&to_date=2026-11-27')
+        summary = payload['summary']
+        self.assertEqual((summary['from_date'], summary['to_date']), ('2020-01-01', '2026-11-27'))
+        self.assertLess(len(payload['days']), 366)
+        self.assertEqual(summary['events_created'], sum(row['events_created'] for row in payload['days']))
+        self.assertGreater(summary['events_created'], 0)
 
         # 3. Event with first_at is counted in growth_analysis and day_changes
         res = brain_p4_api.growth_analysis(self.hub, range_key='custom', from_date='2026-11-25', to_date='2026-11-25')

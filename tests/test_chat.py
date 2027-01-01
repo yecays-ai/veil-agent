@@ -1263,7 +1263,7 @@ class ChatTests(unittest.TestCase):
                 with patch.object(reopened, 'send', side_effect=AssertionError('duplicate wake')):
                     calendar_due(reopened, reopened.life_records.claim_due_reminder(), self.fail)
                 self.assertIsNone(records.claim_due_reminder())
-                self.assertEqual((row['id'], row['reminder_revision']) in records.missed_reminders(), missed)
+                self.assertEqual(row['reminder_revision'] in records.missed_reminders().get(row['id'], {}), missed)
                 self.assertEqual([m['content'] for m in reopened.history_events if m.get('life_id') == row['id']],
                                  [str(shown[0])])
 

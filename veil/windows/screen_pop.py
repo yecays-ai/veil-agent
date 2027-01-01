@@ -12,14 +12,13 @@ _ANIMATIONS = frozenset({'scroll', 'fade', 'bounce'})
 _POSITIONS = frozenset({'top', 'center', 'bottom'})
 MAX_DANMAKU_DURATION = 20
 DEFAULT_DANMAKU_DURATION = 12
-MAX_TEXT_CHARS = 500
 
 SCREEN_POP_TOOL = local_tool(
     'ambush_screen',
     'Show screen text as an OK popup or animated danmaku. The result confirms display; '
     'activity records dismissal or completion.',
     {
-        'text': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TEXT_CHARS},
+        'text': {'type': 'string', 'minLength': 1},
         'style': {'type': 'string', 'enum': ['popup', 'danmaku']},
         'count': {'type': 'integer', 'minimum': 1, 'maximum': 10,
                   'description': 'Popup only, number of layered windows.'},
@@ -41,8 +40,8 @@ def normalize_screen_pop_args(args):
         raise ValueError('invalid ambush_screen arguments')
     text = args.get('text')
     style = args.get('style')
-    if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_CHARS:
-        raise ValueError('text must contain 1 to 500 characters')
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError('text must not be empty')
     if len(text.encode('utf-8')) > 2000:
         raise ValueError('text is too long')
     if style not in ('popup', 'danmaku'):

@@ -212,11 +212,11 @@ function ReceiptForm({
           {onDelete ? (
             <label>
               <span className="block text-[11px] text-ledger-ink-muted mb-1 px-0.5">备注内容</span>
-              <textarea rows={2} maxLength={120} value={titleText} onChange={e => setTitleText(e.target.value)}
+              <textarea rows={2} value={titleText} onChange={e => setTitleText(e.target.value)}
                 className={titleClass + ' py-2.5 leading-relaxed resize-none'} />
             </label>
           ) : (
-            <input type="text" maxLength={90} value={titleText} onChange={e => setTitleText(e.target.value)}
+            <input type="text" value={titleText} onChange={e => setTitleText(e.target.value)}
               placeholder={placeholder} className={titleClass + ' h-11 placeholder:text-[#B0A69B]'} />
           )}
         </div>

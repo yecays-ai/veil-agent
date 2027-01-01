@@ -220,7 +220,7 @@ function NamedThemePresets({ state, onApply }: { state: DesktopState; onApply: (
   return <div className="space-y-2 mt-3">
     <div className="preview-section-label">我的预设（{presets.length}/10）</div>
     <div className="flex gap-2">
-      <input className="preview-pill min-w-0 flex-1 text-left" aria-label="预设名称" value={name} maxLength={60} placeholder="预设名称" onChange={e => setName(e.target.value)} />
+      <input className="preview-pill min-w-0 flex-1 text-left" aria-label="预设名称" value={name} placeholder="预设名称" onChange={e => setName(e.target.value)} />
       <button className="preview-pill" type="button" disabled={busy || !ready || !name.trim() || presets.length >= 10}
         onClick={() => void run(async () => {
           await persist([...presets, { id: crypto.randomUUID(), name: name.trim(), snapshot: await captureTheme(state) }]);

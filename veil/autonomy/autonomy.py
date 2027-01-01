@@ -188,10 +188,10 @@ class AutonomyController:
         try:
             if not isinstance(alarm['alarm_id'], str) or not alarm['alarm_id'] or alarm['state'] not in ALARM_STATES:
                 raise ValueError
-            if not isinstance(alarm['reason'], str) or alarm['state'] == 'pending' and not alarm['reason'].strip():
+            if not isinstance(alarm['reason'], str):
                 raise ValueError
             if alarm['state'] != 'cancelled':
-                datetime.fromisoformat(alarm['at']).astimezone()
+                followup_context.local_time(alarm['at'])
         except (TypeError, KeyError, ValueError, OverflowError, OSError) as exc:
             raise UserError('Scheduled wake state is incomplete. Keep the data folder intact.') from exc
         return alarm
@@ -215,15 +215,11 @@ class AutonomyController:
             records = self._read_alarms()
         alarms = (a for a in records if a['state'] == 'pending' or
                   recovering and a['state'] == 'claimed' and a['alarm_id'] not in self.claimed_alarm_ids)
-        return sorted(alarms, key=lambda a: self._local_time(a['at']))
-
-    @staticmethod
-    def _local_time(value):
-        return datetime.fromisoformat(value).astimezone()
+        return sorted(alarms, key=lambda a: followup_context.local_time(a['at']))
 
     @staticmethod
     def _alarm_note(alarm):
-        return alarm['reason'] + (' ' + alarm['ref'] if alarm.get('ref') else '')
+        return ' '.join(filter(None, (alarm['reason'], alarm.get('ref')))) or alarm['at']
 
     @staticmethod
     def _alarm_note_bytes(note):
@@ -233,7 +229,7 @@ class AutonomyController:
         batch, at, remaining = [], None, ALARM_CONTEXT_BYTES
         quiet = self.quiet_enabled()
         for alarm in pending:
-            when = self._local_time(alarm['at'])
+            when = followup_context.local_time(alarm['at'])
             if quiet and self._quiet_bounds(when):
                 continue
             when = max(current, when)
@@ -298,14 +294,14 @@ class AutonomyController:
             return f'Cancelled {len(chosen)} scheduled wake(s).', '成功', 'cancel scheduled wake'
         if not self.activity.enabled():
             return 'Autonomous activity is paused. Resume it before scheduling a wake.', '被拒绝', 'set_my_alarm'
-        if not isinstance(reason, str) or not reason.strip():
-            return 'Give a note for this wake.', '被拒绝', 'set_my_alarm'
+        if not isinstance(reason, str):
+            return 'The optional alarm note must be text.', '被拒绝', 'set_my_alarm'
         ref = args.get('ref', '')
         if not followup_context.valid_ref(ref):
             return 'Use a valid follow-up ref.', '被拒绝', 'set_my_alarm'
         reason = reason.strip()
         try:
-            scheduled = datetime.fromisoformat(at.strip()).astimezone()
+            scheduled = followup_context.local_time(at)
         except (ValueError, OverflowError, OSError):
             return 'The at value must be a valid local ISO timestamp.', '被拒绝', 'set_my_alarm'
         current = datetime.now().astimezone()
@@ -332,7 +328,7 @@ class AutonomyController:
                 'reserved for scheduled wakes before natural wakes.')
         if reserved > remaining > 0:
             note += ' There are more scheduled wake slots than remaining; earlier alarms have priority.'
-        return (f'Wake {alarm["alarm_id"]} is scheduled for {scheduled.isoformat()}. Your note: {reason}{note}'
+        return (f'Wake {alarm["alarm_id"]} is scheduled for {scheduled.isoformat()}. {reason}{note}'
                 ' It rings even if your natural rhythm is set to quiet or off.', '成功', f'{scheduled.isoformat()} | {reason}')
 
     def _read_rhythm(self):
@@ -559,19 +555,10 @@ class AutonomyController:
             parts.append(prompts.fill(prompts.text('autonomy.wake_quiet'), {'hours': self.quiet_text()}))
         parts.append(prompts.fill(prompts.text('autonomy.wake_rhythm'), {'rhythm': self.rhythm_text()}))
         if pending := self._pending_alarms():
-            shown = []
-            remaining = ALARM_CONTEXT_BYTES
-            for alarm in pending:
-                when = self._local_time(alarm['at']).strftime('%Y-%m-%d %H:%M')
-                line = f'{alarm["alarm_id"]} at {when} {json.dumps(alarm["reason"], ensure_ascii=False)}'
-                if alarm.get('ref'):
-                    line += ' ' + json.dumps(alarm['ref'], ensure_ascii=False)
-                remaining -= len(line.encode()) + 2
-                if remaining < 0:
-                    shown.append(f'{len(pending)} pending in total. See my_log(view=alarms).')
-                    break
-                shown.append(line)
-            parts.append(prompts.fill(prompts.text('autonomy.wake_scheduled'), {'alarms': '; '.join(shown)}))
+            alarm = pending[0]
+            nearest = json.dumps({k: alarm[k] for k in ('alarm_id', 'at', 'reason', 'ref') if alarm.get(k)}, ensure_ascii=False)
+            parts.append(prompts.fill(prompts.text('autonomy.wake_scheduled'), {
+                'alarms': f'{len(pending)} pending. See my_log(view=alarms). Nearest: {nearest}'}))
         return ' '.join(parts)
 
     def _today(self, stamp=None):
@@ -622,7 +609,7 @@ class AutonomyController:
         quiet = self.in_quiet(current)
         due, missed = [], False
         for alarm in pending:
-            at = self._local_time(alarm['at'])
+            at = followup_context.local_time(alarm['at'])
             if at > current:
                 break
             if remaining <= 0 or quiet or self.in_quiet(at):

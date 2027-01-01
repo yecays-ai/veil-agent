@@ -83,7 +83,7 @@ class UserNotices:
 
     def record_timeline(self, text, kind='timeline', *, event_id=None):
         """Append one already-delivered timeline note for both the chat UI and next model turn."""
-        normalized = ' '.join(str(text or '').split())[:MAX_TEXT]
+        normalized = str(text or '').strip()
         if not normalized:
             return None
         with self.lock:

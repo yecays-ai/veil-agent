@@ -227,7 +227,8 @@ class MobileLanTest(TestCase):
             self.assertNotIn('7小时', result)
             self.assertEqual(query_history(root, {'topic': '天气', 'view': 'stats'})[1], '被拒绝')
             self.assertEqual(self.request(port, report, {'event': '记录 天气'}, key=key)[0], 400)
-            self.assertEqual(self.request(port, report, {'event': '记录 天气 ' + 'x'*241}, key=key)[0], 400)
+            self.assertEqual(self.request(port, report, {'event': '记录 天气 ' + 'x'*241}, key=key)[0], 200)
+            self.assertIn('x' * 241, query_history(root, {'topic': '天气'})[0])
             self.assertTrue(any(row['title'] == '天气' and row['detail'] == '晴 18°C | 微风'
                                 for row in json.loads(self.request(port, admin)[2])['rows']))
             self.assertEqual(self.request(port, admin, {'action': 'clear'})[0], 200)
@@ -756,7 +757,7 @@ class MobileLanTest(TestCase):
                 'amount': '5', 'note': 'fixture', 'client_id': 'client-demo'}},
             '/api/models/use': {'role': 'autonomy', 'model': 'mock'},
             '/api/request-reply': {},
-            '/api/life': {'action': 'fixture'},
+            '/api/life': {'kind': 'note', 'title': 'fixture', 'content': '中' * 12001},
             '/api/pending-approvals': {'id': 'fixture', 'decision': 'deny'},
             '/api/approve': {'id': 1, 'answer': 'n'},
             '/api/voice': {'mime': 'audio/ogg', 'data': 'test'},
@@ -769,6 +770,7 @@ class MobileLanTest(TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(self.request(port, path, data)[0], 200)
                     self.assertEqual(calls[-1], ('POST', path, data))
+            self.assertEqual(self.request(port, '/api/mobile/screen-share', {})[0], 404)
             for model in ('mock', ''):
                 selection = {'role': 'translation', 'model': model}
                 self.assertEqual(self.request(port, '/api/models/use', selection)[0], 200)

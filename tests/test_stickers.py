@@ -31,11 +31,17 @@ class StickerTests(unittest.TestCase):
         self.assertEqual([r['name'] for r in rows], ['打人', 'two', '开心', '哭'])
         self.assertEqual(skipped, ['看不懂这行'])
 
-    def test_pack_sticker_names_are_short_unique_and_findable(self):
+    def test_empty_packs_do_not_consume_sticker_capacity(self):
+        for i in range(61):
+            self.library.add_pack(str(i))
+        self.library.add_bytes('60', 'ok', PNG)
+        self.assertEqual(self.library.pack_summary(), '60 (1)')
+
+    def test_pack_sticker_names_are_complete_unique_and_findable(self):
         self.library.add_pack('丑猫')
         first = self.library.add_bytes('丑猫', '打人打人打人打人打人打人', PNG)
         second = self.library.add_bytes('丑猫', first['name'], GIF)
-        self.assertEqual(len(first['name']), 10)
+        self.assertEqual(first['name'], '打人' * 6)
         self.assertNotEqual(first['name'], second['name'])
         self.assertEqual(self.library.find('丑猫', first['name'].upper())['id'], first['id'])
         self.assertEqual(self.library.pack_summary(), '丑猫 (2)')

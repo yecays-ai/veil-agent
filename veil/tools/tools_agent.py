@@ -226,7 +226,6 @@ def open_tool_services(stack, files, native, web_factory, jobs):
         if files.lab:
             from veil.life.lab_preview import LabPreview
             preview = LabPreview(files.workspace, platform_enabled=os.name == 'nt', legacy_lab_name=files.lab.name)
-            begin.append(preview.begin_request)
             bindings.append(ToolBinding(lambda: preview.tools if enabled() else (),
                                             lambda n, a, p, stop, _: preview.invoke(a, should_stop=stop), _path_preview))
     directory = mount_tools(files, native, bindings=bindings, begin=begin, jobs=jobs)
@@ -555,8 +554,6 @@ class FilesystemTools:
             target = matches[0] if matches else target / part
             if (target.exists() or target.is_symlink()) and _redirected(target):
                 raise ValueError('workspace links are not writable')
-        if len(str(target)) > 240:
-            raise ValueError('workspace path exceeds 240 characters')
         resolved = checked_path(root, str(target))
         if not resolved.is_relative_to(root) or resolved == root:
             raise ValueError('outside workspace')

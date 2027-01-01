@@ -793,7 +793,7 @@ class InteractionAwarenessTests(unittest.TestCase):
               color: var(--veil-accent); text-shadow: 0 0 4px #ddd;
             }
         }"""
-        self.assertEqual(invoke(chat, {'css': css, 'reset': False})[1], '成功')
+        self.assertEqual(invoke(chat, {'css': css, 'minutes': 90, 'reset': False})[1], '成功')
         saved = current(chat)
         for bad in ('body, .veil-bubble-ai {display:none}', '.veil-bubble-ai { & + button {opacity:0} }',
                     '@import "theme.css";', '@media all { .veil-bubble-ai { background: url(image.png) } }',

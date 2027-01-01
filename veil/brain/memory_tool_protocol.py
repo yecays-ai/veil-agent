@@ -8,7 +8,6 @@ from veil.brain.storage.primitives import (
 from veil.tools.tool_access import local_tool
 
 PINNED_LIMIT = 8
-CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500
 
 turn_provenance: ContextVar[dict | None] = ContextVar('turn_provenance', default=None)
 
@@ -33,18 +32,17 @@ _SOURCES = _refs('Optional provenance refs (chat:<id>, autonomy:<id>).')
 
 HOLD = local_tool(
     'hold',
-    'Save first-person experiences or append progress whenever you judge them worth keeping: shared moments, decisions and why, '
-    'relationship shifts, changes of mind or abilities. Not small talk, game logs, status reports, transcripts or to-dos (life_record). '
+    'Save experiences you want to remember, or append progress with link_to. '
     'Edit existing memories via trace_mem; say saved only when confirmed.',
     {
         'content': _text('First-person memory text noting when it happened (e.g. 11-16). With link_to appends progress.'),
-        'title': _text('Short title; required for a new memory, optional with link_to.'),
+        'title': _text('Title; required for a new memory, optional with link_to.'),
         'link_to': _text('Shown memory ID this continues: appends new progress (or links separately if locked).'),
         'sources': _SOURCES,
         'why_remembered': _text('Optional: why this matters, in first person.'),
         'interpretation': _text('Optional: your own reading at the time (never treated as fact).'),
         'importance': _priority('New memory only: 1-10 (default 5); controls opening priority.'),
-        'pinned': _flag(f'New memory only: core memory (max {PINNED_LIMIT}, requires why_remembered, omit importance).'),
+        'pinned': _flag(f'New memory only: core memory (max {PINNED_LIMIT}, importance 10).'),
     },
     required=['content'],
 )
@@ -57,7 +55,6 @@ SEARCH = local_tool(
         'limit': {
             'type': 'integer',
             'minimum': 1,
-            'maximum': 32,
             'description': 'Omit to prefer full entries. Set a count to share space among previews, or 1 for a deeper look.',
         },
         'offset': {'type': 'integer', 'minimum': 0},
@@ -70,7 +67,7 @@ SEARCH = local_tool(
 TRACE = local_tool(
     'trace_mem',
     'Edit or manage an existing memory by exact ID. Read the complete current version before replacing its body, '
-    'changing title/why, or merging. For later progress, use hold(link_to) instead.',
+    'changing title/why, or merging. Locked memories cannot change. The user is notified of edits to their text.',
     {
         'bucket_id': _text('Exact shown memory ID; read_memory first if its version is missing or changed.'),
         'old_str': _text('Exact unique passage to replace (pair with new_str).'),
@@ -78,9 +75,9 @@ TRACE = local_tool(
         'content': _text('Replace the whole body (do not combine with old_str/new_str).'),
         'title': _text('New title.'),
         'why_remembered': _text('Why this matters to you. Empty text clears the current reason.'),
-        'edit_reason': _text('Short reason kept in VEIL history (required for pin/close_event).'),
+        'edit_reason': _text('Reason kept in VEIL history (required for close_event).'),
         'importance': _priority('Opening priority (1-10).'),
-        'pinned': _flag('true pins (importance=10, needs edit_reason); false unpins.'),
+        'pinned': _flag('true pins (importance=10); false unpins.'),
         'sources': _SOURCES,
         'move_stage': _text('Stage ID from memory_timeline to move (use with move_to).'),
         'move_to': _text('Target shown memory_id or event_id for move_stage.'),
@@ -119,7 +116,7 @@ MEMORY_TIMELINE = local_tool(
     {
         'event_id': {'type': 'string'},
         'offset': {'type': 'integer', 'minimum': 0},
-        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 60},
+        'limit': {'type': 'integer', 'minimum': 1},
     },
     required=['event_id'],
 )

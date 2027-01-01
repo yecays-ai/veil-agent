@@ -50,13 +50,13 @@ class HoldImportanceTests(Base):
         self.assertEqual(self._count(), 0)
 
 class PinnedTests(Base):
-    def test_pinned_needs_a_reason_and_forbids_importance(self):
-        _, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True})
-        self.assertEqual(state, '被拒绝')
+    def test_pinned_accepts_matching_importance_without_extra_reason(self):
+        _, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True, 'importance': 10})
+        self.assertEqual(state, '成功')
         _, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True,
                                                  'why_remembered': 'always', 'importance': 7})
         self.assertEqual(state, '被拒绝')
-        self.assertEqual(self._count(), 0)
+        self.assertEqual(self._count(), 1)
 
     def test_pinned_save_is_recorded_with_importance_10(self):
         result, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True,
@@ -80,12 +80,12 @@ class PinnedTests(Base):
         _, state, _ = self.tools.invoke('hold', {'title': 'N', 'content': 'n', 'importance': 7})
         self.assertEqual(state, '成功')
 
-    def test_pinned_is_not_available_during_autonomous_activity(self):
+    def test_pinned_is_available_during_autonomous_activity(self):
         self.tools.begin_request(True)
         result, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True,
                                                       'why_remembered': 'x'})
-        self.assertEqual(state, '被拒绝')
-        self.assertEqual(self._count(), 0)
+        self.assertEqual(state, '成功')
+        self.assertEqual(self._count(), 1)
 
     def test_hidden_pinned_memories_still_count_toward_the_cap(self):
         for i in range(PINNED_LIMIT):
@@ -96,13 +96,12 @@ class PinnedTests(Base):
         self.assertEqual(state, '被拒绝')
         self.assertEqual(self._count(), PINNED_LIMIT)
 
-    def test_trace_cannot_pin_during_autonomous_activity(self):
+    def test_trace_can_pin_during_autonomous_activity(self):
         self.write('plain')
         self.tools.begin_request(True)
         result, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'plain', 'pinned': 1})
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('autonomous', result)
-        self.assertEqual(self._row('plain')['pinned'], 0)
+        self.assertEqual(state, '成功')
+        self.assertEqual(self._row('plain')['pinned'], 1)
 
     def test_trace_priority_receipt_matches_the_saved_value(self):
         self.write('plain')
@@ -126,17 +125,14 @@ class PinnedTests(Base):
         row = self._row('plain')
         self.assertEqual((row['pinned'], row['importance']), (0, 2))
 
-    def test_trace_pin_needs_a_reason(self):
+    def test_trace_pin_without_a_reason(self):
         self.write('plain')
         result, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'plain', 'pinned': 1})
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('edit_reason', result)
-        _, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'plain', 'pinned': 1, 'edit_reason': '  '})
-        self.assertEqual(state, '被拒绝')
-        for odd_pin in ('true', '1', 1.0):
+        self.assertEqual(state, '成功')
+        for odd_pin in ('maybe', '2', 1.0):
             _, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'plain', 'pinned': odd_pin, 'edit_reason': '\u200b '})
             self.assertEqual(state, '被拒绝', odd_pin)
-        self.assertEqual(self._row('plain')['pinned'], 0)
+        self.assertEqual(self._row('plain')['pinned'], 1)
 
     def test_trace_cannot_pin_past_the_cap(self):
         for i in range(PINNED_LIMIT):

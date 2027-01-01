@@ -4,7 +4,6 @@ from decimal import Decimal
 
 from veil.autonomy import phone_push
 from veil.core.agent_types import UserError, format_cny, identity_text, user_name
-from veil.tools.pending_approvals import is_screen_share
 from veil.tools.user_notices import scoped_budget_receipt
 
 
@@ -166,10 +165,6 @@ def publish_assistant(hub, text, *, is_error, **metadata):
 
 
 def publish_approval_request(hub, row=None, *, live_id=None):
-    if row and row.get('screen_share'):
-        phone_push.notify(hub.chat.cfg, 'screen_share', store=hub.chat.store,
-                          body=identity_text('{character_name} 想查看你的手机屏幕。', hub.chat.cfg))
-        return
     if row is not None:
         event_id = _push_receipt(hub, row)
         approval = row['message_id'].removeprefix('approval:').removesuffix(':request')
@@ -184,8 +179,6 @@ def _push_receipt(hub, row):
 
 
 def approval_decided(hub, item, action):
-    if is_screen_share(item):
-        return
     _push_receipt(hub, hub.chat.pending_approvals.timeline_row(item, decision=True))
     if not scoped_budget_receipt(item):
         hub.input_coordinator.enqueue(action('system_notice', item))

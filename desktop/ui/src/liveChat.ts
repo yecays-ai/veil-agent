@@ -226,7 +226,7 @@ function whisperCard(text: string) {
   return { hint: "", secret: "" };
 }
 
-const STICKER_RE = /^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]\n?([\s\S]*)$/;
+const STICKER_RE = /^\[表情包：([^\[\]\/\n]+)\/([^\[\]\n]+)\]\n?([\s\S]*)$/;
 
 export function previewChatText(text: string): string {
   // A quote can arrive without its original card in the current page.

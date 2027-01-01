@@ -18,7 +18,6 @@ from veil.core.model_client import ProviderHTTPError
 from veil.core.model_request import is_image_input_rejection
 from veil.core.veil_agent import Budget, Chat, Store
 from veil.life.lab_preview import (
-    MAX_ITERATIONS,
     MAX_RESOURCE_REQUESTS,
     LabPreview,
     _preview_resources,
@@ -159,7 +158,7 @@ class LabPreviewToolTests(unittest.TestCase):
                 route.abort.assert_called_once_with("blockedbyclient")
                 route.fulfill.assert_not_called()
 
-    def test_preview_is_lab_scoped_two_per_request_and_sends_image_only_as_model_content(self):
+    def test_preview_is_lab_scoped_repeatable_and_sends_image_only_as_model_content(self):
         png = b"fake jpeg bytes"
         calls = []
 
@@ -193,11 +192,6 @@ class LabPreviewToolTests(unittest.TestCase):
         self.assertEqual(image_message["content"][1]["image_url"]["url"], result.image_data_uri)
 
         preview.invoke({"path": "lab/game.html"})
-        denied, denied_state, _ = preview.invoke({"path": "lab/game.html"})
-        self.assertEqual(denied_state, "被拒绝")
-        self.assertIn("two attempts", denied)
-        self.assertEqual(len(calls), MAX_ITERATIONS)
-        preview.begin_request()
         self.assertEqual(preview.invoke({"path": "lab/game.html"})[1], "成功")
 
     def test_invalid_input_and_non_windows_platform_fail_closed(self):
@@ -238,7 +232,7 @@ class LabPreviewChatImageTests(unittest.TestCase):
             lambda: preview.tools,
             lambda name, args, approval, stop, owner: preview.invoke(args, should_stop=stop),
             lambda name, args: args.get("path", name),
-        )], begin=lambda autonomy: preview.begin_request())
+        )])
         first = _tool_message(("preview-call", "test_drive", {"path": "lab/game.html"}))
         final = _text_message("I can see the rendered Lab page.")
         model, requests = _model_script(first, final, usage=(100, 20, 0))

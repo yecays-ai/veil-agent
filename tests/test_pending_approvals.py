@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from veil.core.agent_types import UserError
-from veil.tools.pending_approvals import PendingApprovals
+from veil.tools.pending_approvals import PendingApprovals, request
 
 
 class PendingApprovalsTests(unittest.TestCase):
@@ -17,6 +17,14 @@ class PendingApprovalsTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.pending = PendingApprovals(self.root, 'test', cfg=SimpleNamespace(name='Peter', user_name='Lan'))
+
+    def test_action_keeps_one_complete_explanation_without_granting_execution(self):
+        chat = SimpleNamespace(pending_approvals=self.pending, bg=None)
+        reason = '请看看' * 301
+        self.assertEqual(request(chat, {'kind': 'action', 'reason': reason})[1], '成功')
+        item, = self.pending.list()['items']
+        self.assertIn(reason, item['prompt'])
+        self.assertEqual(self.pending.decide(item['id'], 'approved')['uses_left'], 0)
 
     def test_bad_approval_file_is_not_overwritten_by_a_new_request(self):
         self.pending.path.parent.mkdir(parents=True)

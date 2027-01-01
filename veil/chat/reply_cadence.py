@@ -45,17 +45,16 @@ def _same_local_day(stamp, current):
 
 def claim_due_reply_later(chat):
     current = datetime.now().astimezone()
+    if chat.autonomy_controller and chat.autonomy_controller.in_quiet(current):
+        return None
     saved = followups.read(chat, due_by=current.timestamp())
     wakes = [s for s in saved.get('wake_log', []) if isinstance(s, str) and _same_local_day(s, current)]
     daily = int((chat.cfg.tools or {}).get('reply_later_daily_wakes', 20))
-    ctrl = chat.autonomy_controller
-    for row in followups.reminders(saved):
+    for row in sorted(followups.reminders(saved), key=lambda r: agent_types.timeline_time(r.get("due"))):
         try:
-            due = datetime.fromisoformat(row['due']).astimezone()
+            due = followup_context.local_time(row['due'])
         except (ValueError, TypeError, KeyError, OverflowError):
             continue
-        if ctrl and ctrl.quiet_enabled() and (bounds := ctrl._quiet_bounds(due)):
-            due, row['due'] = bounds[1], bounds[1].isoformat()
         if due > current:
             continue
         if len(wakes) >= daily:

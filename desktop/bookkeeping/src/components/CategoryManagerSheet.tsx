@@ -60,7 +60,6 @@ export const CategoryManagerSheet: React.FC<CategoryManagerSheetProps> = (props)
 
               <input
                 type="text"
-                maxLength={8}
                 value={draft.label}
                 onChange={(e) => setDraft({...draft, label: e.target.value})}
                 autoFocus

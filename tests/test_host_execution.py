@@ -416,8 +416,9 @@ class HostCommandExecutionTests(unittest.TestCase):
     def test_background_detach_is_forwarded_to_job_manager(self):
         jobs = Mock()
         jobs.start.return_value = '{"job_id": "host-test"}'
-        _, state, _ = invoke_run_command(self.root, {'command': 'echo ok', 'background': True, 'detach': True},
-                                         jobs=jobs)
+        args = {'command': 'echo ok', 'background': True, 'detach': True, 'label': '图' * 61}
+        _, state, _ = invoke_run_command(self.root, args, jobs=jobs)
+        self.assertEqual(jobs.start.call_args.kwargs['label'], args['label'])
         self.assertEqual(state, '成功')
         jobs.start.assert_called_once()
         self.assertTrue(jobs.start.call_args.kwargs['detach'])

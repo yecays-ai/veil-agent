@@ -2,7 +2,7 @@
 import json
 import threading
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from veil.core.agent_types import UserError
 from veil.core.facts import stable_hash
@@ -14,7 +14,6 @@ from veil.tools.job_control import (
     directory_page,
 )
 
-CLOSED_FORGOTTEN_AFTER = timedelta(days=30)
 STATES = ('passing', 'kept', 'done', 'dropped')
 
 THOUGHT_TOOL = {'type': 'function', 'function': {
@@ -77,10 +76,6 @@ class ThoughtIndex:
         data = (json.dumps({'thoughts': thoughts}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
         atomic_write_bytes(self.path, data, mode=None, sync_parent=False)
 
-    def _settle(self, stamp):
-        return [item for item in self._read() if item['state'] in ('passing', 'kept')
-                or stamp - _parse(item['last_touched']) <= CLOSED_FORGOTTEN_AFTER]
-
     @staticmethod
     def _visible(item, sources):
         origin = item.get('source_request')
@@ -93,7 +88,7 @@ class ThoughtIndex:
         action = args.get('action')
         with self.lock:
             stamp = self.clock()
-            thoughts = self._settle(stamp)
+            thoughts = self._read()
             active = [item for item in thoughts if self._visible(item, sources)]
             if action in ('list', 'list_closed'):
                 query = args.get('query', '')

@@ -141,8 +141,8 @@ def save_identity_reference(store_root, character_id, *, description=None, image
     current = read_identity_reference(store_root, character_id)
     meta = {'description': current['description'], 'updated_at': now()}
     if description is not None:
-        if not isinstance(description, str) or len(description.strip()) > 500:
-            raise UserError('固定外观描述需为不超过 500 字的文字。')
+        if not isinstance(description, str):
+            raise UserError('固定外观描述需为文字。')
         meta['description'] = description.strip()
     old_files = [p for p in base.glob('identity-reference.*') if p.suffix.lower() != '.json']
     written_name = None

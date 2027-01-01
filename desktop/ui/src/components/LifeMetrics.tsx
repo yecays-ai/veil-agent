@@ -78,7 +78,7 @@ function SleepCare({ rule, settings, change, busy, onConnect }: {
           change("care",{op:rule.nights?"update":"create",goal_minutes:Number(f.get("goal")),nights:Number(f.get("nights")),time:f.get("time")},"睡眠约定已保存");
         }}>
           <label>每晚目标（分钟）<input required type="number" inputMode="numeric" {...field} min="1" max="1440" name="goal" defaultValue={rule.goal_minutes}/></label>
-          <label>连续不足（晚）<input required type="number" inputMode="numeric" {...field} min="1" max="31" name="nights" defaultValue={rule.nights}/></label>
+          <label>连续不足（晚）<input required type="number" inputMode="numeric" {...field} min="1" name="nights" defaultValue={rule.nights}/></label>
           <label>最早提醒时间<input required type="time" {...field} name="time" defaultValue={rule.time || "09:00"}/></label>
           <button disabled={busy || !rule.enabled} className={button+" w-full" + " bg-accent text-accent-ink"}>保存睡眠约定</button>
         </form>

@@ -1525,7 +1525,9 @@ daily_budget_cny = "2"
         status = restarted.status()
         self.assertEqual(datetime.fromisoformat(status['next_wake_at']), datetime.fromisoformat(first_at))
         brief = restarted.wake_count_text()
-        self.assertLess(brief.index('Continue the spider silk research.'), brief.index('Check the new measurements.'))
+        self.assertIn('Continue the spider silk research.', brief)
+        self.assertIn('2 pending', brief)
+        self.assertNotIn('Check the new measurements.', brief)
         first_id = saved['alarms'][0]['alarm_id']
         _, state, _ = restarted.set_my_alarm({'at': '', 'reason': '', 'cancel': first_id})
         self.assertEqual(state, '成功')
@@ -2134,7 +2136,7 @@ daily_budget_cny = "2"
                 def model(messages, **kwargs):
                     payload = '\n'.join(str(m['content']) for m in messages if m.get('content'))
                     self.assertNotIn('Unrelated bait text', payload)
-                    self.assertIn('Never report waking.', payload)
+                    self.assertIn('let the moment pass', payload)
                     if messages[-1]['role'] == 'tool':
                         self.assertEqual(messages[-1]['content'], 'Half finished')
                         return _text_message('I will leave it here for now.'), 20, 5, 0

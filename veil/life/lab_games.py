@@ -3,29 +3,21 @@ from __future__ import annotations
 
 import ctypes
 import json
-import mimetypes
+import math
 import os
 import re
 import secrets
-import stat
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
 from veil.core.agent_types import identity_text
-from veil.life.lab_preview import _safe_lab_file
+from veil.life.lab_preview import _safe_lab_file, read_lab_resource
+from veil.paths import is_reparse_or_link
 
-MAX_SCORE_BODY = 2048
 MAX_SCORE_FILE = 2 * 1024 * 1024
-MAX_GAME_RESOURCE = 5 * 1024 * 1024
 ID_RE = re.compile(r'^[A-Za-z0-9_-]{8,64}$')
-REPARSE = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
-
-
-def _plain(path):
-    info = path.lstat()
-    return not stat.S_ISLNK(info.st_mode) and not (getattr(info, 'st_file_attributes', 0) & REPARSE)
 
 
 def _final_path_for_fd(fd):
@@ -65,19 +57,18 @@ class LabGames:
         """Issue a session capability for one ordinary HTML entry inside one Lab game folder."""
         if not isinstance(relative, str) or not relative:
             raise ValueError('Give a workspace-relative HTML path.')
-        subpath = relative
-        entry = _safe_lab_file(self.lab, subpath, page=True)
+        entry = _safe_lab_file(self.lab, relative, page=True)
         folder = entry.parent
-        if folder == self.lab or folder == self.lab / self.lab_name or not _plain(folder):
+        if folder == self.lab or folder == self.lab / self.lab_name or is_reparse_or_link(folder.lstat()):
             raise ValueError('Put each game in its own plain folder.')
         score_file = folder / 'scores.jsonl'
-        if score_file.exists() and (not _plain(score_file) or not score_file.is_file()):
+        if score_file.exists() and (is_reparse_or_link(score_file.lstat()) or not score_file.is_file()):
             raise ValueError('The score file is unavailable.')
         capability = secrets.token_urlsafe(24)
         with self.lock:
             # Scores keep the id they always had: the path inside lab/ for lab games, else the workspace path.
             prefix = self.lab_name + '/'
-            game_id = subpath[len(prefix):] if subpath.casefold().startswith(prefix.casefold()) else subpath
+            game_id = relative[len(prefix):] if relative.casefold().startswith(prefix.casefold()) else relative
             self.entries[capability] = (folder, entry, game_id)
             if len(self.entries) > 64:
                 self.entries.pop(next(iter(self.entries)))
@@ -98,27 +89,16 @@ class LabGames:
             path = _safe_lab_file(self.lab, (folder.relative_to(self.lab) / relative).as_posix())
             if not path.is_relative_to(folder):
                 raise ValueError('Game resources must stay in the game folder.')
-        if path.stat().st_size > MAX_GAME_RESOURCE:
-            raise ValueError('Game resource is too large.')
-        with path.open('rb') as source:
-            body = source.read(MAX_GAME_RESOURCE + 1)
-        if len(body) > MAX_GAME_RESOURCE:
-            raise ValueError('Game resource is too large.')
+        body, mime = read_lab_resource(path)
         if path == entry:
             helper = ("<script src='/game/" + capability + "/veil-score.js'></script>").encode()
-            if b'</head>' in body.lower():
-                at = body.lower().find(b'</head>')
-                body = body[:at] + helper + body[at:]
-            else:
-                at = body.lower().find(b'</body>')
-                body = body[:at] + helper + body[at:] if at >= 0 else body + helper
-        mime = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
+            end = re.search(br'</head>|</body>', body, re.I)
+            at = end.start() if end else len(body)
+            body = body[:at] + helper + body[at:]
         return body, mime
 
     def save(self, capability, raw):
         folder, _entry, game_id = self._entry(capability)
-        if len(raw) > MAX_SCORE_BODY:
-            raise ValueError('Score is too large.')
         try:
             row = json.loads(raw)
         except (UnicodeError, ValueError) as exc:
@@ -128,15 +108,14 @@ class LabGames:
             raise ValueError('Score fields or game ID are invalid.')
         if not isinstance(row.get('round_id'), str) or not ID_RE.fullmatch(row['round_id']):
             raise ValueError('Invalid round ID.')
-        if (type(row.get('score')) not in (int, float) or isinstance(row['score'], bool)
-                or not -1_000_000_000 <= row['score'] <= 1_000_000_000):
+        if type(row['score']) is not int and not (type(row['score']) is float and math.isfinite(row['score'])):
             raise ValueError('Invalid score.')
-        if type(row.get('duration_ms')) is not int or not 0 <= row['duration_ms'] <= 86_400_000:
+        if type(row.get('duration_ms')) is not int or row['duration_ms'] < 0:
             raise ValueError('Invalid duration.')
         if (not isinstance(row.get('ending'), str) or not row['ending'].strip()
-                or len(row['ending']) > 160 or any(ord(c) < 32 for c in row['ending'])):
+                or any(ord(c) < 32 for c in row['ending'])):
             raise ValueError('Invalid ending.')
-        if not isinstance(row.get('ended_at'), str) or len(row['ended_at']) > 40:
+        if not isinstance(row.get('ended_at'), str):
             raise ValueError('Invalid ending time.')
         try:
             ended = datetime.fromisoformat(row['ended_at'].replace('Z', '+00:00'))
@@ -147,14 +126,14 @@ class LabGames:
         record = {**row, 'saved_at': datetime.now(timezone.utc).isoformat()}
         score_file = folder / 'scores.jsonl'
         with self.lock:
-            if not _plain(folder) or not folder.is_dir():
+            if is_reparse_or_link(folder.lstat()) or not folder.is_dir():
                 raise OSError('Game folder changed.')
-            if score_file.exists():
-                if not _plain(score_file) or not score_file.is_file() or score_file.stat().st_nlink != 1:
+            before = score_file.lstat() if score_file.exists() else None
+            if before:
+                if is_reparse_or_link(before) or not score_file.is_file() or before.st_nlink != 1:
                     raise OSError('Score file changed.')
-                if score_file.stat().st_size > MAX_SCORE_FILE:
+                if before.st_size > MAX_SCORE_FILE:
                     raise OSError('Score file is full.')
-                before = score_file.stat()
                 with score_file.open('rb') as source:
                     existing = source.read(MAX_SCORE_FILE + 1)
                 for line in existing.splitlines():
@@ -164,18 +143,15 @@ class LabGames:
                     if previous.get('game_id') == game_id and previous.get('round_id') == row['round_id']:
                         return {'ok': True, 'duplicate': True}
             encoded = (json.dumps(record, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
-            if (score_file.stat().st_size if score_file.exists() else 0) + len(encoded) > MAX_SCORE_FILE:
+            if (before.st_size if before else 0) + len(encoded) > MAX_SCORE_FILE:
                 raise OSError('Score file is full.')
-            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, 'O_BINARY', 0)
-            if score_file.exists():
-                flags = os.O_WRONLY | os.O_APPEND | getattr(os, 'O_BINARY', 0)
-            else:
-                before = None
-                flags |= os.O_EXCL
+            flags = os.O_WRONLY | os.O_APPEND | getattr(os, 'O_BINARY', 0)
+            if not before:
+                flags |= os.O_CREAT | os.O_EXCL
             fd = os.open(score_file, flags, 0o600)
             try:
                 opened = os.fstat(fd)
-                if (opened.st_nlink != 1 or not _plain(score_file)
+                if (opened.st_nlink != 1 or is_reparse_or_link(score_file.lstat())
                         or (before is not None and
                             (before.st_ino, before.st_size, before.st_mtime_ns) !=
                             (opened.st_ino, opened.st_size, opened.st_mtime_ns))):

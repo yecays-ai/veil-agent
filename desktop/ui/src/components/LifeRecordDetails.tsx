@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../liveChat";
 import type { Row } from "./lifeRecordsModel";
 import type { LifeView } from "./LifeRecordsView";
-import { labels, recurring, dayDifference, editAllowed, stateLabels, input, followupLabel, todoDone, todoCanToggle, todoToggleBody } from "./lifeRecordsModel";
+import { labels, recordTarget, recurring, dayDifference, editAllowed, stateLabels, input, followupLabel, todoDone, todoCanToggle, todoToggleBody } from "./lifeRecordsModel";
 
 export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peterName, busy, writer, openForm, action, todayKey}:
   LifeView["details"] & {row: Row; ticket?: boolean}) {
@@ -21,10 +21,11 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peter
       .then(data => data.record).catch(() => null);
     setDetail(active => active === request ? { row, result: result && current(result) ? result : null } : active);
   };
-  const isRec = recurring(row);
+  const isRec = row.kind === "note" && recurring(row);
+  const series = row.kind === "event" && row.occurrence_day && data?.records.find(r => r.id === row.id);
   const check = dayChecks[row.id];
   const done = todoDone(row, check);
-  const toggleable = todoCanToggle(row, selected);
+  const toggleable = todoCanToggle(row, selected, todayKey);
   const followup = followupLabel(check);
   const weekly = row.repeat === "weekly";
   let selectedStatus = stateLabels[row.state] || row.state;
@@ -50,13 +51,14 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peter
         <span className="text-xs text-accent">
           {labels[row.kind]} · {writer(row.created_by || row.owner)}
         </span>
-        {editAllowed(row) && <button className="shrink-0 min-h-8 px-2 -mr-2 text-xs cursor-pointer" onClick={() => openForm(row)}>编辑</button>}
+        {editAllowed(row) && <button className="shrink-0 min-h-8 px-2 -mr-2 text-xs cursor-pointer" onClick={() => openForm(row)}>{series ? "编辑本次" : "编辑"}</button>}
+        {series && <button className="min-h-8 text-xs cursor-pointer" onClick={() => openForm(series)}>编辑整组</button>}
       </div>
       <h3 className="mt-1 text-[13px] font-medium">{row.title}</h3>
       <p className="mt-1 text-xs text-ink-muted">
         {row.date}
         {row.time ? ` · ${row.time}` : ""}{!ticket && ` · ${selectedStatus}`}
-        {isRec ? ` · ${row.repeat === "daily" ? "每天" : "每周"}` : ""}
+        {recurring(row) ? ` · ${row.repeat === "daily" ? "每天" : "每周"}` : ""}
         {diff !== null ? ` · ${diff === 0 ? "今天截止" : diff > 0 ? `还剩 ${diff} 天` : `已过 ${-diff} 天`}` : ""}
         {row.state === "completed" && row.completed_at && (row.kind === "deadline" || row.kind === "plan") ? ` · 完成于 ${row.completed_at.slice(0, 10)}` : ""}
       </p>
@@ -74,7 +76,7 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peter
         row.kind !== "sticky" &&
         !row.archived && (!row.read_only || row.source === "long_task_update") &&
         !done && !["expired", "cancelled"].includes(row.state) &&
-        (!isRec || toggleable) &&
+        (!recurring(row) || toggleable) &&
         (row.source === "long_task_update" ? (
           <div className="mt-3 flex items-start gap-4 text-xs">
             {(row.state === "active" || row.state === "paused") && (
@@ -93,7 +95,7 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peter
                   void action({ id: row.id, state: "completed", expected_revision: row.revision, progress_update: progress || undefined });
                 }}
               >
-                <input name="evidence" maxLength={500} className={input + " veil-card-strong text-ink"} placeholder="完成结果（选填）" />
+                <input name="evidence" className={input + " veil-card-strong text-ink"} placeholder="完成结果（选填）" />
                 <button type="submit" disabled={busy}>确认</button>
               </form>
             </details>
@@ -104,6 +106,9 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peter
           </button>
         ))}
 
+      {task && row.state === "completed" && (
+        <button type="button" disabled={busy} onClick={() => void action({ ...recordTarget(row), state: "active" })}>重新打开任务</button>
+      )}
       {isRec && selected < todayKey && done && (
         <p className="mt-3 text-xs text-ink-muted">已完成 · {check?.at?.slice(11, 16) || ""}</p>
       )}

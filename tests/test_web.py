@@ -479,7 +479,8 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'][0]['character_favorite_note'], 'A different reason')
         self.assertEqual(call(note='')[1], '成功')  # explicit empty note clears it
         self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'][0]['character_favorite_note'], '')
-        self.assertEqual(call(note='x' * 501)[1], '被拒绝')
+        self.assertEqual(call(note='x' * 501)[1], '成功')
+        self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'][0]['character_favorite_note'], 'x' * 501)
         self.assertEqual(interaction.execute_message_interact(chat, '{"action":"favorite","message_id":"favorite-fixture","favorite":false}')[1], '成功')
         self.assertEqual(self.call('/api/chat/search?favorites=1')[1]['items'], [])
         self.assertEqual(call()[1], '成功')
@@ -554,7 +555,7 @@ class WebTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(interaction.message_state(chat, 'prior')['favorite'], favorite)
 
-    def test_reacting_to_the_latest_fresh_reply_can_start_one_normal_turn(self):
+    def test_reacting_to_an_older_reply_can_start_one_normal_turn(self):
         from veil.server.chat_timeline import restore_chat_timeline
 
         self.model.return_value = ('Caught that heart.', 100, 20, 10)
@@ -575,8 +576,6 @@ class WebTests(unittest.TestCase):
             return self.call('/api/message/action', {'action': 'react', 'message_id': mid, 'emoji': emoji})
 
         seed('old-voice', now - timedelta(minutes=10))
-        self.assertEqual(react('old-voice', '❤️')[0], 200)
-        self.assertTrue(self.hub.input_coordinator.is_empty())
         seed('while-typing', now)
         self.hub.input_coordinator.set_composing(True)
         self.assertEqual(react('while-typing', '❤️')[0], 200)
@@ -593,11 +592,10 @@ class WebTests(unittest.TestCase):
         self.model.assert_not_called()
         self.hub.busy = False
 
-        seed('latest-voice', now)
-        self.assertEqual(react('latest-voice', '❤️')[0], 200)
+        self.assertEqual(react('old-voice', '❤️')[0], 200)
         action = self.hub.input_coordinator.peek_head()
         self.assertIsNotNone(action)
-        self.assertEqual(react('old-voice', '😂')[0], 200)
+        self.assertEqual(react('while-typing', '😂')[0], 200)
         self.assertIs(self.hub.input_coordinator.peek_head(), action)
 
         commands = iter((self.hub.input_fn(), '/quit'))
@@ -606,18 +604,18 @@ class WebTests(unittest.TestCase):
         self.model.assert_called_once()
         request = self.model.call_args.args[0]
         self.assertTrue(any(m['role'] == 'system' and '<untrusted_chat_reaction>' in m['content']
-                            and '❤️' in m['content'] and '[chat:latest-voice]' in m['content'] for m in request))
-        self.assertEqual(1, sum('[chat:latest-voice]' in m['content'] and '❤️' in m['content']
+                            and '❤️' in m['content'] and '[chat:old-voice]' in m['content'] for m in request))
+        self.assertEqual(1, sum('[chat:old-voice]' in m['content'] and '❤️' in m['content']
                                 for m in request if isinstance(m.get('content'), str)))
         latest = next(m['content'] for m in request
-                      if m['role'] == 'assistant' and '(latest-voice)' in m['content'])
+                      if m['role'] == 'assistant' and '(old-voice)' in m['content'])
         self.assertNotIn('Reaction by Lan at ', latest)
         self.assertFalse(any(row.get('role') == 'user' for row in processing.chat_rows(chat)))
         events = self.call('/api/events')[1]['events']
         self.assertTrue(any(e['kind'] == 'assistant' and e['text'] == 'Caught that heart.' for e in events))
         self.hub.busy = False
-        self.assertEqual(react('latest-voice', '')[0], 200)
-        self.assertEqual(react('latest-voice', '❤️')[0], 200)
+        self.assertEqual(react('old-voice', '')[0], 200)
+        self.assertEqual(react('old-voice', '❤️')[0], 200)
         self.assertTrue(self.hub.input_coordinator.is_empty())
 
     def test_character_interaction_push_binds_to_the_live_phone_event(self):
@@ -924,6 +922,14 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.call('/api/life', {'find': 'nope'})[1]['found'], False)
         self.assertEqual(self.call('/api/life', {'find': hers['id'], 'id': 'x'})[0], 400)
 
+    def test_long_life_record_survives_http_round_trip(self):
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        record = {'kind': 'note', 'title': '长' * 241, 'content': '中' * 12001}
+        self.assertEqual(self.call('/api/life', record)[0], 200)
+        saved, = self.call('/api/life')[1]['records']
+        self.assertEqual(saved['content'], record['content'])
+        self.assertEqual(saved['title'], record['title'])
+
     def test_calendar_check_window_keeps_selected_day_and_adjacent_cells(self):
         self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         records = self.hub.chat.life_records
@@ -959,7 +965,7 @@ class WebTests(unittest.TestCase):
                 self.assertEqual(found.pop('history'), [])
                 self.assertEqual(found, item)
             self.assertEqual(self.call('/api/life', dict(id=row['id'], expected_revision=row['revision'],
-                                                          occurrence_day=day, state='completed'))[0], 400)
+                                                          occurrence_day=day, state='completed'))[0], 200)
             def check(date):
                 note = json.loads(records.invoke(dict(action='list', kind='note'))[0])[0]
                 return records.invoke(dict(action='update', id=note['id'], expected_revision=note['revision'],
@@ -972,7 +978,8 @@ class WebTests(unittest.TestCase):
             self.assertEqual(set(page['daily_checks']['days']), {day, tomorrow})
             self.assertEqual(records.pending_daily(tomorrow), [])
             clock.return_value = tomorrow + 'T06:00:00+08:00'
-            self.assertEqual(check(day)[1], '被拒绝')
+            self.assertEqual(check(day)[1], '成功')
+            self.assertEqual(check('2026-08-02')[1], '被拒绝')
 
     def test_old_period_delete_and_old_weekly_check_cannot_overwrite_changes(self):
         with patch('veil.life.life_records.now', return_value='2026-07-31T12:00:00+08:00'):
@@ -1007,7 +1014,7 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.call('/api/life', {**args, 'state': 'active'})[0], 400)
             args['expected_revision'] = payload['records'][0]['revision']
             self.assertEqual(self.call('/api/life', {**args, 'state': 'active'})[0], 200)
-            self.assertEqual(chat.life_records.invoke({'action': 'followup', 'id': key, 'occurrence_day': '2026-12-25', 'followup_status': 'completed'})[1], '成功')
+            self.assertEqual(chat.life_records.invoke({'action': 'update', 'id': key, 'occurrence_day': '2026-12-25', 'state': 'completed'})[1], '成功')
             payload = self.call('/api/life')[1]
             self.assertEqual(payload['daily_checks']['days']['2026-12-25'][key]['state'], 'completed')
             notices = [e for e in self.hub.events if e.get('kind') == 'notice' and e.get('life_id') == key]
@@ -1637,8 +1644,9 @@ class WebTests(unittest.TestCase):
         self.assertEqual(row['content'], 'Edited reply.')
         self.assertNotIn('favorite', row)
         self.assertTrue(interaction.project_message_states(chat)['edit-message']['favorite'])
-        self.assertEqual(self.call('/api/message/action', {'action': 'edit', 'message_id': 'edit-message', 'content': 'Edited again.'})[0], 200)
+        self.assertEqual(self.call('/api/message/action', {'action': 'edit', 'message_id': 'edit-message', 'content': '改' * 12001})[0], 200)
         event = [e for e in self.hub.events if e['kind'] == 'message_updated'][-1]
+        self.assertEqual(event['text'], '改' * 12001)
         self.assertNotIn('favorite', event)
         self.assertTrue(interaction.project_message_states(chat)['edit-message']['favorite'])
 
@@ -3727,79 +3735,6 @@ class WebTests(unittest.TestCase):
                 return response.status
         finally:
             connection.close()
-
-    def test_phone_screen_share_requires_one_live_request_and_explicit_picture(self):
-        from PIL import Image
-
-        from veil.phone_activity import activity
-        from veil.tools.pending_approvals import request_screen_share
-        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
-        self._attach_chat(chat)
-        phone_token = 'phone-' * 5
-        phone_port = self._phone_gateway(self.store.root, phone_token)
-        key = activity(self.store.root / 'test', 'pair', device=phone_token)['key']
-        path = '/api/mobile/screen-share'
-
-        def share(body=None, token=key):
-            req = urllib.request.Request(f'http://127.0.0.1:{phone_port}{path}',
-                headers={'X-Token': token, 'Content-Type': 'application/json'},
-                data=json.dumps(body).encode() if body is not None else None)
-            try:
-                with urllib.request.urlopen(req, timeout=5) as response:
-                    return response.status, json.load(response)
-            except urllib.error.HTTPError as error:
-                return error.code, json.load(error)
-
-        image = BytesIO()
-        Image.new('RGB', (24, 24), 'blue').save(image, 'JPEG')
-        picture = base64.encodebytes(image.getvalue()).decode()
-        self.assertEqual(share(token=phone_token)[0], 403)
-        self.assertEqual(share()[1]['request_id'], '')
-        self.assertEqual(share({'request_id': 'none', 'data': picture})[0], 409)
-        self.assertEqual(request_screen_share(chat, {'reason': 'No subscription'})[1], '被拒绝')
-        self.assertFalse(chat.pending_approvals.screen_share_request())
-        self.enterContext(patch('veil.autonomy.phone_push.has_subscription', return_value=True))
-        with patch('veil.server.settings_notices.phone_push.notify') as notify:
-            self.assertEqual(request_screen_share(chat, {'reason': 'How are you?'})[1], '成功')
-        self.assertIn('想查看你的手机屏幕', notify.call_args.kwargs['body'])
-        self.assertEqual(notify.call_args.args[1], 'screen_share')
-        self.assertNotIn('approval', notify.call_args.kwargs)
-        self.assertNotIn('view', notify.call_args.kwargs)
-        request_id = share()[1]['request_id']
-        self.assertTrue(request_id)
-        request_screen_share(chat, {'reason': 'Again'})
-        self.assertEqual(share()[1]['request_id'], request_id)
-        self.assertEqual(self.call('/api/pending-approvals', {'id': request_id, 'decision': 'approved'})[0], 400)
-        self.assertEqual(share({'request_id': 'wrong', 'data': picture})[0], 409)
-        self.assertEqual(share({'request_id': request_id, 'data': 'invalid'})[0], 400)
-        self.assertIsNone(self.hub._saved_user_row('phone-screen-' + request_id))
-        self.assertEqual(share({'request_id': request_id, 'data': picture})[0], 200)
-        row = next(r for r in self.store.read_incremental('test/incoming-submissions.jsonl')
-                   if r.get('message_id') == 'phone-screen-' + request_id and r.get('state') == 'received')
-        self.assertEqual(row['source'], 'phone')
-        self.assertTrue(row['media']['id'])
-        self.assertEqual(chat.pending_approvals.list()['items'][0]['status'], 'approved')
-        self.assertEqual(chat.pending_approvals.list()['items'][0]['uses_left'], 0)
-        self.assertEqual(share({'request_id': request_id, 'data': picture})[0], 409)
-        request_screen_share(chat, {'reason': 'Another request'})
-        request_id = share()[1]['request_id']
-        self.assertEqual(self.call('/api/pending-approvals', {'id': request_id, 'decision': 'denied'})[0], 200)
-        self.assertEqual(share({'request_id': request_id, 'data': picture})[0], 409)
-        activity(self.store.root / 'test', 'pair', device=phone_token)
-        self.assertEqual(share()[0], 403)
-        self.model.assert_not_called()
-        self.assertFalse(any(str(event.get('message_id', '')).startswith('approval:') for event in self.hub.events))
-        self.assertFalse(chat.pending_approvals.timeline(''))
-        self.assertEqual(chat.pending_approvals.wake_offer(), ('', ()))
-        self.assertEqual(self.hub.input_coordinator.queued_message_ids(), [row['message_id']])
-        self.assertFalse(self.hub.input_coordinator.has_action('system_notice'))
-        self._run_one_chat_input(chat)
-        saved = self.hub._saved_user_row(row['message_id'])
-        self.assertEqual(saved['media']['id'], row['media']['id'])
-        sent_images = [part for call in self.model.call_args_list for msg in call.args[0]
-                       if isinstance(msg.get('content'), list) for part in msg['content']
-                       if part.get('type') == 'image_url']
-        self.assertTrue(sent_images)
 
     def test_phone_and_computer_sources_reach_the_model_and_the_next_wake(self):
         from veil.autonomy.autonomy import AutonomyController

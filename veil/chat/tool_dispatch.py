@@ -23,8 +23,8 @@ from veil.core.model_settings import request_output_capacity
 from veil.integrations.mcp_local import change_local
 from veil.interaction import execute_message_interact
 from veil.life import virtual_cards
-from veil.tools import approvals, tool_failures
 from veil.tools import pending_approvals as approval_requests
+from veil.tools import tool_failures
 from veil.tools.tool_activity import private_browser_tool
 
 _UNSET_TOOL_SCHEMAS = object()
@@ -106,38 +106,6 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy, *, expected
             name, args, approval, should_stop=should_stop,
             host_task=not autonomy and chat.host_turn.host_access(),
             **({'expected_read_only': True} if expected_read_only else {}))
-
-
-def _approve_profile(chat, autonomy, op, section, preview):
-    approval = turn_approval(chat, autonomy)
-    if autonomy or approval is None:
-        return "User approval required. Nothing changed.", '被拒绝'
-    prompt = f"Change user-authored {section}?\n{preview['diff']}\nAllow this one change? y/N"
-    try:
-        approvals.authorize_now(
-            approval, kind='action', summary=(preview.get('summary') or op)[:200],
-            scope={'op': op, 'section': section, 'change': preview['base']},
-            prompt=prompt, should_stop=lambda: bool(getattr(chat, 'user_stop', None) and chat.user_stop.is_set()))
-        return None
-    except approvals.ApprovalDenied as exc:
-        return approvals.refusal(exc.reason, chat.cfg, 'Nothing changed: the user did not approve changing her text.')
-    except UserError as exc:
-        return str(exc), '被拒绝'
-
-
-def execute_profile_tool(chat, name, arguments, *, autonomy, request_id, tool_call_id):
-    try:
-        args = decode_tool_arguments(arguments)
-    except ValueError:
-        return 'arguments must be an object.', '被拒绝', name
-    operation = f'{request_id}:{tool_call_id}' if tool_call_id else None
-    result = chat.profile.invoke(name, args, operation_id=operation, approval_preview=True)
-    if not isinstance(result, dict):
-        return result
-    section = 'ongoing' if name == 'ongoing' else args['section']
-    if refusal := _approve_profile(chat, autonomy, name, section, result):
-        return *refusal, name
-    return chat.profile.invoke(name, args, operation_id=operation, approved_base=result['base'])
 
 
 def _invoke_generate_image(chat, args, autonomy):
@@ -248,7 +216,8 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
         from veil.chat.chat_search import query_chat_history
         return (*query_chat_history(chat, args, wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
     if chat.profile and name in ('profile_sheet', 'profile_edit', 'ongoing'):
-        return execute_profile_tool(chat, name, args, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
+        operation = f'{request_id}:{tool_call_id}' if tool_call_id else None
+        return chat.profile.invoke(name, args, operation_id=operation, notify=chat.notify_edit)
     if name == 'life_record':
         if (args.get('kind') == 'care' and args.get('action') != 'list'
                 and (autonomy or not chat.host_turn.owner_job_controls())):
@@ -260,8 +229,6 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
     if name == 'check_phone':
         from veil.phone_activity import query_history
         return query_history(chat.store.root / chat.cfg.id, args, autonomy=autonomy)
-    if name == 'peek_phone_screen':
-        return approval_requests.request_screen_share(chat, args)
     if name == 'ledger':
         from veil.life.bookkeeping import invoke
         return invoke(chat, args, f'{request_id}:{tool_call_id}' if request_id and tool_call_id else None)

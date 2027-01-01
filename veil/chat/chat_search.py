@@ -35,7 +35,7 @@ from veil.tools.tool_facts import (
     tool_fact_status,
 )
 
-CONTEXT_EACH_SIDE, MAX_EXCERPTS, MAX_KEYWORDS, BROWSE_MESSAGES, MESSAGE_CHARS, NEIGHBOUR_WINDOW = 2, 5, 6, 30, 200, 3
+CONTEXT_EACH_SIDE, BROWSE_MESSAGES, MESSAGE_CHARS, NEIGHBOUR_WINDOW = 2, 30, 200, 3
 
 
 class ChatHistoryResult(str):
@@ -58,7 +58,7 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
         'version': {'type': 'string', 'description': 'Reuse with next_offset.'},
         'message_id': {'type': 'string', 'maxLength': 105, 'description': 'Exact chat:<id>.'},
         'image_index': {'type': 'integer', 'minimum': 1, 'description': 'Album photo (default 1).'},
-        'keywords': {'type': 'array', 'items': {'type': 'string', 'maxLength': 40}, 'maxItems': MAX_KEYWORDS, 'description': 'Clue words or synonyms.'},
+        'keywords': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Clue words or synonyms.'},
         'favorites_only': {'type': 'boolean', 'description': 'Your bookmarks and notes, newest first. Keywords search both.'},
         'tool': {'type': 'string', 'maxLength': 120, 'description': 'Tool name or * for all.'},
         'after': {'type': 'string', 'description': 'With tool: reuse next_after with the same filters.'},
@@ -109,16 +109,16 @@ def preview_web_search(result):
 def split_keywords(value):
     if isinstance(value, str):
         value = [value]
-    if not isinstance(value, list) or len(value) > MAX_KEYWORDS:
+    if not isinstance(value, list):
         return None
     words = {}
     for item in value:
-        if not isinstance(item, str) or not item.strip() or len(item) > 40:
+        if not isinstance(item, str) or not item.strip():
             return None
         for word in re.split(r'[\s,，、;；/]+', item.strip()):
             if word:
                 words.setdefault(word.casefold(), word)
-    return list(words.values())[:MAX_KEYWORDS] if words or not value else None
+    return list(words.values()) if words or not value else None
 
 
 def _local(stamp):
@@ -243,6 +243,7 @@ def search_chat(rows, words, first=None, last=None, *, web_searches=None, wrap_r
 
     pieces = [f'Searched the whole saved chat log for: {", ".join(words)}. '
               f'Best matches first (of {len(matches)} matching messages); [*] marks a message that contains a clue word.']
+    used = len(pieces[0].encode())
     covered = set()
     # Different clue words in adjacent messages can identify the same episode.
     nearby = {i: set().union(*(matches.get(j, ()) for j in range(i - NEIGHBOUR_WINDOW, i + NEIGHBOUR_WINDOW + 1)))
@@ -258,7 +259,8 @@ def search_chat(rows, words, first=None, last=None, *, web_searches=None, wrap_r
                  else f'{len(hit)} of {len(words)} clue words ({found})' if len(words) > 1 else f'contains {found}')
         pieces.append('\n'.join([f'#{len(pieces)} {label}', *(excerpt(j) for j in span)]))
         covered.update(span)
-        if len(pieces) > MAX_EXCERPTS:
+        used += len(pieces[-1].encode()) + 2
+        if used >= limit:
             break
     if saved:
         saved.sort(key=lambda item: not any(w in item[1].casefold() for w in folded))
@@ -469,7 +471,7 @@ def query_chat_history(chat, args, wrap_untrusted_tool_data, *, tool_call_id='')
         return 'Open a message_id without search filters.', '被拒绝'
     kw = split_keywords(args.get('keywords', []))
     if kw is None:
-        return f'Use up to {MAX_KEYWORDS} nonempty keywords of at most 40 characters each.', '被拒绝'
+        return 'Use nonempty text keywords.', '被拒绝'
     since, until = args.get('since'), args.get('until')
     try:
         first, last = date_range(since, until)
@@ -592,7 +594,7 @@ def search_tool_history(history, tool, keywords, first=None, last=None, *, sanit
                         f'target: {target or "not recorded"} | '
                         f'result: {receipt or (_shorten(result, words) if result else "not recorded")}', limit=600)
         current = cursor(i)
-        if lines and (len(lines) == MAX_EXCERPTS or len(page([*lines, line], current).encode('utf-8')) > limit):
+        if lines and len(page([*lines, line], current).encode('utf-8')) > limit:
             return page(lines, last_cursor)
         if not lines and len(page([line], current).encode('utf-8')) > limit:
             room = limit - len(page([''], current).encode('utf-8'))

@@ -9,16 +9,6 @@ export function localDate(date = new Date()) {
   return [year, month, String(date.getDate()).padStart(2, '0')].join('-');
 }
 
-export function billingPeriod(key: string, startDay: number) {
-  const [year, month] = key.split('-').map(Number);
-  const start = new Date(year, month - 1, startDay);
-  const end = new Date(year, month, startDay);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const daysLeft = Math.max(1, Math.round((end.getTime() - today.getTime()) / 86400000));
-  return {key, start, end, daysLeft, label: shiftMonth(key).label};
-}
-
 export function weekStart() {
   const today = new Date();
   today.setDate(today.getDate() - (today.getDay() + 6) % 7);

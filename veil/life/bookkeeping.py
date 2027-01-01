@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+from calendar import monthrange
 from collections import Counter
 from contextlib import closing
 from datetime import date, datetime
@@ -49,8 +50,8 @@ def cents(value, positive=False):
     return value
 
 
-def string(value, length=240):
-    require(isinstance(value, str) and len(value) <= length)
+def string(value, length=None):
+    require(isinstance(value, str) and (length is None or len(value) <= length))
     return value
 
 
@@ -185,7 +186,7 @@ def merge_prefs(existing, data, *, expected):
         require(type(data['allowComments']) is bool)
         result['allowComments'] = data['allowComments']
     if 'monthStartDay' in data:
-        require(type(data['monthStartDay']) is int and 1 <= data['monthStartDay'] <= 28)
+        require(type(data['monthStartDay']) is int and 1 <= data['monthStartDay'] <= 31)
         result['monthStartDay'] = data['monthStartDay']
     if 'walletPrefs' in data:
         require(isinstance(data['walletPrefs'], dict) and not set(data['walletPrefs']) - MEMBER_ROLES.keys())
@@ -411,7 +412,7 @@ BOOKKEEPING_TOOL = {'type':'function','function':{
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction','comment']},
         'memberId':{'type':'string','enum':list(MEMBER_IDS)},
-        'id':{'type':'string','maxLength':120}, 'comment':{'type':'string','maxLength':240},
+        'id':{'type':'string','maxLength':120}, 'comment':{'type':'string'},
         'month':{'type':'string','description':'YYYY-MM or current.'},
         'offset':{'type':'integer','minimum':0},
         'data':{'type':'object','description':'Required for add_transaction.','properties':{
@@ -426,17 +427,25 @@ BOOKKEEPING_TOOL = {'type':'function','function':{
 }}
 
 
+def period_start(year, month, start_day):
+    return date(year, month, min(start_day, monthrange(year, month)[1]))
+
+
 def period_key(key, start_day):
-    if int(key[8:]) >= start_day:
+    day = date.fromisoformat(key)
+    if day >= period_start(day.year, day.month, start_day):
         return key[:7]
-    year, month = int(key[:4]), int(key[5:7])
-    return f'{year - (month == 1):04d}-{month - 1 or 12:02d}'
+    return f'{day.year - (day.month == 1):04d}-{day.month - 1 or 12:02d}'
 
 
 def period_keys(state):
-    start = state['prefs']['monthStartDay']
+    start, today = state['prefs']['monthStartDay'], date.today()
+    current = period_key(today.isoformat(), start)
+    year, month = map(int, current.split('-'))
+    begin = period_start(year, month, start)
+    end = period_start(year + (month == 12), month % 12 + 1, start)
     dates = {row['dateKey'] for row in state['transactions']}
-    return {'current': period_key(date.today().isoformat(), start),
+    return {'current': current, 'start': begin.isoformat(), 'end': end.isoformat(), 'daysLeft': (end - today).days,
             **{key: period_key(key, start) for key in dates}}
 
 

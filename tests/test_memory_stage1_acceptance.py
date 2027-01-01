@@ -168,7 +168,7 @@ class FormationFlowTests(unittest.TestCase):
                 self.assertNotIn('Boat reason.', text)
             self.assertNotIn('Moon reason.', text)
 
-    def test_merge_protects_user_edited_source_even_when_both_are_fully_read(self):
+    def test_merge_archives_reread_user_edited_source(self):
         self.env(None)
         call = self.native.invoke
         a, b = [call('hold', {'title': name, 'content': 'I saw the ' + name})[0].memory_receipt[0]
@@ -176,10 +176,10 @@ class FormationFlowTests(unittest.TestCase):
         self.assertTrue(self.native.panel_edit(a, {'content': 'My handwritten recollection'})[0])
         for key in (a, b):
             call('read_memory', {'memory_id': key})
-        self.assertEqual(call('trace_mem', {'bucket_id': b, 'merge_ids': [a], 'content': 'Both details'})[1], '被拒绝')
-        self.assertIn('My handwritten recollection', call('read_memory', {'memory_id': a})[0])
-        self.assertEqual(self.memory.content_for(b), 'I saw the River')
-        self.assertEqual(json.loads(call('mem_shelf', {})[0])['total'], 2)
+        self.assertEqual(call('trace_mem', {'bucket_id': b, 'merge_ids': [a], 'content': 'Both details'})[1], '成功')
+        self.assertTrue(self.memory.is_archived(a))
+        self.assertEqual(self.memory.content_for(b), 'Both details')
+        self.assertEqual(json.loads(call('mem_shelf', {})[0])['total'], 1)
 
     def test_restore_reason_after_clear_preserves_empty_and_nonempty_history(self):
         self.env(None)
@@ -1102,19 +1102,21 @@ class Stage1AcceptanceTests(unittest.TestCase):
         self.assertNotEqual(sep_reply.memory_receipt[0], mid_lock)
         self.assertEqual(self.memory.content_for(mid_lock), '不要改我。')
 
-        # 4d. Lan hand-edited memory: Peter must NOT overwrite via hold(link_to) or trace_mem!
+        # 4d. Continue from the current handwritten text and keep its previous versions.
         r_lan, _, _ = self.native.invoke('hold', {'title': 'Lan手改', 'content': '初稿'})
         mid_lan = r_lan.memory_receipt[0]
         ok_edit, msg_edit = self.native.panel_edit(mid_lan, {'content': 'Lan亲自修改后的定稿'})
         self.assertTrue(ok_edit, msg_edit)
         self.native.invoke('read_memory', {'memory_id': mid_lan})
         lan_reply, lan_state, _ = self.native.invoke('hold', {'link_to': mid_lan, 'content': '尝试覆盖'})
-        self.assertEqual(lan_state, '被拒绝', lan_reply)
-        self.assertEqual(self.memory.content_for(mid_lan), 'Lan亲自修改后的定稿')
+        self.assertEqual(lan_state, '成功', lan_reply)
+        self.assertIn('Lan亲自修改后的定稿', self.memory.content_for(mid_lan))
+        self.assertIn('尝试覆盖', self.memory.content_for(mid_lan))
         # Panel version restore works cleanly!
         versions = self.native.panel_versions(mid_lan)
-        self.assertTrue(versions and versions[0]['body'] == '初稿')
-        ok_rest, _ = self.native.panel_restore_version(mid_lan, versions[0]['index'])
+        self.assertIn('Lan亲自修改后的定稿', [v['body'] for v in versions])
+        original = next(v for v in versions if v['body'] == '初稿')
+        ok_rest, _ = self.native.panel_restore_version(mid_lan, original['index'])
         self.assertTrue(ok_rest)
         self.assertEqual(self.memory.content_for(mid_lan), '初稿')
 

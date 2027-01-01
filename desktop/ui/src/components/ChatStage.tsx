@@ -267,12 +267,11 @@ export function ChatStage(props: ChatStageProps) {
             <fieldset disabled={bookmarking} className="flex items-center gap-3 disabled:opacity-60">
               <button type="button" onClick={() => {
                 const ids = messages.filter(selectable).map((m) => m.id);
-                setSelectedIds(ids.slice(-100));
-                if (ids.length > 100) showToast("每次最多选择 100 条消息");
+                setSelectedIds(ids);
               }} className="cursor-pointer text-ink-muted">全选</button>
               <button type="button" disabled={!selectedIds.length} onClick={bookmarkSelected}
                 className="font-medium cursor-pointer disabled:opacity-40 text-[var(--veil-accent)]">批量收藏</button>
-              <button type="button" disabled={!selectedIds.length || selectedIds.length > 100 ||
+              <button type="button" disabled={!selectedIds.length ||
                   messages.some(m => m.pending && selectedIds.includes(m.id))}
                 onClick={() => onDeleteMessage(selectedIds)}
                 className="font-medium cursor-pointer disabled:opacity-40 text-[var(--veil-danger)]">批量删除</button>

@@ -246,13 +246,13 @@ class PeterPageTests(unittest.TestCase):
                 self.assertGreater(len(raw), 250_000)
                 status, _, body = request(phone, '/api/character-page', {
                     'action': 'save_identity_reference',
-                    'description': 'short dark hair, warm eyes',
+                    'description': 'short dark hair, warm eyes' * 25,
                     'image_data_uri': 'data:image/png;base64,' + base64.b64encode(raw).decode('ascii'),
                 })
                 self.assertEqual(status, 200)
                 saved = json.loads(body)['identity_reference']
                 self.assertTrue(saved['has_image'])
-                self.assertEqual(saved['description'], 'short dark hair, warm eyes')
+                self.assertEqual(saved['description'], 'short dark hair, warm eyes' * 25)
 
     def test_profile_text_saves_keep_the_old_json_bound(self):
         request = phone_test.MobileLanTest().request

@@ -105,9 +105,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = (props) => {
             </label>
           </div>
           <div className="px-4 py-3 flex items-center justify-between gap-2">
-            <span className="text-[13.5px] font-medium text-ledger-ink">月度起始日</span>
+            <span className="text-[13.5px] font-medium text-ledger-ink">月度起始日（短月取月末）</span>
             <select aria-label="月度起始日" value={props.monthStartDay} onChange={e=>props.onChangeMonthStartDay(Number(e.target.value))} className="bg-ledger-surface-muted px-3 py-1 rounded-[9px] text-[12px] text-ledger-ink">
-              {Array.from({length:28},(_,i)=>i+1).map(day=><option key={day} value={day}>每月{day}日</option>)}
+              {Array.from({length:31},(_,i)=>i+1).map(day=><option key={day} value={day}>每月{day}日</option>)}
             </select>
           </div>
         </div>
@@ -124,14 +124,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = (props) => {
         <div className="px-1.5 mb-1.5 text-[11px] font-medium text-ledger-ink-muted">外观</div>
         <div className="warm-card rounded-[20px] overflow-hidden divide-y divide-ledger-surface-muted">
           {([
-            {id:'book',label:'账本名称',value:bookName,length:12,width:'w-36'},
-            {id:'headline',label:'首页标语',value:props.homeHeadline,length:24,width:'w-44'}
-          ] as const).map(({id,label,value,length,width})=>(
+            {id:'book',label:'账本名称',value:bookName,width:'w-36'},
+            {id:'headline',label:'首页标语',value:props.homeHeadline,width:'w-44'}
+          ] as const).map(({id,label,value,width})=>(
             <div key={id} className="min-h-[52px] px-4 py-3 flex items-center justify-between gap-3">
               <span className="text-[13.5px] font-medium text-ledger-ink shrink-0">{label}</span>
               {editingField===id?(
                 <form onSubmit={e=>{e.preventDefault();commitEdit()}} className="flex items-center gap-1.5 flex-1 justify-end">
-                  <input type="text" maxLength={length} value={draftValue} readOnly={pending} onChange={e=>setDraftValue(e.target.value)} onBlur={commitEdit} autoFocus
+                  <input type="text" value={draftValue} readOnly={pending} onChange={e=>setDraftValue(e.target.value)} onBlur={commitEdit} autoFocus
                     className={width+' text-right bg-ledger-surface-muted px-2.5 py-1 rounded-[8px] text-[13px] text-ledger-ink focus:outline-none'}/>
                   <button type="submit" disabled={pending} onMouseDown={e=>e.preventDefault()} aria-label={'保存'+label} className="w-7 h-7 rounded-full bg-ledger-ink text-ledger-surface-strong flex items-center justify-center"><Check className="w-3.5 h-3.5"/></button>
                 </form>

@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.core.veil_agent import Budget, Character, Store
+from veil.core.veil_agent import Budget, Character, Chat, Store
 from veil.tools.tools_agent import FilesystemTools, mount_tools
 
 
@@ -149,6 +149,20 @@ class RewriteTests(Fixture):
         self.assertEqual(state, '成功', result)
         self.assertTrue(self.memory.is_archived(self.b))
 
+    def test_merge_of_a_reread_user_correction_reports_the_change(self):
+        chat = Chat(self.cfg, self.store, self.budget, Mock(), memory=self.memory, tools=self.tools)
+        chat.publish_timeline = Mock()
+        self.assertTrue(self.native.panel_edit(self.b, {'content': 'Lan corrected the tide.'})[0])
+        self.assertEqual(self.tools.invoke('read_memory', {'memory_id': self.b})[1], '成功')
+        args = dict(bucket_id=self.a, content='A combined account.', merge_ids=[self.b])
+        reply, state, _ = self.tools.invoke('trace_mem', args)
+        self.assertEqual(state, '成功', reply)
+        notice, = chat.user_notices.with_history([])
+        self.assertIn('Lan corrected the tide.', notice['content'])
+        self.assertIn('A combined account.', notice['content'])
+        self.assertEqual(chat.publish_timeline.call_args.args[0]['content'], notice['content'])
+        self.assertTrue(self.memory.is_archived(self.b))
+
     def test_merge_archives_the_copies_and_lan_can_restore_them(self):
         text = 'on 11-06 i bet her a week on fog tide: honey, the axe she checked, the cabin.'
         result, state, summary = self.tools.invoke('trace_mem', dict(bucket_id=self.a, content=text, merge_ids=[self.b]))
@@ -169,9 +183,8 @@ class RewriteTests(Fixture):
         entry = next(item for item in library(hub, {})['items'] if item['memory_id'] == self.a)
         self.assertFalse(self.native.panel_edit(self.a, {'tags': 'x'})[0])
         self.assertFalse(self.native.panel_edit(self.a, {'content': '  '})[0])
-        self.assertFalse(self.native.panel_edit(self.a, {'content': 'x' * 5000})[0])
         self.assertFalse(self.native.panel_edit('missing', {'content': 'x'})[0])
-        ok, message = self.native.panel_edit(self.a, {'content': 'new body', 'title': 'New Title'},
+        ok, message = self.native.panel_edit(self.a, {'content': 'x' * 5000, 'title': 'New Title'},
                                              expected_sha256=entry['sha256'])
         self.assertTrue(ok, message)
         self.assertEqual('Fog Tide', self.native.panel_versions(self.a)[0]['title'])

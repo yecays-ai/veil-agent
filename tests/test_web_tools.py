@@ -165,7 +165,7 @@ class WebToolsTests(unittest.TestCase):
         _, _, tools, _ = self.make_tools(worker=Mock())
         with patch('veil.integrations.web_tools.DDGS') as ddgs:
             for args, expected in (({'query': '   '}, "'   '"), ({}, "'<missing>'"),
-                                   ({'query': 'q' * 1000}, None)):
+                                   ({'query': ['q' * 1000]}, None)):
                 with self.subTest(args=tuple(args), expected=expected):
                     result, state, _ = tools.invoke('rabbit_hole', args)
                     self.assertEqual(state, '被拒绝')
@@ -175,10 +175,10 @@ class WebToolsTests(unittest.TestCase):
                     else:
                         self.assertEqual(received, expected)
                 if expected == "'   '":
-                    self.assertIn('1 to 500 characters', result)
+                    self.assertIn('non-empty text', result)
             ddgs.assert_not_called()
             ddgs.side_effect = TimeoutError()
-            result, state, summary = tools.invoke('rabbit_hole', {'query': 'a useful topic'})
+            result, state, summary = tools.invoke('rabbit_hole', {'query': 'a useful topic' * 50})
         self.assertEqual((state, summary), ('出错', 'rabbit_hole'))
         self.assertNotIn('a useful topic', result)
         self.assertIn('TimeoutError', result)

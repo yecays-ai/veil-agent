@@ -93,7 +93,7 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
              'observe': _OBSERVE_PROP},
             ('app_id', 'window_id', 'action')),
     local_tool('tidy_icons',
-            'Reposition up to 50 desktop icons in screen pixels, saving a snapshot. Or restore by snapshot ID or "last". Files stay put.',
+            'Reposition desktop icons in screen pixels, saving a snapshot. Or restore by snapshot ID or "last". Files stay put.',
             {'moves': {'type': 'array', 'items': {'type': 'object', 'properties': {
                 'icon_id': {'type': 'string', 'description': 'ID from scout_desktop (icons).'},
                 'x': {'type': 'integer', 'description': 'Screen X pixel.'},
@@ -394,8 +394,6 @@ class WindowsInteractionTools:
         moves = args.get('moves')
         if set(args) != {'moves'} or not isinstance(moves, list) or not moves:
             return WindowsToolResult('tidy_icons requires moves or restore.', activity_detail='参数无效。'), '被拒绝'
-        if len(moves) > 50:
-            return WindowsToolResult('moves list exceeds maximum allowed (50).', activity_detail='参数过多。'), '被拒绝'
         if any(not isinstance(m, dict) or not isinstance(m.get('icon_id'), str) or type(m.get('x')) is not int or type(m.get('y')) is not int for m in moves):
             return WindowsToolResult('Each move must specify icon_id (str), x (int), and y (int).', activity_detail='参数无效。'), '被拒绝'
 

@@ -72,7 +72,6 @@ LEGACY_NAMES = {
     'windows_discover_apps': 'scout_apps',
     'windows_foreground': 'peek_pc_screen',
     'peek_screen': 'peek_pc_screen',
-    'ask_phone_screen': 'peek_phone_screen',
     'windows_launch': 'open_app',
     'windows_list': 'snooping_around',
     'windows_manage': 'herd_window',

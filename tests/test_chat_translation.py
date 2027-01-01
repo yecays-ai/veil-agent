@@ -62,8 +62,14 @@ class BubbleTranslationTests(TestCase):
         self.assertEqual(self.translate('Good morning.')[0], 503)
         self.assertEqual(self.translate('晚安。'), (200, {'translation': ''}))
         self.assertEqual(self.translate('https://example.net'), (200, {'translation': ''}))
-        self.assertEqual(self.translate('a' * 3001)[0], 413)
         self.assertEqual(self.requests, [])
+
+    def test_long_bubble_uses_one_budgeted_request(self):
+        self.select_paid()
+        text = 'word ' * 700
+        self.assertEqual(self.translate(text)[0], 200)
+        request, = self.requests
+        self.assertTrue(request['messages'][-1]['content'].endswith(text))
 
     def test_sends_only_bubble_and_caches_success_by_selected_model(self):
         self.select_paid()

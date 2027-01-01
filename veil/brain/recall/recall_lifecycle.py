@@ -394,8 +394,9 @@ class RecallLifecycle:
     def last_memory_budget(self):
         return self.last_recall_debug.get('budget')
 
-    def without_recalled_notes(self, content, entries):
-        return recall_budget.without_recalled_notes(content, entries, (it for _, items in self._shown.values() for it in items))
+    def without_recalled_notes(self, content, entries, *, fits=None):
+        selected = (it for _, items in self._shown.values() for it in items)
+        return recall_budget.without_recalled_notes(content, entries, selected, fits=fits)
 
     def bind_recall_request(self, request_id):
         if self._delivery is not None:

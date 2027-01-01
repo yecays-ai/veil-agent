@@ -4,7 +4,6 @@ The model decides what is worth keeping; Brain SQLite stores memories, versions 
 The role can request deletion. The user decides.
 """
 import re
-import unicodedata
 import uuid
 from contextlib import closing
 
@@ -12,12 +11,9 @@ from veil.brain.experience_memory import chat_source_version, visible_chat
 from veil.brain.memory_agent import record_memory
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
 from veil.brain.memory_tool_protocol import (
-    CONTENT_LIMIT,
     MEMORY_TOOLS,
     MERGED_MEMORY_LIMIT_BYTES,
     PINNED_LIMIT,
-    TITLE_LIMIT,
-    WHY_LIMIT,
     MemoryToolResult,
     turn_provenance,
 )
@@ -112,7 +108,7 @@ def _merge_provenance(memory, explicit_sources, merge_ids=()):
 def _validate_sources(raw):
     if raw is None:
         return None, None
-    if not isinstance(raw, list) or len(raw) > 20 or any(not isinstance(it, str) or not _SOURCE_REF.match(it.strip()) for it in raw):
+    if not isinstance(raw, list) or any(not isinstance(it, str) or not _SOURCE_REF.match(it.strip()) for it in raw):
         return None, 'sources must be a list of refs like "chat:<id>" or "autonomy:<id>".'
     return [it.strip() for it in raw], None
 
@@ -125,21 +121,6 @@ class NativeMemoryTools:
         self.events = memory.event_memory()
         self.sidecar = memory.sidecar
         self.tools = list(MEMORY_TOOLS)
-
-    def _memory_limit(self):
-        vals = []
-        for raw in (getattr(self.memory.cfg, 'max_output_tokens', 0),
-                    (getattr(self.memory.cfg, 'tools', None) or {}).get('max_output_tokens', 0)):
-            try:
-                vals.append(int(raw or 0))
-            except (TypeError, ValueError):
-                vals.append(0)
-        tokens = max(vals)
-        return tokens * 4 if tokens > 0 else 0
-
-    def _too_long(self, text):
-        limit = self._memory_limit()
-        return (len(text), limit) if limit and len(text) > limit else None
 
     def preview_summary(self, name, args):
         if isinstance(args, dict):
@@ -267,16 +248,6 @@ class NativeMemoryTools:
         if (not isinstance(memory_id, str) or not fields or len(fields) != len(changes)
                 or any(not isinstance(v, str) or (k != 'why_remembered' and not v.strip()) for k, v in fields.items())):
             return False, '没有可保存的修改。'
-        limits = {'title': TITLE_LIMIT, 'why_remembered': WHY_LIMIT}
-        too_long = [k for k, limit in limits.items() if len(fields.get(k, '')) > limit]
-        content = fields.get('content', '')
-        if len(content) > CONTENT_LIMIT:
-            previous = self.memory.content_for(memory_id) or ''
-            if not self.events.event_for_memory(memory_id) and len(content) > len(previous):
-                too_long.append('content')
-        if too_long:
-            names = {'title': '标题', 'content': '内容', 'why_remembered': '为什么记'}
-            return False, '、'.join(names[k] for k in too_long) + '太长了，请删短一点再保存。'
         if not self._visible_id(memory_id):
             if self.memory.is_archived(memory_id):
                 return False, '这条记忆已归档，请先恢复活跃再编辑。'
@@ -306,23 +277,18 @@ class NativeMemoryTools:
     def _is_autonomous(self):
         return bool(self.autonomy_mode or getattr(getattr(self.memory, '_turn_local', None), 'isolated', None) is not None)
 
-    def _priority_error(self, pinned, importance, reason, memory_id=None):
+    def _priority_error(self, pinned, importance, memory_id=None):
         if importance is not None and (type(importance) is not int or not 1 <= importance <= 10):
             return 'importance must be a whole number from 1 to 10.'
         if pinned is not None and type(pinned) is not bool:
             return 'pinned must be true or false.'
         if not pinned:
             return None
-        if self._is_autonomous():
-            return identity_text('Pinning is available only while chatting with {user_name}, not during autonomous activity.', self.memory.cfg)
-        if memory_id is None and importance is not None:
-            return 'A pinned memory always has importance 10; do not pass importance with pinned.'
+        if importance not in (None, 10):
+            return 'A pinned memory has importance 10.'
         already = self._pinned_ids()
         if memory_id in already:
             return None
-        if not any(unicodedata.category(ch)[0] not in 'ZC' for ch in reason):
-            field = 'edit_reason' if memory_id else 'why_remembered'
-            return f'Pinning needs {field}: say why this memory must always surface first.'
         if len(already) >= PINNED_LIMIT:
             return f'{PINNED_LIMIT} memories are already pinned. Unpin one first with trace_mem pinned=false.'
 
@@ -347,10 +313,10 @@ class NativeMemoryTools:
             return MemoryToolResult(f'Moved stage {move_stage.strip()} to {target} (provenance preserved).', target_mid, edited=True), '成功', f'{summary}（移出阶段）'
         if not isinstance(split_stages, list) or not split_stages or any(not isinstance(s, str) or not s.strip() for s in split_stages):
             return 'split_stages must be a non-empty list of stage IDs from memory_timeline.', '被拒绝', summary
-        title = args['title'].strip()[:TITLE_LIMIT] if isinstance(args.get('title'), str) and args['title'].strip() else ''
+        title = args['title'].strip() if isinstance(args.get('title'), str) and args['title'].strip() else ''
         new_eid = self.events.split_event(event_id, [s.strip() for s in split_stages], title=title, why=why)
         if not new_eid:
-            return 'Not split. Choose intact paragraphs from one unlocked, unedited memory.', '被拒绝', summary
+            return 'Not split. Choose intact paragraphs from one unlocked memory.', '被拒绝', summary
         new_ev = self.events.event(new_eid) or {}
         new_mid = new_ev.get('memory_id') or ''
         if new_mid:
@@ -383,8 +349,8 @@ class NativeMemoryTools:
             )
             return None, (msg, '被拒绝', summary)
         edit_reason = args.get('edit_reason', '')
-        if not isinstance(edit_reason, str) or len(edit_reason) > WHY_LIMIT:
-            return None, (f'edit_reason must be text within the {WHY_LIMIT}-character limit.', '被拒绝', summary)
+        if not isinstance(edit_reason, str):
+            return None, ('edit_reason must be text.', '被拒绝', summary)
         explicit_sources, src_err = _validate_sources(args.get('sources'))
         if src_err:
             return None, (src_err, '被拒绝', summary)
@@ -411,23 +377,16 @@ class NativeMemoryTools:
             return None, ('Use either content or one old_str/new_str pair, never both.', '被拒绝', summary)
         if 'content' in args and (not isinstance(args['content'], str) or not args['content'].strip()):
             return None, ('New content must be non-empty text.', '被拒绝', summary)
-        submitted = new_str if patch else args.get('content')
-        if isinstance(submitted, str) and (too_long := self._too_long(submitted.strip())):
-            msg = (
-                f'content would be {too_long[0]} characters; the most this model can write '
-                f'in one answer is about {too_long[1]}. Nothing was changed.'
-            )
-            return None, (msg, '被拒绝', summary)
         if 'title' in args:
             new_title = args.get('title')
-            if not isinstance(new_title, str) or not new_title.strip() or len(new_title) > TITLE_LIMIT:
-                return None, (f'title must be non-empty text within {TITLE_LIMIT} characters.', '被拒绝', summary)
+            if not isinstance(new_title, str) or not new_title.strip():
+                return None, ('title must be non-empty text.', '被拒绝', summary)
         if 'why_remembered' in args:
             new_why = args.get('why_remembered')
-            if not isinstance(new_why, str) or len(new_why) > WHY_LIMIT:
-                return None, (f'why_remembered must be text within {WHY_LIMIT} characters.', '被拒绝', summary)
+            if not isinstance(new_why, str):
+                return None, ('why_remembered must be text.', '被拒绝', summary)
         pin, args = self._normalize_pinned(args)
-        if error := self._priority_error(pin, args.get('importance'), edit_reason, memory_id):
+        if error := self._priority_error(pin, args.get('importance'), memory_id):
             return None, (error, '被拒绝', summary)
         merge = args.get('merge_ids', [])
         if (not isinstance(merge, list) or any(not isinstance(k, str) or not k or k == memory_id for k in merge)
@@ -478,8 +437,8 @@ class NativeMemoryTools:
             return 'Choose archive or restore, not both.', '被拒绝', summary
         if delete:
             reason = args.get('delete_reason', '')
-            if not isinstance(reason, str) or not reason.strip() or len(reason) > WHY_LIMIT:
-                return f'A delete request must include a reason within the {WHY_LIMIT}-character limit.', '被拒绝', summary
+            if not isinstance(reason, str) or not reason.strip():
+                return 'A delete request must include a reason.', '被拒绝', summary
             if self._is_autonomous():
                 return self._queue_delete(memory_id, summary, reason)
             return self._approve_delete(memory_id, summary, reason, approval, should_stop)
@@ -519,8 +478,8 @@ class NativeMemoryTools:
             return f'Experience event {event_id} closed (remains searchable and reopens on new stages).', '成功', f'{summary}（已结案）'
         if outcome == 'already':
             return f'Experience event {event_id} is already closed.', '成功', summary
-        if outcome in ('locked', 'edited'):
-            return identity_text('{user_name} locked or edited this experience, so its event cannot be closed automatically.', self.memory.cfg), '被拒绝', summary
+        if outcome == 'locked':
+            return identity_text('{user_name} locked this experience, so its event cannot be closed automatically.', self.memory.cfg), '被拒绝', summary
         return f'The experience event could not be closed ({outcome}).', '被拒绝', summary
 
     def _apply_trace(self, args, summary, *, by_lan):
@@ -543,7 +502,7 @@ class NativeMemoryTools:
             if isinstance(args.get(key), dict):
                 safe_args[key] = args[key]
         try:
-            edited = not by_lan and any(args.get(k) not in (None, '') for k in ('content', 'title', 'old_str', 'new_str'))
+            edited = not by_lan and any(args.get(k) not in (None, '') for k in ('content', 'title', 'old_str', 'new_str', 'why_remembered'))
             result = self.memory.call('trace_mem', safe_args, via='edit' if edited else None)
         except WriteConflict:
             return '这段记忆在你编辑期间已被更新，请刷新核对后再保存（你的草稿仍保留）。', '冲突', summary
@@ -567,7 +526,7 @@ class NativeMemoryTools:
 
     def _approve_delete(self, memory_id, summary, reason, approval, should_stop):
         scope = {'op': 'memory_delete', 'memory_id': str(memory_id)}
-        prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(reason or '未提供')[:WHY_LIMIT]}。同意吗？y/N "
+        prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(reason or '未提供')}。同意吗？y/N "
         try:
             approvals.authorize_now(approval, kind='action', summary=summary, scope=scope, prompt=prompt, should_stop=should_stop)
         except approvals.ApprovalDenied as exc:
@@ -661,12 +620,6 @@ class NativeMemoryTools:
         if (not isinstance(content, str) or not content.strip() or not isinstance(why, str)
                 or (needs_title and (not isinstance(title, str) or not title.strip()))):
             return None, ('To create a memory, provide content and title. To append progress, provide content and link_to.', '被拒绝', summary)
-        if too_long := self._too_long(content.strip()):
-            msg = (f'The memory is {too_long[0]} characters; the most this model can write in one answer is about {too_long[1]}. '
-                   'Save it as a shorter whole memory, or split it into stages with link_to. Nothing was saved.')
-            return None, (msg, '被拒绝', summary)
-        if len(why) > WHY_LIMIT or (isinstance(title, str) and len(title) > TITLE_LIMIT):
-            return None, ('The title or why_remembered is too long. Shorten it and save again.', '被拒绝', summary)
         explicit_sources, src_err = _validate_sources(args.get('sources'))
         if src_err:
             return None, (src_err, '被拒绝', summary)
@@ -705,7 +658,7 @@ class NativeMemoryTools:
             return error
         link_to = parsed['link_to']
         importance, pinned = args.get('importance'), args.get('pinned')
-        if error := self._priority_error(pinned, importance, parsed['why']):
+        if error := self._priority_error(pinned, importance):
             return error, '被拒绝', summary
         if link_to is not None and (not isinstance(link_to, str) or link_to not in self.memory.surfaced_versions
                                     or not self.memory.refresh_visibility(link_to)):
@@ -716,7 +669,7 @@ class NativeMemoryTools:
             'content': parsed['content'].strip(),
             'title': parsed['title'].strip() if isinstance(parsed['title'], str) else '',
             'why_remembered': parsed['why'].strip(),
-            'meaning': ' '.join(str(args.get('interpretation') or '').split())[:300],
+            'meaning': ' '.join(str(args.get('interpretation') or '').split()),
             'pinned': pinned,
             'importance': importance,
             'link_to': link_to,
@@ -741,8 +694,8 @@ class NativeMemoryTools:
         if type(offset) is not int or offset < 0:
             return None, ('offset must be a non-negative integer.', '被拒绝', 'recall')
         size = args.get('limit', self.memory.retrieval_settings['candidate_k'])
-        if type(size) is not int or not 1 <= size <= 32:
-            return None, ('limit must be an integer from 1 to 32.', '被拒绝', 'recall')
+        if type(size) is not int or size < 1:
+            return None, ('limit must be a positive integer.', '被拒绝', 'recall')
         return {
             'query': query,
             'date_from': args['date_from'].strip() if start else '',
@@ -839,6 +792,8 @@ class NativeMemoryTools:
             event_id = rows[key].get('event_id')
             timeline = f' | event_id: {event_id} (memory_admin)' if event_id else ''
             header = f'[Memory ID: {key} | Title: {title}{timeline}]'
+            if len(header.encode()) >= self.max_result_bytes:
+                header = f'[Memory ID: {key}{timeline}]'
             rendered.append((pos, key, header, recall_text(rows[key])))
         if not rendered:
             return 'No relevant memories were found.' + more, '成功', query.strip()[:40]

@@ -113,8 +113,10 @@ class LongTaskTests(unittest.TestCase):
         current = self.tasks.history()[0]
         self.assertEqual(current['completion_evidence'], '用户手动标记完成。')
         update = dict(action='update', task_id=current['task_id'], status='active')
-        self.assertEqual(self.tasks.invoke('quest_update', update)[1], '被拒绝')
-        self.assertEqual(self.tasks.find(task_id), current)
+        self.assertEqual(self.tasks.invoke('quest_update', update)[1], '成功')
+        task = self.tasks.read(task_id)
+        self.assertEqual(task['progress'][-1]['text'], current['completion_evidence'])
+        self.assertGreater(task['edit_revision'], current['edit_revision'])
 
     def test_stale_life_page_cannot_complete_a_task_paused_in_another_view(self):
         from veil.life.life_desktop import edit_desktop_record
@@ -422,8 +424,6 @@ max_result_bytes = 4096
         current = reopened.history()[0]
         self.assertEqual(current['completion_evidence'], evidence)
         self.assertEqual(reopened.summary(current)['progress'], evidence)
-        update = dict(action='update', task_id=current['task_id'], status='active')
-        self.assertEqual(reopened.invoke('quest_update', update)[1], '被拒绝')
         self.assertEqual(reopened.invoke('quest_update', {
             **completion, 'progress_update': 'Must not overwrite original evidence'})[1], '被拒绝')
         self.assertIsNone(reopened.read())
@@ -442,6 +442,8 @@ max_result_bytes = 4096
         life = desktop_records(SimpleNamespace(long_tasks=archive, life_records=LifeRecords(self.store, 'peter')))
         old = next(row for row in life['records'] if row['id'] == 'long-task:' + ref['task_id'])
         self.assertEqual(old['progress'][-1]['text'], evidence)
+        archive.edit_from_desktop(task_id, {'state': 'active', 'expected_revision': old['revision']})
+        self.assertEqual(archive.read(task_id)['progress'][-1]['text'], evidence)
 
 if __name__ == '__main__':
     unittest.main()

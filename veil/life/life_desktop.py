@@ -10,12 +10,15 @@ from veil.life.life_records import effective, occurrence_day
 def _desktop_record(row, today, checks, missed):
     row = effective(row, today, checks)
     if row.get('repeat') in ('daily', 'weekly'):
-        row['occurrence_day'] = occurrence_day(row, today)
+        if row['kind'] == 'note':
+            row['occurrence_day'] = occurrence_day(row, today)
         row['interval_days'] = 7 if row['repeat'] == 'weekly' else 1
-    elif row['kind'] == 'event':
-        key = row['id'], row['reminder_revision']
-        if key in missed:
-            row['reminder_missed'] = missed[key]
+    for schedule, time in missed.get(row['id'], {}).items():
+        day = schedule.partition('/')[2]
+        item = life_records.series_item(row, day) if day and life_records.event_series(row) else row
+        if schedule == life_records.reminder_schedule(item):
+            target = row.setdefault('exceptions', {}).setdefault(day, {}) if day else row
+            target['reminder_missed'] = time
     return row
 
 
@@ -48,9 +51,7 @@ def desktop_records(chat, month=None, selected=None):
         rows = [_desktop_record(row, today, checks, missed) for row in stored]
     tasks = chat.long_tasks.read_all()
     rows.extend(_desktop_active_task(task, read_only=True) for task in tasks.values())
-    for old in chat.long_tasks.history():
-        if old['task_id'] in tasks:
-            continue
+    for old in chat.long_tasks.history(current=tasks):
         status = old.get('status', 'completed')
         row = _desktop_active_task(old, read_only=True)
         row['archived'] = True
@@ -95,7 +96,7 @@ def edit_desktop_record(chat, body):
                 if row:
                     today = life_records.now()[:10]
                     checks = chat.life_records.daily_checks(record_id=key, since=today, through=today) if row['repeat'] != 'none' else None
-                    missed = chat.life_records.missed_reminders(key) if row['kind'] == 'event' else {}
+                    missed = chat.life_records.missed_reminders(key)
                     row = _desktop_record(row, today, checks, missed)
         except (OSError, ValueError):
             return 500, {'error': '生活记录无法安全读取。'}

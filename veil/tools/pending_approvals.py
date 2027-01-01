@@ -16,15 +16,6 @@ MAX_PROMPT = 600
 MAX_ITEMS = 200
 _MODEL_GRANT_PROCESS = f"model:{uuid.uuid4().hex}:"
 _TERMINAL_DECISIONS = (approvals.STATUS_APPROVED, approvals.STATUS_DENIED, approvals.STATUS_REVOKED)
-SCREEN_SHARE_TOOL = {'type': 'function', 'function': {
-    'name': 'peek_phone_screen',
-    'description': 'Requires phone notifications. Ask for one screenshot. Only the user can capture and confirm sending it.',
-    'parameters': {'type': 'object', 'properties': {'reason': {'type': 'string', 'maxLength': 200}}, 'required': ['reason']},
-}}
-
-
-def is_screen_share(item):
-    return (item.get('target') or {}).get('screen_share') is True
 
 
 def _now():
@@ -39,7 +30,7 @@ def _derive_scope(kind, target, prompt):
         return {'setting': str(td.get('setting') or '')}
     if kind == 'extra_wake':
         return {'op': 'extra_wake'}
-    return td or {'kind': str(kind or 'action'), 'prompt': ' '.join(str(prompt or '').split())[:200]}
+    return td or {'kind': str(kind or 'action'), 'prompt': ' '.join(str(prompt or '').split())}
 
 
 def _grant_from_item(item):
@@ -91,7 +82,8 @@ class PendingApprovals:
         for item in data['items']:
             if item.get('status') == approvals.STATUS_PENDING:
                 same_day = str(item.get('created_at', '')) if item.get('kind') == 'extra_wake' else ''
-                if approvals.is_expired(item.get('expires_at', ''), now, same_day_of=same_day):
+                if ((item.get('target') or {}).get('screen_share')
+                        or approvals.is_expired(item.get('expires_at', ''), now, same_day_of=same_day)):
                     item.update(status=approvals.STATUS_EXPIRED, uses_left=0, decided_at=now.isoformat(timespec='seconds'))
                     changed = True
         return changed
@@ -118,7 +110,7 @@ class PendingApprovals:
 
     def _add(self, prompt, run_id, kind, amount_cny, target, dedupe_key, scope, risk):
         kind = str(kind or 'action')
-        text = str(prompt or '').strip() if kind == 'action' else ' '.join(str(prompt or '').split())[:MAX_PROMPT]
+        text = str(prompt or '').strip()
         if not text:
             return None
         with self.lock:
@@ -145,18 +137,17 @@ class PendingApprovals:
             if len(data['items']) >= MAX_ITEMS:
                 completed = next((idx for idx, row in enumerate(data['items'])
                                   if (row.get('status') in (approvals.STATUS_EXPIRED, approvals.STATUS_REVOKED)
-                                      or row.get('told_at') or (is_screen_share(row) and row.get('status') in _TERMINAL_DECISIONS))
+                                      or row.get('told_at'))
                                   and not self._extra_wake_today(row, today) and not self._available_budget(row, now)), None)
                 if completed is None:
                     raise UserError('待审批记录已满，请先处理旧请求。')
                 data['items'].pop(completed)
             req_scope = approvals.canonical_scope(
                 scope if scope is not None else _derive_scope(kind, target, text), kind=kind, summary=text)
-            ttl = min(self.ttl, timedelta(minutes=10)) if (target or {}).get('screen_share') else self.ttl
             req = approvals.ApprovalRequest(
-                id=uuid.uuid4().hex[:12], kind=kind, summary=text[:200], scope=req_scope,
+                id=uuid.uuid4().hex[:12], kind=kind, summary=text, scope=req_scope,
                 risk=str(risk or kind), amount_cny=str(amount_cny or ''), uses=1,
-                expires_at=(now + ttl).isoformat(timespec='seconds'),
+                expires_at=(now + self.ttl).isoformat(timespec='seconds'),
                 run_id=str(run_id or ''))
             item = {
                 'id': req.id, 'prompt': text, 'run_id': req.run_id, 'status': approvals.STATUS_PENDING,
@@ -171,7 +162,7 @@ class PendingApprovals:
             self.on_request(self.timeline_row(item))
         return item
 
-    def decide(self, item_id, decision, *, apply=None, shared_screen=False):
+    def decide(self, item_id, decision, *, apply=None):
         if decision not in (approvals.STATUS_APPROVED, approvals.STATUS_DENIED):
             raise UserError('只能同意或拒绝。')
         with self.lock:
@@ -184,8 +175,6 @@ class PendingApprovals:
                 raise UserError('这条请求已经处理过或过期了。')
             now = _now()
             approved = decision == approvals.STATUS_APPROVED
-            if approved and is_screen_share(item) and not shared_screen:
-                raise UserError('请主动分享图片完成截图申请。')
             if approved and item.get('kind') == 'extra_wake' and str(item.get('created_at', ''))[:10] != now.date().isoformat():
                 raise UserError('这条加醒申请只在提出当天有效。')
             if item.get('decided_at') and not approved:
@@ -200,7 +189,7 @@ class PendingApprovals:
                 apply(item)
                 _sync_item_from_grant(item, grant)
             else:
-                item.update(status=decision, uses_left=int(approved and item['kind'] != 'action' and not is_screen_share(item)))
+                item.update(status=decision, uses_left=int(approved and item['kind'] != 'action'))
             if item.get('kind') == 'budget' and (item.get('dedupe_key') or '').startswith('autonomy-budget-'):
                 if approved:
                     data.pop('autonomy_budget_denial', None)
@@ -277,9 +266,6 @@ class PendingApprovals:
             return next((r for r in data['items']
                          if r.get('status') == approvals.STATUS_PENDING and r.get('kind') == kind and not r.get('revoked')
                          and (not activity or str((r.get('target') or {}).get('activity') or '') == activity)), None)
-
-    def screen_share_request(self):
-        return next((row for row in self.list(include_decided=False)['items'] if is_screen_share(row)), None)
 
     @staticmethod
     def _available_budget(row, now):
@@ -375,15 +361,14 @@ class PendingApprovals:
     def timeline_row(self, item, *, decision=False):
         label = ({'approved': '你已同意', 'denied': '你已拒绝', 'revoked': '已撤销'}.get(item.get('status'), '已处理')
                  if decision else identity_text('{character_name} 申请', self.cfg))
-        if decision and item['kind'] == 'action' and item['status'] == 'approved' and not is_screen_share(item):
+        if decision and item['kind'] == 'action' and item['status'] == 'approved':
             label = '你已表示同意，操作尚未执行'
         if decision and item['kind'] == 'enable' and item['status'] == 'revoked':
             label = '已停止重试，未更改当前开关'
         suffix = ':revoked' if item.get('revoked') else ':decision'
         return {'role': 'system', 'origin': 'approval_receipt', 'time': item.get('decided_at' if decision else 'created_at'),
                 'message_id': 'approval:' + item['id'] + (suffix if decision else ':request'),
-                'content': f"{label}：{item['prompt']}",
-                **({'screen_share': True} if is_screen_share(item) and not decision else {})}
+                'content': f"{label}：{item['prompt']}"}
 
     def timeline(self, after):
         try:
@@ -392,7 +377,7 @@ class PendingApprovals:
         except UserError:
             return []
         cutoff = timeline_time(after)
-        return [row for item in items if item.get('status') != approvals.STATUS_EXPIRED and not is_screen_share(item) for row in (
+        return [row for item in items if item.get('status') != approvals.STATUS_EXPIRED for row in (
             self.timeline_row(item),
             *([self.timeline_row(item, decision=True)] if item.get('status') in _TERMINAL_DECISIONS else ()))
             if timeline_time(row['time']) > cutoff]
@@ -400,7 +385,7 @@ class PendingApprovals:
     def wake_offer(self):
         with self.lock:
             data = self._read_current()
-            items = [i for i in data['items'] if not is_screen_share(i)]
+            items = data['items']
             pending = [i for i in items if i.get('status') == approvals.STATUS_PENDING and not i.get('revoked')]
             unseen = [i for i in items if i.get('status') in _TERMINAL_DECISIONS and not i.get('told_at')]
             if not pending and not unseen:
@@ -453,37 +438,18 @@ class PendingApprovals:
             approvals.write_items(self.path, data)
 
 
-def request_screen_share(chat, args):
-    from veil.autonomy import phone_push
-    from veil.life.life_metrics import paired
-    name = 'peek_phone_screen'
-    if not paired(chat.store.root / chat.cfg.id):
-        return 'The phone is not paired.', '被拒绝', name
-    reason = args.get('reason') if isinstance(args, dict) else None
-    if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
-        return 'Give a short reason for the request.', '被拒绝', name
-    if not phone_push.has_subscription(chat.store.root, chat.cfg.id):
-        return 'Phone notifications are not subscribed; no screenshot request was created.', '被拒绝', name
-    pending = chat.pending_approvals
-    with pending.request_guard:
-        if pending.screen_share_request():
-            return 'A screenshot request is already waiting for the user.', '成功', name
-        item = pending.add('手机截图申请：' + reason.strip(),
-                           getattr(chat.bg, 'run_id', '') if chat.bg else '',
-                           kind='action', target={'screen_share': True}, scope={'op': 'phone_screen_share'})
-    return ('Screenshot request pending; notification delivery unconfirmed.' if item else 'Request unavailable.',
-            '成功' if item else '出错', name)
-
-
 def request(chat, args):
     pending = chat.pending_approvals
     if not isinstance(args, dict):
-        return 'Give kind, summary and reason.', '被拒绝', 'request_approval'
+        return 'Give kind and a summary or reason.', '被拒绝', 'request_approval'
     kind = args.get('kind')
-    summary = ' '.join(str(args.get('summary') or '').split())[:200]
-    reason = ' '.join(str(args.get('reason') or '').split())[:200]
-    if kind not in ('budget', 'action', 'extra_wake', 'enable') or not summary or not reason:
-        return 'Choose budget, action, extra_wake or enable, with summary and reason.', '被拒绝', 'request_approval'
+    summary, reason = args.get('summary', ''), args.get('reason', '')
+    if not isinstance(summary, str) or not isinstance(reason, str):
+        return 'Use text for summary and reason.', '被拒绝', 'request_approval'
+    summary, reason = summary.strip(), reason.strip()
+    if kind not in ('budget', 'action', 'extra_wake', 'enable') or not (summary or reason):
+        return 'Choose budget, action, extra_wake or enable, with a summary or reason.', '被拒绝', 'request_approval'
+    explanation = '。理由：'.join(filter(None, (summary, reason)))
     activity = args.get('activity') or 'autonomy'
     if activity not in ('autonomy', 'glance', 'chat'):
         return 'activity must be autonomy, glance or chat.', '被拒绝', 'request_approval'
@@ -498,7 +464,7 @@ def request(chat, args):
             if not amount.is_finite() or not Decimal(0) < amount <= MAX_RUN_BUDGET_REQUEST:
                 return f'amount_cny must be greater than 0 and at most {MAX_RUN_BUDGET_REQUEST}.', '被拒绝', 'request_approval'
             labels = {'autonomy': '自主活动', 'glance': '瞄一眼', 'chat': '聊天'}
-            item = pending.add(f'预算申请：{summary}（¥{format_cny(amount)}，放行给{labels[activity]}）。理由：{reason}',
+            item = pending.add(f'预算申请：{explanation}（¥{format_cny(amount)}，放行给{labels[activity]}）',
                                run_id, kind='budget', amount_cny=str(amount), target={'activity': activity})
         elif kind == 'enable':
             setting = args.get('setting')
@@ -508,12 +474,12 @@ def request(chat, args):
                 label = f'「{service_id}」' if chat.mcp_services.can_enable(service_id) else None
             if not label:
                 return 'Choose glance, autonomy, or an available disabled MCP service.', '被拒绝', 'request_approval'
-            item = pending.add(f'开启{label}并保持开启。理由：{reason}', run_id, kind=kind, target={'setting': setting})
+            item = pending.add(f'开启{label}并保持开启。{explanation}', run_id, kind=kind, target={'setting': setting})
         elif kind == 'extra_wake':
-            item = pending.add(f'今天多醒一次。理由：{reason}', run_id, kind=kind, dedupe_key=kind)
+            item = pending.add(f'今天多醒一次。{explanation}', run_id, kind=kind, dedupe_key=kind)
         else:
-            item = pending.add(f'动作申请：{summary}。理由：{reason}', run_id, kind='action',
-                               scope={'op': 'deferred_action', 'summary': summary})
+            item = pending.add(f'动作申请：{explanation}', run_id, kind='action',
+                               scope={'op': 'deferred_action', 'summary': summary or reason})
     except UserError as exc:
         return f'The request could not be recorded: {exc}', '出错', 'request_approval'
     if item is None:

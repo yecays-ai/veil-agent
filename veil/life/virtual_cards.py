@@ -35,9 +35,7 @@ class VirtualCardError(ValueError):
 
 
 AMOUNT_LIMIT = Decimal('1000000000000')
-NOTE_LIMIT = 240
 ICON_LIMIT = 24
-GIFT_LIMIT = 500
 CLIENT_ACTION_RE = re.compile(r'^[A-Za-z0-9_-]{8,64}$')
 MESSAGE_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
 _CONTROL = dict.fromkeys(map(ord, '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069'), None)
@@ -59,12 +57,10 @@ CARD_TRANSITIONS = {
 }
 
 
-def _clean(value, limit):
-    if not isinstance(value, str):
-        return ''
+def _clean(value):
     text = value.translate(_CONTROL)
     text = ''.join(ch if unicodedata.category(ch)[0] != 'C' else ' ' for ch in text)
-    return re.sub(r'\s+', ' ', text).strip()[:limit]
+    return re.sub(r'\s+', ' ', text).strip()
 
 
 def normalize_amount(value):
@@ -97,10 +93,7 @@ def normalize_note(value):
         return ''
     if not isinstance(value, str):
         raise VirtualCardError('留言必须是文字。', 'The transfer note must be text.')
-    note = _clean(value, NOTE_LIMIT + 1)
-    if len(note) > NOTE_LIMIT:
-        raise VirtualCardError('留言请控制在 240 个字以内。', 'The transfer note must be at most 240 characters.')
-    return note
+    return _clean(value)
 
 
 def normalize_icon(value):
@@ -108,7 +101,7 @@ def normalize_icon(value):
         value = '🎁'
     if not isinstance(value, str):
         raise VirtualCardError('请选一个礼物图标。', 'Choose a gift icon.')
-    icon = _clean(value, ICON_LIMIT + 1)
+    icon = _clean(value)
     if not icon or len(icon) > ICON_LIMIT:
         raise VirtualCardError('礼物图标请控制在 1 到 24 个字。', 'A gift icon must contain 1–24 characters.')
     return icon
@@ -117,9 +110,9 @@ def normalize_icon(value):
 def normalize_gift(value):
     if not isinstance(value, str):
         raise VirtualCardError('礼物内容请写成文字。', 'Gift content must be text.')
-    content = _clean(value, GIFT_LIMIT + 1)
-    if not content or len(content) > GIFT_LIMIT:
-        raise VirtualCardError('礼物内容请填写 1 至 500 个字。', 'Gift content must contain 1–500 characters.')
+    content = _clean(value)
+    if not content:
+        raise VirtualCardError('请填写礼物内容。', 'Gift content must not be empty.')
     return content
 
 

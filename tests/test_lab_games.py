@@ -44,7 +44,7 @@ class LabGameTests(unittest.TestCase):
         (self.game / 'bonus.html').write_text('<html><body>Bonus</body></html>', encoding='utf-8')
         bonus = urlsplit(self.service.open('lab/spider/bonus.html')).path.split('/')[2]
         self.service.save(self.capability, self.score())
-        self.assertEqual(self.service.save(bonus, self.score(game_id='spider/bonus.html'))['duplicate'], False)
+        self.assertEqual(self.service.save(bonus, self.score(game_id='spider/bonus.html', ending='x' * 4000, score=10**10, duration_ms=90_000_000))['duplicate'], False)
         self.assertEqual(len((self.game / 'scores.jsonl').read_text().splitlines()), 2)
 
     def test_entry_url_encodes_special_characters(self):
@@ -81,7 +81,7 @@ class LabGameTests(unittest.TestCase):
         other = self.game / 'notes.txt'
         other.write_text('keep', encoding='utf-8')
         for body in (self.score(game_id='../notes.txt'), self.score(score=True),
-                     self.score(ending='x' * 200), self.score(round_id='../escape')):
+                     self.score(score=float('inf')), self.score(round_id='../escape')):
             with self.assertRaises(ValueError):
                 self.service.save(self.capability, body)
         self.assertEqual(other.read_text(), 'keep')

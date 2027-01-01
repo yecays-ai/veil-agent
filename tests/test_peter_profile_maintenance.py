@@ -229,7 +229,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         entries = {row['text']: row for row in before['entries']}
         a, b = entries[first], entries[second]
         self.assertEqual('character', a['author'])
-        self.assertFalse(a['requires_approval'])
+        self.assertFalse(a['user_text'])
         result = self.run_tool(chat, 'profile_edit', {'section': 'relationship', 'ops': [
             {'op': 'replace', 'id': a['id'], 'text': merged_text, 'inherit_from': [b['id']]},
             {'op': 'retire', 'id': b['id']},
@@ -257,35 +257,31 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         current = self.manifest(chat, 'relationship')['relationship']['entries']
         self.assertCountEqual([locked_text, second, filler], [row['text'] for row in current])
 
-    def test_user_text_can_be_edited_only_after_current_approval(self):
+    def test_edit_user_text_notifies_without_prompt(self):
         old, new = '她不喜欢被追问行程。', '她不想被追问行程。'
         self.seed(relationship=[item('u', old, source='user')])
-        seen = []
-
-        def approve(prompt):
-            seen.append(prompt)
-            if decision == 'edited':
-                add_note(chat.profile, 'relationship', '她周末一般不出门。', status='uncertain')
-            return 'n' if decision == 'denied' else 'y'
-
-        chat = self.chat(approve)
-        for decision in ('denied', 'edited', 'approved'):
-            with self.subTest(decision=decision):
-                target = self.entry(chat, 'relationship', old)
-                result = self.run_tool(chat, 'profile_edit', {'section': 'relationship', 'ops': [
-                    {'op': 'replace', 'id': target['id'], 'text': new},
-                ]})
-                expected = '成功' if decision == 'approved' else '被拒绝'
-                self.assertEqual(expected, result.state, result.result)
-                if decision == 'edited':
-                    self.assertIn('changed after you read', result.result)
-                saved = new if decision == 'approved' else old
-                self.assertEqual(saved, self.entry(chat, 'relationship', saved)['text'])
-        self.assertEqual(len(seen), 3)
-        self.assertTrue(all(old in prompt for prompt in seen))
+        chat = self.chat(self.fail)
+        target = self.entry(chat, 'relationship', old)
+        result = self.run_tool(chat, 'profile_edit', {'section': 'relationship', 'ops': [
+            {'op': 'replace', 'id': target['id'], 'text': new},
+        ]})
+        self.assertEqual('成功', result.state, result.result)
+        self.assertIn(old + ' -> ' + new, chat.user_notices.with_history([])[-1]['content'])
         rows = chat.profile.status()['relationship']['items']
         chat.profile.save_relationship(rows)
         self.assertEqual('character', self.entry(chat, 'relationship', new)['author'])
+
+    def test_notice_storage_failure_does_not_report_a_committed_edit_as_rejected(self):
+        old, new = '喜欢红茶。', '喜欢绿茶。'
+        self.seed(relationship=[item('u', old, source='user')])
+        chat = self.chat(self.fail)
+        target = self.entry(chat, 'relationship', old)
+        with patch('veil.tools.user_notices.write_items', side_effect=UserError('offline')), patch.object(chat, 'output') as live:
+            result = self.run_tool(chat, 'profile_edit', {'section': 'relationship', 'ops': [
+                {'op': 'replace', 'id': target['id'], 'text': new}]})
+        self.assertEqual(result.state, '成功', result.result)
+        self.assertIn(old + ' -> ' + new, live.call_args.args[0])
+        self.assertEqual(self.entry(chat, 'relationship', new)['author'], 'character')
 
     def test_her_desktop_save_no_longer_freezes_peters_own_paragraph(self):
         mine = '兰喜欢在早上喝热茶。'
@@ -303,7 +299,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('成功', result.state, result.result)
         self.assertIn('她喜欢早上喝热茶。', self.manifest(chat, 'facts')['facts']['entries'][0]['text'])
 
-    def test_identical_old_paragraphs_do_not_guess_author_or_bypass_approval(self):
+    def test_identical_old_paragraphs_notify_without_guessing_author(self):
         duplicate = '周末喜欢窝在家。'
         content = f'{duplicate}\n\n早上喝热茶。\n\n{duplicate}'
         self.seed(facts=content, lan_text=[duplicate])
@@ -313,13 +309,14 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         rows = self.manifest(chat, 'facts')['facts']['entries']
         matching = [row for row in rows if row['text'] == duplicate]
         self.assertEqual(['unknown', 'unknown'], [row['author'] for row in matching])
-        self.assertTrue(all(row['requires_approval'] for row in matching))
-        denied = self.run_tool(chat, 'profile_edit', {'section': 'facts',
+        self.assertTrue(all(row['user_text'] for row in matching))
+        result = self.run_tool(chat, 'profile_edit', {'section': 'facts',
                                'ops': [{'op': 'retire', 'id': matching[1]['id']}]})
-        self.assertEqual('被拒绝', denied.state)
-        self.assertEqual(1, len(approvals))
+        self.assertEqual('成功', result.state)
+        self.assertFalse(approvals)
+        self.assertIn(duplicate, chat.user_notices.with_history([])[-1]['content'])
         self.assertEqual(1, chat.profile.read()['facts']['lan_text'].count(duplicate))
-        self.assertEqual(2, chat.profile.read()['facts']['text'].count(duplicate))
+        self.assertEqual(1, chat.profile.read()['facts']['text'].count(duplicate))
 
     def test_completed_items_continue_from_the_returned_offset(self):
         rows = [{'id': f'o{n}', 'text': f'第{n}件完成的事。' + '已经结束。' * 25,
@@ -358,11 +355,11 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         entries = self.manifest(chat, 'ongoing')['ongoing']['entries']
         self.assertEqual(25, len(entries))
         self.assertEqual('user', [row for row in entries if row['id'] == 'o5'][0]['author'])
-        self.assertTrue([row for row in entries if row['id'] == 'o5'][0]['requires_approval'])
+        self.assertTrue([row for row in entries if row['id'] == 'o5'][0]['user_text'])
         self.assertEqual('character', [row for row in entries if row['id'] == 'o25'][0]['author'])
-        self.assertFalse([row for row in entries if row['id'] == 'o25'][0]['requires_approval'])
+        self.assertFalse([row for row in entries if row['id'] == 'o25'][0]['user_text'])
 
-    def test_autonomy_profile_edit_sees_sources_and_skips_protected_item(self):
+    def test_without_a_notice_channel_only_character_text_can_change(self):
         self.seed(relationship=[
             item('u', '她不喜欢被追问行程。', source='user'),
             item('c', '他记得她喜欢安静的店。', status='uncertain'),
@@ -407,7 +404,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertIn('vetoed', result.result)
         self.assertEqual(['第一段。'], [row['text'] for row in self.manifest(chat, 'facts')['facts']['entries']])
 
-    def test_approval_shows_full_long_edit_and_retirement(self):
+    def test_notice_shows_full_long_edit_and_retirement(self):
         old = '她说过：' + ('这是一段很长的旧关系约定，需要完整看到，' * 8) + '结尾旧。'
         new = '她说过：' + ('这是一段很长的新的关系约定，需要完整看到，' * 8) + '结尾新。'
         self.seed(relationship=[
@@ -424,7 +421,8 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
                 {'op': 'retire', 'id': rows['她忙的时候不要连发消息。']['id']},
             ]})
         self.assertEqual('成功', result.state, result.result)
-        prompt = seen[0]
+        self.assertFalse(seen)
+        prompt = chat.user_notices.with_history([])[-1]['content']
         self.assertIn(old, prompt)
         self.assertIn(new, prompt)
         self.assertIn('她忙的时候不要连发消息。', prompt)
@@ -433,7 +431,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
                   if row['text'] == new][0]
         self.assertEqual('character', merged['author'])
         self.assertEqual('user', merged['source'])
-        self.assertTrue(merged['requires_approval'])
+        self.assertTrue(merged['user_text'])
 
     def test_chat_evidence_note_is_authored_by_peter_not_lan(self):
         self.seed()
@@ -447,26 +445,24 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         row = self.entry(chat, 'relationship', '她喜欢先看短摘要')
         self.assertEqual('character', row['author'])
         self.assertEqual('evidence', row['source'])
-        self.assertFalse(row['requires_approval'])
+        self.assertFalse(row['user_text'])
         result = self.run_tool(chat, 'profile_edit', {'section': 'relationship', 'ops': [{
             'op': 'replace', 'id': row['id'], 'text': '也许只是那次聊天她想先看摘要。', 'sources': []}]})
         self.assertEqual('成功', result.state, result.result)
         revised = self.entry(chat, 'relationship', '也许')
         self.assertEqual((revised['source'], revised['status'], revised['sources']), ('character', 'uncertain', []))
 
-    def test_lan_written_ongoing_text_requires_approval_with_before_and_after(self):
+    def test_lan_written_ongoing_text_notifies_with_before_and_after(self):
         old, new = '她写的旧事项。', '她写的新事项。'
         self.seed(ongoing=[{'id': 'o1', 'text': old, 'status': 'active', 'sources': [], 'lan_text': True,
                             'created_at': '2026-12-11T20:00:00', 'updated_at': '2026-12-11T20:00:00'}])
-        seen = []
-        chat = self.chat(lambda prompt: seen.append(prompt) or decision)
-        for decision in ('n', 'y'):
-            with self.subTest(decision=decision):
-                result = self.run_tool(chat, 'ongoing', {'action': 'update', 'id': 'o1', 'text': new})
-                self.assertEqual('成功' if decision == 'y' else '被拒绝', result.state, result.result)
-                self.assertIn(old, seen[-1])
-                self.assertIn(new, seen[-1])
-                self.assertEqual(new if decision == 'y' else old, chat.profile.read()['ongoing']['items'][0]['text'])
+        chat = self.chat(self.fail)
+        result = self.run_tool(chat, 'ongoing', {'action': 'update', 'id': 'o1', 'text': new})
+        self.assertEqual('成功', result.state, result.result)
+        notice = chat.user_notices.with_history([])[-1]['content']
+        self.assertIn(old, notice)
+        self.assertIn(new, notice)
+        self.assertEqual(new, chat.profile.read()['ongoing']['items'][0]['text'])
 
     def test_note_lan_vetoed_is_retired_not_left_hidden_and_counted(self):
         text = '她不喜欢被追问行程。'

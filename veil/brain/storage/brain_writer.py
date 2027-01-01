@@ -265,8 +265,8 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
                         archive_raw=False, embedder_model='', event_id='', restoring=False, force_version=False):
     cursor = connection.cursor()
     cursor.row_factory = sqlite3.Row
-    row = cursor.execute('SELECT id,title,type,created,importance,pinned,why_remembered,meaning,body,raw_markdown,vector_state '
-                         'FROM memories WHERE id=? AND is_deleted=0 AND is_tombstone=0', (memory_id,)).fetchone()
+    row = cursor.execute('SELECT id,title,type,created,importance,pinned,why_remembered,meaning,body,raw_markdown,vector_state,lan_edited '
+                         'FROM memories LEFT JOIN sidecar_state ON memory_id=id WHERE id=? AND is_deleted=0 AND is_tombstone=0', (memory_id,)).fetchone()
     if row is None:
         raise KeyError(memory_id)
     old_body = row['body']
@@ -296,6 +296,12 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
             'changed': False,
         }
 
+    if getattr(connection, 'user_edits', None) is not None and row['lan_edited']:
+        for field in changes.keys() & {'body', 'title', 'why_remembered'}:
+            before = previous if field == 'body' else row[field]
+            if before != changes[field]:
+                connection.user_edits.append(f"#{memory_id}：{before or ''} → {changes[field] or ''}")
+
     # Snapshot the pre-edit body/card into versions before updating memories so rollback is always atomic.
     fields = sorted(changes)
     if event_id:
@@ -312,7 +318,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
         version = connection.execute(
             'INSERT INTO versions(memory_id,time,operation_reason,why_remembered,fields_json,old_content,old_sha256) '
             'VALUES(?,?,?,?,?,?,?)',
-            (memory_id, now(), operation_reason[:500], why_remembered[:500], json.dumps(fields), snapshot, _sha(snapshot)),
+            (memory_id, now(), operation_reason, why_remembered, json.dumps(fields), snapshot, _sha(snapshot)),
         )
     body_sha, raw_hash = _sha(body), ''
     if card != b'':

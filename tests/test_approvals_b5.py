@@ -20,6 +20,10 @@ from veil.tools.pending_approvals import PendingApprovals
 
 
 class UnifiedApprovalRulesTests(unittest.TestCase):
+    def test_long_approval_targets_are_distinct(self):
+        scope = lambda target: approvals.canonical_scope({}, summary='x' * 200 + target)
+        self.assertNotEqual(scope('A'), scope('B'))
+
     def test_exact_action_approval_cannot_cross_task_boundaries(self):
         scope = {'op': 'move', 'path': 'sample.txt'}
         with execution_task('task-one'):

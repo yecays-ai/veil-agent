@@ -20,7 +20,7 @@ class SharedCalendarTests(CalendarFixture):
     def setUp(self):
         super().setUp()
         self.changes = []
-        self.records.on_lan_record_changed = lambda before, after: self.changes.append((before, after))
+        self.records.on_lan_record_changed = lambda before, after, token=None: self.changes.append((before, after))
 
     def test_peters_own_edits_and_lans_edits_send_no_notice(self):
         his = self.records.write({'kind': 'event', 'title': '他的', 'date': '2026-11-20'}, 'Peter')
@@ -47,6 +47,98 @@ class SharedCalendarTests(CalendarFixture):
         self.records.write({'id': note['id'], 'repeat': 'daily'}, 'Peter')
         self.assertEqual(len(self.changes), 1)
         self.assertEqual(self.changes[0][1]['repeat'], 'daily')
+
+    @mock.patch.object(life_records, 'now', return_value='2027-01-01T08:00:00+08:00')
+    def test_event_series_edit_skip_undo_and_distinct_reminders(self, _):
+        from datetime import datetime
+        alerts = []
+        self.records.on_lan_record_changed = lambda before, after, token: alerts.append(token)
+        versions = {}
+        def tool(action, **fields):
+            raw, status, _ = self.records.invoke(dict(action=action, **fields), revisions=versions)
+            self.assertEqual(status, '成功', raw)
+            return json.loads(raw) if action != 'delete' else raw
+        key = tool('create', kind='event', date='2027-01-01', repeat='weekly', title='Tea', time='09:00', remind=True)['id']
+        tool('update', id=key, occurrence_day='2027-01-08', title='Coffee', time='11:00')
+        tool('update', id=key, repeat='none')
+        self.assertEqual(tool('list', date='2027-01-08'), [])
+        tool('update', id=key, repeat='weekly')
+        self.assertEqual(tool('list', date='2027-01-08')[0]['time'], '11:00')
+        tool('update', id=key, occurrence_day='2027-01-15', state='cancelled')
+        query = dict(kind='event', date_from='2027-01-01', date_to='2027-01-22')
+        page = tool('list', **query, limit=2)
+        self.assertEqual((page['total'], page['next_offset']), (3, 2))
+        self.assertEqual([r['title'] for r in page['items']], ['Tea', 'Coffee'])
+        self.assertEqual(tool('list', **query, offset=2)['items'][0]['date'], '2027-01-22')
+        self.assertEqual(tool('list', date='2027-01-15'), [])
+        self.assertEqual(tool('list', date_from='2027-01-15', limit=1)['items'][0]['date'], '2027-01-22')
+        self.assertEqual(tool('list', date_to='2027-01-15'), page['items'])
+        for day, hour in [('01', '09'), ('08', '13'), ('22', '09')]:
+            at = datetime.fromisoformat(f'2027-01-{day}T{hour}:00:00+08:00')
+            claim = self.records.claim_due_reminder(at)
+            self.assertEqual(self.records.current_due_reminder(claim)['date'], at.date().isoformat())
+            self.records.complete_due_reminder(claim)
+            self.assertIsNone(self.records.claim_due_reminder(at))
+        from veil.life.life_desktop import edit_desktop_record
+        _, detail = edit_desktop_record(mock.Mock(life_records=self.records), {'find': key})
+        self.assertEqual(detail['record']['exceptions']['2027-01-08']['reminder_missed'], '11:00')
+        self.assertNotIn('reminder_missed', detail['record'])
+        self.records.undo_auto(alerts[-1])
+        self.assertEqual(len(tool('list', **query)), 4)
+        self.assertEqual(tool('list', date='2027-01-08')[0]['title'], 'Coffee')
+        tool('update', id=key, occurrence_day='2027-01-08', title='Tea', time='09:00')
+        self.assertNotIn('exceptions', tool('list', id=key)[0])
+        tool('update', id=key, occurrence_day='2027-02-12', remind=False)
+        tool('update', id=key, remind=False)
+        tool('update', id=key, occurrence_day='2027-02-12', title='Later')
+        tool('update', id=key, remind=True)
+        self.assertFalse(tool('list', date='2027-02-12')[0]['remind'])
+        tool('update', id=key, occurrence_day='2027-02-05', time='10:00')
+        tool('update', id=key, remind=False)
+        self.assertFalse(tool('list', date='2027-02-05')[0]['remind'])
+        tool('update', id=key, occurrence_day='2027-01-29', remind=True, remind_before=30)
+        tool('update', id=key, time='', remind=False)
+        alert, = tool('list', date='2027-01-29')
+        self.assertEqual((alert['time'], alert['remind'], alert['remind_before']), ('09:00', True, 30))
+        due = self.records.claim_due_reminder(datetime.fromisoformat('2027-01-29T08:30:00+08:00'))
+        self.assertEqual(due['date'], alert['date'])
+        self.records.complete_due_reminder(due)
+        self.assertIsNone(self.records.claim_due_reminder(datetime.fromisoformat('2027-02-05T10:01:00+08:00')))
+        self.assertEqual(self.records.invoke(dict(action='followup', id=key, occurrence_day='2027-02-05',
+                                                  followup_status='completed'), revisions=versions)[1], '被拒绝')
+        tool('update', id=key, occurrence_day='2027-02-05', state='completed')
+        tool('update', id=key, state='cancelled')
+        self.assertEqual(tool('list', date='2027-02-05'), [])
+        tool('delete', id=key)
+        self.assertEqual(tool('list', **query), [])
+
+    @mock.patch.object(life_records, 'now', return_value='2027-01-01T08:00:00+08:00')
+    def test_series_switch_does_not_wake_for_a_past_rescheduled_event(self, clock):
+        row = self.records.write(dict(kind='event', title='Tea', date='2027-01-01', repeat='daily', time='10:00'), 'user')
+        self.records.write(dict(id=row['id'], occurrence_day='2027-01-02', time='09:00'), 'user')
+        clock.return_value = '2027-01-02T09:15:00+08:00'
+        self.records.write(dict(id=row['id'], remind=True), 'user')
+        self.assertIsNone(self.records.claim_due_reminder())
+        clock.return_value = '2027-01-03T10:00:00+08:00'
+        self.assertEqual(self.records.claim_due_reminder()['date'], '2027-01-03')
+
+    @mock.patch.object(life_records, 'now', return_value='2027-01-01T08:00:00+08:00')
+    def test_past_note_and_active_exception_are_read_on_their_actual_dates(self, clock):
+        def call(action, **fields):
+            raw, status, _ = self.records.invoke(dict(action=action, **fields))
+            self.assertEqual(status, '成功', raw)
+            return json.loads(raw)
+        note = call('create', kind='note', title='Walk', repeat='daily')
+        event = call('create', kind='event', title='Tea', repeat='daily', time='10:00', remind=True)
+        call('update', id=event['id'], state='paused')
+        call('update', id=event['id'], occurrence_day='2027-01-11', state='active', time='11:00')
+        clock.return_value = '2027-01-11T11:00:01+08:00'
+        self.assertEqual(self.records.current_due_reminder(self.records.claim_due_reminder())['id'], event['id'])
+        call('update', id=note['id'], occurrence_day='2027-01-07', state='completed')
+        checked, = call('list', kind='note', date='2027-01-07')
+        self.assertEqual(checked['occurrence']['state'], 'completed')
+        self.assertEqual(call('list', kind='note', date_from='2027-01-01', date_to='2027-01-11',
+                              state='completed'), [checked])
 
     def test_time_is_optional_events_only_and_checked(self):
         event = self.records.write({'kind': 'event', 'title': '看电影', 'date': '2026-11-20', 'time': '19:05'}, 'Lan')

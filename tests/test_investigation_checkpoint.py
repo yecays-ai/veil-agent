@@ -135,6 +135,12 @@ class InvestigationCheckpointTests(unittest.TestCase):
                               state, path, 'synthetic outcome')
             self.assertIn('do not replay', checkpoint.resume_guard('scribble', {'path': path}))
 
+        for i in range(20):
+            checkpoint.record('Investigate A.', 'request-1', 'read_file', {'path': str(i)}, '成功', str(i), 'ok', side_effect=False)
+        reopened = InvestigationCheckpoint(self.store, 'test')
+        for path in ('done.txt', 'unknown.txt'):
+            self.assertIn('do not replay', reopened.resume_guard('scribble', {'path': path}))
+
     def test_interruption_survives_completion_unless_its_owner_resumes(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
         checkpoint.record('Investigate A.', 'request-1', 'read_notes',

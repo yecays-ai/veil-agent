@@ -4,6 +4,14 @@ import sqlite3
 from datetime import datetime
 
 from veil.core.agent_types import UserError
+from veil.core.facts import stable_hash
+from veil.tools.job_control import detail_page
+
+
+def local_time(value):
+    if not isinstance(value, str):
+        raise ValueError('Use a local ISO timestamp.')
+    return datetime.fromisoformat(value.strip()).astimezone()
 
 
 def valid_ref(ref):
@@ -13,8 +21,16 @@ def valid_ref(ref):
     return not ref or (kind in ('life', 'task', 'thought', 'ongoing', 'memory', 'ledger', 'garden') and bool(key.strip()))
 
 
+def schedule_page(chat, args, name, rows):
+    raw = '\n'.join(describe_followup(chat, row) for row in rows)
+    return detail_page(args, name, raw, stable_hash(raw), 'list', name,
+                       capacity=(chat.cfg.tools or {}).get('max_result_bytes', 8192))
+
+
 def describe_followup(chat, row):
-    info = {k: row[k] for k in ('id', 'due', 'note', 'ref', 'alarm_id', 'reason') if row.get(k)}
+    info = {k: row[k] for k in ('id', 'due', 'note', 'ref', 'alarm_id', 'at', 'reason') if row.get(k)}
+    if 'alarm_id' in row:
+        info['state'] = 'waiting_for_recovery' if row.get('state') == 'claimed' else row.get('state')
     if ids := row.get('source_ids'):
         info['source'] = 'chat:' + ids[-1]
     kind, _, key = row.get('ref', '').partition(':')

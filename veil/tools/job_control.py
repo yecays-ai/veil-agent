@@ -8,18 +8,17 @@ from veil.tools.tool_access import local_tool
 HOST_OUTPUT_PAGE_BYTES = 8192
 DIRECTORY_PAGE_SIZE = 24
 DIRECTORY_KEYS = {'action', 'offset', 'limit', 'version'}
-MAX_LABEL_CHARS = 60
 
 
 def job_label(value):
     if value is None:
         return ''
-    if not isinstance(value, str) or len(value.strip()) > MAX_LABEL_CHARS:
-        raise ValueError(f'label must be a string up to {MAX_LABEL_CHARS} characters.')
+    if not isinstance(value, str):
+        raise ValueError('label must be text.')
     return value.strip()
 
 
-def detail_page(args, key, raw, version, id_field, label, metadata=None):
+def detail_page(args, key, raw, version, id_field, label, metadata=None, *, capacity=HOST_OUTPUT_PAGE_BYTES):
     offset, limit = args.get('offset', 0), args.get('limit')
     if args.get('version', version) != version:
         return 'Record changed. Restart at offset 0.', '被拒绝', label
@@ -27,7 +26,7 @@ def detail_page(args, key, raw, version, id_field, label, metadata=None):
         return 'Invalid detail offset.', '被拒绝', label
     if limit is not None and (type(limit) is not int or limit < 1):
         return 'limit must be a positive integer.', '被拒绝', label
-    page = text_page(key, raw, offset, version, HOST_OUTPUT_PAGE_BYTES, id_field=id_field,
+    page = text_page(key, raw, offset, version, capacity, id_field=id_field,
                      limit=limit, metadata=metadata)
     if page is None:
         return 'Detail page does not fit the result capacity.', '出错', label

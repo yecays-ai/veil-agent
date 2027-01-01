@@ -51,7 +51,7 @@ def _refresh_event(db, event, *, close_empty=False, remaining_body=None, appende
         else:
             body = render_stages(stages)
             created = brain_writer.apply_create_memory(
-                db, {'body': body, 'title': (event.get('title') or event_title(body) or 'Event')[:100]},
+                db, {'body': body, 'title': (event.get('title') or event_title(body) or 'Event')},
                 vector=None, state='pending')
             event['memory_id'] = created['memory_id']
             db.execute('INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)',
@@ -61,10 +61,10 @@ def _refresh_event(db, event, *, close_empty=False, remaining_body=None, appende
     return len(stages)
 
 
-def edit_state(db, event, *, all_panel_edits=False):
+def edit_state(db, event):
     if not (key := event.get('memory_id')):
         return None
-    return event_edit_state(brain_read.memory_edit_guards(db, [key]).get(key), event, all_panel_edits=all_panel_edits)
+    return event_edit_state(brain_read.memory_edit_guards(db, [key]).get(key))
 
 
 def replace_stage(body, stage, replacement=''):
@@ -122,7 +122,7 @@ def regroup_stages(db, stage_ids, why, *, source_id=None, target_id=None, title=
     if split:
         when = record_time(min(at or '' for _, at in stages)) or datetime.now().astimezone()
         target_eid = f'e-{when:%Y%m%d}-{uuid.uuid4().hex[:12]}'
-        target = {'event_id': target_eid, 'title': (title or source.get('title') or 'Event')[:100],
+        target = {'event_id': target_eid, 'title': (title or source.get('title') or 'Event'),
                   'status': 'open', 'story': None, 'related_to': [source_id]}
     else:
         target_eid = target['event_id']
@@ -209,7 +209,7 @@ def close_event_tx(db, event_id, why, if_current):
     event = next(iter(brain_events.read_rows(db, 'events', event_id)), None) if event_id else None
     if not event:
         return 'unknown'
-    state = edit_state(db, event, all_panel_edits=True)
+    state = edit_state(db, event)
     if state == 'unknown':
         return state
     if is_finished(event):
@@ -220,7 +220,7 @@ def close_event_tx(db, event_id, why, if_current):
         return 'stale'
     if state:
         return state
-    stamp, reason = datetime.now().astimezone().isoformat(), ' '.join(str(why or '').split())[:200]
+    stamp, reason = datetime.now().astimezone().isoformat(), ' '.join(str(why or '').split())
     brain_events.upsert_event(db, {**event, 'status': 'closed', 'closed_reason': CLOSED_FINISHED,
                                    'closed_at': stamp, 'closed_why': reason})
     brain_events.append_ledger(db, 'event-op', {'at': stamp, 'op': 'close', 'event_id': event_id, 'why': reason})

@@ -155,12 +155,12 @@ export function ChatSettingsDrawer(props: ChatSettingsDrawerProps) {
             aria-label="Response Directive"
             value={directiveDraft}
             onChange={(e) => directive && setDirective({ ...directive, draft: e.target.value })}
-            maxLength={directive?.max_chars}
             disabled={!directive || busy}
             rows={4}
             placeholder="留空关闭"
             className="w-full rounded-[14px] px-3 py-2 text-[13px] leading-relaxed resize-y veil-card-strong text-ink"
           />
+          {directive && <small>{Array.from(directiveDraft.trim()).length} / {directive.max_chars}</small>}
           {directive?.conflict && <div role="alert" className="text-[12px] text-ink-secondary space-y-1">
             <p>另一端已更新。上方保留了你的草稿，当前生效的内容如下。</p>
             <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{directive.text || "已清空"}</p>

@@ -76,7 +76,7 @@ def _normalize_scope_value(value):
 def canonical_scope(scope, *, kind='', summary=''):
     """Normalize any target descriptor into a deterministic JSON string for exact A!=B matching."""
     if scope is None or scope == '' or scope == {}:
-        normalized = {'kind': str(kind or ''), 'summary': ' '.join(str(summary or '').split())[:200]}
+        normalized = {'kind': str(kind or ''), 'summary': ' '.join(str(summary or '').split())}
     elif isinstance(scope, str):
         try:
             parsed = json.loads(scope)
@@ -216,7 +216,7 @@ def ask_now(approval_cb, *, kind, summary, scope, prompt, risk='sensitive', amou
     task_id = current_execution_task() if kind == 'action' else ''
     current = clock()
     req = ApprovalRequest(
-        id=uuid.uuid4().hex[:12], kind=kind, summary=str(summary or '')[:200],
+        id=uuid.uuid4().hex[:12], kind=kind, summary=str(summary or ''),
         scope=canonical_scope(scope, kind=kind, summary=summary), risk=risk,
         amount_cny=str(amount_cny or ''), uses=1,
         expires_at=(current + timedelta(seconds=ttl_seconds)).isoformat(timespec='seconds'),
