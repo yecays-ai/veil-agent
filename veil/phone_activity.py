@@ -461,11 +461,6 @@ def _key(directory, device, phone):
         return base64.urlsafe_b64encode(hmac.digest(device.encode(), scope, 'sha256')).decode().rstrip('=')
 
 
-def report_key(directory, device):
-    with metrics.database(directory) as db:
-        return _key(directory, device, metrics.binding(db))
-
-
 def verify_report_key(token, key):
     if not key:
         raise PairingError('没有收到 X-Token，请检查快捷指令的头部名称。')

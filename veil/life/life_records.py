@@ -30,6 +30,7 @@ from veil.life.calendar_db import (
     save_reminder,
     save_undo,
 )
+from veil.tools import approvals
 from veil.tools.tool_access import local_tool
 
 READ_ACTIONS = ('list', 'history')
@@ -39,7 +40,7 @@ LIFE_TOOL = local_tool(
     'Notes/events repeat daily or weekly. List a date range for occurrences. Update an event with occurrence_day '
     'to change that date only (state=cancelled skips it), omit to edit the series. Delete removes the series. '
     'List/history(id): offset/limit. For open-ended repeats total is null; use next_offset. '
-    'Read before edit or pass expected_revision. Delete only yours. Sticky: reply(id,content), delete_reply(id,reply_id). '
+    'Read before edit or pass expected_revision. User text edits require approval. Delete only yours. Sticky: reply(id,content), delete_reply(id,reply_id). '
     'Period read-only. Empty emoji clears mood. Omit occurrence_day for the due check, or use YYYY-MM-DD '
     'for a past occurrence. Remind/snooze/cancel apply to weekly notes. snoozed_until needs timezone.',
     properties={
@@ -194,7 +195,7 @@ def _update_series(series, prior, row):
         change['reminder_revision'] = row['reminder_revision']
     if change:
         exceptions[day] = change
-    saved = {**series, **{k: row[k] for k in ('updated_at', 'updated_by', 'revision')}}
+    saved = {**series, **{k: row[k] for k in ('updated_at', 'updated_by', 'revision', 'user_text')}}
     saved.pop('exceptions', None)
     if exceptions:
         saved['exceptions'] = exceptions
@@ -266,7 +267,7 @@ class LifeRecords(CalendarDB):
             replace_period(db, previous, None if deleting else {'start': start, 'end': end})
             return self.periods()
 
-    def write(self, body, actor, *, expected_revision=None, calendar_receipt=False):
+    def write(self, body, actor, *, expected_revision=None, calendar_receipt=False, approval_preview=False):
         actor = semantic_role(actor)
         with self.transaction() as db:
             key = body.get('id')
@@ -311,6 +312,10 @@ class LifeRecords(CalendarDB):
                         raise ValueError('Choose an occurrence in this series. Change the date or repeat on the series itself.')
                     prior = series_item(prior, target)
                 row = self._build_validated_row(body, prior, actor, current)
+                changes = {k: {'before': prior[k], 'after': row[k]} for k in ('title', 'content')
+                           if prior and prior[k] != row[k]}
+                if approval_preview and row['user_text'] and changes:
+                    return {'base': original['revision'], 'diff': f"#{key} · {row['date']}\n" + json.dumps(changes, ensure_ascii=False)}
                 event_change = row['kind'] in ('event', 'deadline') or (prior and prior['kind'] in ('event', 'deadline'))
                 if calendar_receipt and actor == 'character' and event_change and (
                         not prior or any(prior.get(k) != row[k] for k in RECORD_FIELDS)):
@@ -443,6 +448,9 @@ class LifeRecords(CalendarDB):
             'created_by': previous.get('created_by', actor),
             'updated_at': stamp,
             'updated_by': actor,
+            # Old records have no durable text authorship; keep them protected.
+            'user_text': previous.get('user_text', bool(prior)) or (actor == 'user' and
+                         any(previous.get(k) != v for k, v in (('title', title.strip()), ('content', content)))),
             'completed_at': completed_at,
         }
         if previous.get('exceptions'):
@@ -675,13 +683,6 @@ class LifeRecords(CalendarDB):
                         return row['revision']
         raise ValueError('Sticky note reply not found.')
 
-    def linked_record(self, key):
-        for kind in (None, 'sticky'):
-            items, _, _ = self._list_records({'kind': kind, 'id': key}, 1, 0)
-            if items:
-                fields = ('kind', 'title', 'date', 'time', 'state', 'revision', 'occurrence')
-                return {k: items[0][k] for k in fields if k in items[0]}
-
     def sticky_directory(self):
         if not self.path.is_file():
             return []
@@ -836,7 +837,7 @@ class LifeRecords(CalendarDB):
             rows = [_event_summary(row, details=ranged) if row['kind'] == 'event' else row for row in rows]
         return rows, total, 'life records'
 
-    def invoke(self, args, *, revisions=None):
+    def invoke(self, args, *, revisions=None, approval=None, should_stop=None):
         try:
             if not isinstance(args, dict):
                 raise ValueError('invalid arguments')
@@ -903,13 +904,18 @@ class LifeRecords(CalendarDB):
                     raise ValueError('update requires id')
                 excluded = ('action', 'expected_revision', 'offset', 'limit', 'emoji', 'date_from', 'date_to', 'followup_status', 'snoozed_until')
                 body = {k: v for k, v in args.items() if k not in excluded}
-                result = self.write(body, 'character', expected_revision=expected, calendar_receipt=True)
+                result = self.write(body, 'character', expected_revision=expected, calendar_receipt=True, approval_preview=True)
+                if 'diff' in result:
+                    approvals.authorize_edit(approval, '生活记录', result['diff'], should_stop)
+                    result = self.write(body, 'character', expected_revision=result['base'], calendar_receipt=True)
                 summary = result['title']
             else:
                 raise ValueError('invalid action')
             if revisions is not None and action in ('create', 'update', 'followup'):
                 revisions[result['id']] = result['revision']
             return json.dumps(result, ensure_ascii=False), '成功', summary
+        except approvals.ApprovalDenied as exc:
+            return str(exc), '被拒绝', 'life record'
         except OSError:
             return 'The life record operation did not confirm a result. Read the record before trying again.', '出错', 'life record'
         except (ValueError, UnicodeError) as exc:

@@ -213,7 +213,7 @@ def _available_schemas(chat, configurable):
         schemas.append(later)
         if chat.sticker_library is not None:
             from veil.chat import stickers
-            schemas.append(stickers.tool_schema(chat.sticker_library))
+            schemas.append(stickers.tool_schema())
     if schemas:
         history = deepcopy(AUTONOMY_HISTORY)
         fn = history['function']

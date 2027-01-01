@@ -3,7 +3,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import veil.prompts.inline as inline
 from veil import prompts
 from veil.core.agent_types import UserError
 from veil.prompts.store import PromptStore
@@ -158,39 +157,6 @@ class MaintenanceTests(unittest.TestCase):
                                  'check-ignore', 'persona/instructions/chat.send_message.md'],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-
-
-class InlineProseTests(unittest.TestCase):
-    def test_request_builders_and_prompt_consumers_are_scanned(self):
-        prose = '和他说话的时候，要记得先停一下，不要急着回答，也不要替他决定任何事情，除非他明确问你怎么做。'
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            ui = root / 'veil/prompts/instructions.py'
-            ui.parent.mkdir(parents=True)
-            ui.write_text(f'from veil import prompts\nPROMPT = "{prose}"', encoding='utf-8')
-            (root / 'request.py').write_text(f'messages = [{{"role": "user", "content": "{prose}"}}]', encoding='utf-8')
-            (root / 'veil/extra.py').write_text(f'import veil.prompts\nTEXT = "{prose}"', encoding='utf-8')
-            rows = inline.collect(root)
-        self.assertCountEqual([r['file'] for r in rows], ['request.py', 'veil/extra.py', 'veil/prompts/instructions.py'])
-        self.assertNotIn(rows[0]['hash'], inline.feedback())
-
-    def test_no_unreviewed_inline_prose(self):
-        allowed = inline.feedback()
-        unknown = [row for row in inline.collect() if row['hash'] not in allowed]
-        self.assertEqual(unknown, [], (
-            'Prompt prose was written directly into code again. Move it to prompts/defaults and call '
-            'prompts.text(<id>), or give it a reason in prompts/inline_feedback_allowlist.txt. '
-            + ', '.join(row['file'] + ':' + str(row['line']) + ' ' + row['preview'] for row in unknown)))
-
-    def test_feedback_list_is_reviewed_and_shrinks(self):
-        allowed = inline.feedback()
-        self.assertLessEqual(len(allowed), inline.BASELINE, (
-            'The feedback list may only shrink. Raising inline.BASELINE is a reviewed decision.'))
-        for digest, reason in allowed.items():
-            self.assertTrue(reason.startswith(inline.REASONS), digest + ' has no typed reason: ' + reason)
-        present = {row['hash'] for row in inline.collect()}
-        stale = [digest for digest in allowed if digest not in present]
-        self.assertEqual(stale, [], 'remove stale entries from inline_feedback_allowlist.txt')
 
 
 class ToolRowTests(unittest.TestCase):

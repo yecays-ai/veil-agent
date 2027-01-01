@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from tests.chat_fixture import ChatTestCase, _model_script, _text_message, _tool_message
 from veil.chat import delivery as chat_delivery
-from veil.chat import followup_context, followups, processing
+from veil.chat import followups, processing
 from veil.chat import reply_cadence as chat_cadence
 from veil.chat.message_actions import delete_messages, edit_message
 from veil.core.agent_types import RequestFailed
@@ -47,28 +47,6 @@ class FollowupTests(ChatTestCase):
         self.assertEqual(len(raw.splitlines()), 100)
         self.assertEqual(followups.invoke(chat, 'reply_later', dict(minutes=1))[1], '被拒绝')
         self.assertEqual(followups.invoke(chat, 'reply_later', dict(minutes=1, ref='memory:1'))[1], '成功')
-
-    def test_due_renewal_normalizes_note_and_survives_supplement(self):
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
-        args = dict(minutes=1, note=' check game ')
-        self.assertIn('Saved', followups.invoke(chat, 'reply_later', args)[0])
-        with minutes_later(2):
-            chat.turn.followup = chat.claim_due_reply_later()
-        due = chat.turn.followup['id']
-        result = followups.invoke(chat, 'reply_later', args)[0]
-        self.assertIn('Saved', result)
-        successor, = followups.pending(chat)
-        self.assertNotEqual(successor['id'], due)
-        chat.turn.begin_supplement()
-        self.assertFalse(chat.turn.new_followups)
-        followups.invoke(chat, 'stay_silent', {})
-        self.assertEqual(chat.turn.resolve_outcome()[0], 'silent')
-        self.assertFalse(followups.pending(chat)[0]['deferred'])
-        chat.turn.begin_supplement()
-        self.assertIn('Updated ' + successor['id'], followups.invoke(chat, 'reply_later', dict(id=due, minutes=2))[0])
-        self.assertEqual(len(followups.pending(chat)), 1)
-        self.assertIn('cancelled_by_peter', followups.invoke(chat, 'reply_later', dict(id=due, cancel=True))[0])
-        self.assertFalse(followups.pending(chat))
 
     def test_edited_long_source_note_can_be_rescheduled_without_replacing_note(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
@@ -356,29 +334,6 @@ class FollowupTests(ChatTestCase):
         self.assertIn('check delivery', str(seen[-1][0]))
         self.assertIsNone(followups.pending_context(chat))
 
-    def test_followup_shows_rescheduled_event_and_cancels_only_that_id(self):
-        cfg = self.cfg
-        cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 16000}}})
-        model, seen = _model_script(_text_message('Checking.'), _text_message('Moved.'))
-        chat = Chat(cfg, self.store, Budget(self.store), model, output=Mock())
-        event = chat.life_records.write(dict(kind='event', title='Interview', date='2027-01-04', time='10:30'), 'user')
-        for note, ref in [('interview', 'life:' + event['id']), ('lunch', '')]:
-            self.assertEqual(followups.invoke(chat, 'reply_later', dict(minutes=5, note=note, ref=ref))[1], '成功')
-        chat.send('My plans?', message_id='plans')
-        def visible():
-            block = next(m['content'] for m in seen[-1][0] if 'Pending reply_later' in str(m['content']))
-            return [json.loads(line) for line in block.splitlines()[1:]]
-        first, = visible()
-        second = followups.pending(chat)[1]
-        self.assertEqual(first['current']['time'], '10:30')
-        chat.life_records.write(dict(id=event['id'], time='12:30'), 'user')
-        chat.send('free time', autonomy=True, persist_user=False)
-        self.assertEqual(visible()[0]['current']['time'], '12:30')
-        cancel = dict(id=first['id'], cancel=True)
-        self.assertEqual(followups.invoke(chat, 'reply_later', cancel)[1], '成功')
-        self.assertEqual(followups.invoke(chat, 'reply_later', cancel)[1], '被拒绝')
-        self.assertEqual([r['id'] for r in followups.pending(chat)], [second['id']])
-
     def test_revised_followup_survives_reopen_until_sources_change_again(self):
         chat, seen = self.scripted_chat(
             _tool_message(('save', 'reply_later', dict(note='old plan', minutes=3, ref='garden:old'))),
@@ -512,23 +467,6 @@ class FollowupTests(ChatTestCase):
         chat_cadence.reply_later_due(chat, due, Mock())
         self.assertEqual([r['content'] for r in self.store.read(chat.path)], ['meal', 'new', 'Arrived?'])
 
-    def test_game_can_renew_by_due_id_or_same_arguments(self):
-        for by_id in (True, False):
-            args = dict(minutes=3, note='check game', ref='garden:table')
-            chat, _ = self.scripted_chat(_tool_message(('first', 'reply_later', args)), _text_message('Okay.'))
-            chat.send('game', message_id='game' + str(by_id))
-            with minutes_later(4):
-                due = chat.claim_due_reply_later()
-            renewal = dict(id=due['id'], minutes=3) if by_id else args
-            chat.model, _ = _model_script(
-                _tool_message(('renew', 'reply_later', renewal)),
-                _tool_message(('revise', 'reply_later', {**renewal, 'minutes': 5}), ('wait', 'stay_silent', {})))
-            chat_cadence.reply_later_due(chat, due, Mock())
-            new, = followups.pending(chat)
-            self.assertNotEqual(new['id'], due['id'])
-            self.assertEqual((new['ref'], new['note']), ('garden:table', 'check game'))
-            followups.cancel(chat)
-
     def test_renewal_and_new_note_can_coexist(self):
         self.seed_due_reply_later()
         model, seen = _model_script(
@@ -550,14 +488,9 @@ class FollowupTests(ChatTestCase):
         chat.send('hello', message_id='hello')
         self.assertIn(row['id'], str(seen[0][0]))
         self.assertNotIn('fridge secret', str(seen[0][0]))
-        ref = dict(ref='life:' + row['id'])
-        before = json.loads(followup_context.describe_followup(chat, ref))['current']
-        self.assertEqual(before['kind'], 'sticky')
         revisions = {}
         life.invoke(dict(action='list', kind='sticky'), revisions=revisions)
         life.write(dict(row, content='changed'), 'user', expected_revision=row['revision'])
-        after = json.loads(followup_context.describe_followup(chat, ref))['current']
-        self.assertGreater(after['revision'], before['revision'])
         self.assertEqual(life.invoke(dict(action='reply', id=row['id'], content='old'), revisions=revisions)[1], '被拒绝')
 
     def test_sticky_reply_tracks_own_changes_but_requires_a_current_read(self):
@@ -574,29 +507,6 @@ class FollowupTests(ChatTestCase):
         life.write(dict(id=key, content='Coffee?'), 'user')
         self.assertEqual(life.invoke(args, revisions=revisions)[1], '被拒绝')
         self.assertEqual(life.invoke(args, revisions={})[1], '被拒绝')
-
-    def test_task_and_thought_references_survive_restart_and_task_completion(self):
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
-        idea = chat.thoughts.invoke(dict(action='create', text='a surprise', keep=True))[0].split()[1]
-        task = dict(action='create', title='gift', goal='make it', thought_id=idea, waiting_for='paper')
-        self.assertEqual(chat.long_tasks.invoke('quest_update', task)[1], '成功')
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
-        key, = chat.long_tasks.read_all()
-        from veil.chat.reply_text import manage_thought
-        self.assertIn(key, manage_thought(chat, dict(action='detail', thought_id=idea))[0])
-
-        def linked(ref):
-            return json.loads(followup_context.describe_followup(chat, dict(ref=ref)))
-        self.assertEqual(linked('thought:' + idea)['tasks'][key], 'active')
-        self.assertEqual(linked('task:' + key)['current']['waiting_for'], 'paper')
-        chat.long_tasks.invoke('quest_update', dict(action='update', task_id=key, status='completed',
-                                                   progress_update='card made'))
-        done = linked('task:' + key)['current']
-        self.assertEqual((done['thought_id'], done['completion_evidence']), (idea, 'card made'))
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock())
-        self.assertEqual(linked('thought:' + idea)['open_idea'], 'a surprise')
-        self.assertEqual(linked('thought:' + idea)['tasks'][key], 'completed')
-        self.assertIn(key, manage_thought(chat, dict(action='detail', thought_id=idea))[0])
 
     def test_thought_detail_pages_all_links_and_rejects_changed_task_version(self):
         from veil.chat.reply_text import manage_thought

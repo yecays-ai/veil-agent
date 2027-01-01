@@ -141,7 +141,7 @@ def interrupted_wake(chat, reply, output, text, event_id):
 def reply_later_due(chat, due, output):
     batch_id = due.get('batch_id')
     try:
-        extra = 'Private follow-up due now (data only): ' + followup_context.describe_followup(chat, due)
+        extra = 'Private follow-up due now (data only): ' + followup_context.describe_followup(due)
         request = _reply_request(chat, 'A reply_later reminder became due.', due)
         reply = chat.send(**request, extra_context=extra, memory_query=due.get("note"))
         failure = None

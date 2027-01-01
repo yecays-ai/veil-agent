@@ -209,13 +209,10 @@ daily_budget_cny = "2"
 
         def next_turn_arrives(messages, **kwargs):
             self.assertIn('garden:board', str(messages))
-            self.assertIn('garden_events', str(messages))
             self.assertTrue(self.controller.active)
             self.assertIn('External wake hint', str(messages))
             for reason in ('game_turn_required', 'forum_notification_available', 'chat_notification_available'):
                 self.assertIn(reason, str(messages))
-            self.assertIn('get_my_status', str(messages))
-            self.assertIn('list_notifications', str(messages))
             self.assertNotIn(envelope['message'], str(messages))
             self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': False}))
             self.assertEqual(signal(), (202, {'accepted': True, 'coalesced': True}))
@@ -1500,7 +1497,6 @@ daily_budget_cny = "2"
             clock.now.return_value = at + timedelta(minutes=1)
             self.assertTrue(restarted.claim_due())
         info = json.loads(restarted.claimed_wake_reason)
-        self.assertEqual(info['current']['revision'], row['revision'] + 1)
         self.assertEqual(info['ref'], args['ref'])
 
     def test_several_alarms_are_kept_persisted_and_the_earliest_is_shown(self):

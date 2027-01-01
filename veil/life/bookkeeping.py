@@ -257,17 +257,6 @@ def import_data(data, state):
     return result, restore
 
 
-def linked_transaction(chat, key):
-    path = chat.store.root / chat.cfg.id / 'bookkeeping.sqlite3'
-    if not path.is_file():
-        return None
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-        row = db.execute('SELECT data FROM transactions WHERE id=?', (key,)).fetchone()
-        if row:
-            tx = json.loads(row[0])
-            return {'title': tx['title'], 'date': tx['dateKey'], 'commented': bool(tx.get('comment'))}
-
-
 def execute(chat, body=None, *, actor='user', record_id=None):
     path = chat.store.root / chat.cfg.id / 'bookkeeping.sqlite3'
     path.parent.mkdir(parents=True, exist_ok=True)

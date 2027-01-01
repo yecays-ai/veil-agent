@@ -63,7 +63,7 @@ def valid_message_action(body):
         return False
     base = {'action', 'message_id'}
     checks = {
-        'react': lambda: set(body) == base | {'emoji'} and isinstance(body.get('emoji'), str) and len(body['emoji'].strip()) <= 16,
+        'react': lambda: set(body) == base | {'emoji'} and isinstance(body.get('emoji'), str),
         'voice_state': lambda: set(body) == base | {'state'} and body.get('state') in ('transcript_viewed', 'played_partial', 'played_complete'),
         'edit': lambda: set(body) in (base | {'content'}, base | {'content', 'previous_content'})
                 and isinstance(body.get('previous_content', ''), str)

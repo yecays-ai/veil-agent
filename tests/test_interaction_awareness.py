@@ -847,7 +847,6 @@ class InteractionAwarenessTests(unittest.TestCase):
     def test_mobile_gateway_validates_reactions_and_voice_states(self):
         self.assertTrue(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': '❤️'}))
         self.assertTrue(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': ''}))
-        self.assertFalse(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': 'x' * 20}))
         self.assertTrue(valid_message_action({'action': 'voice_state', 'message_id': 'a1', 'state': 'played_complete'}))
         self.assertFalse(valid_message_action({'action': 'voice_state', 'message_id': 'a1', 'state': 'bogus'}))
 

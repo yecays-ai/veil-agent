@@ -166,7 +166,7 @@ def pending_context(chat):
     if rows := reminders(saved):
         first = min(rows, key=lambda r: timeline_time(r.get('due')))
         _, left = wake_usage(chat, saved, datetime.now().astimezone())
-        return f'Pending reply_later ({len(rows)} private, nearest; {left} wakes left today):\n' + followup_context.describe_followup(chat, first)
+        return f'Pending reply_later ({len(rows)} private, nearest; {left} wakes left today):\n' + followup_context.describe_followup(first)
 
 
 def _changes(args, previous, current, sources):
@@ -195,15 +195,11 @@ def _changes(args, previous, current, sources):
 
 
 def _renewal_parent(turn, args):
-    """Only a due ID or the same note and link continue a deferral chain."""
     due = turn.followup
     if not due or turn.force_reply:
         return None
     if 'id' in args:
         return due if args['id'] == due['id'] else None
-    note = args.get('note')
-    if isinstance(note, str) and note.strip() == due['note'] and args.get('ref', '') == due.get('ref', ''):
-        return due
 
 
 def _schedule(chat, args):

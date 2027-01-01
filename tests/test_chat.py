@@ -1155,7 +1155,12 @@ class ChatTests(unittest.TestCase):
         outputs = []
         client, model, sent = _make_local_sdk_model(self.root, cfg, responses())
         with client:
-            chat = Chat(cfg, self.store, self.budget, model, output=outputs.append)
+            def approve(prompt):
+                self.assertIn('Owner edit', prompt)
+                self.assertIn('New title', prompt)
+                return 'y'
+
+            chat = Chat(cfg, self.store, self.budget, model, output=outputs.append, approval=approve)
             records = chat.life_records
             records.write(dict(kind='event', title='Original'), 'user')
             chat.send('Update the calendar.')

@@ -504,13 +504,6 @@ class StickerLibrary:
         except (OSError, ValueError):
             return None
 
-    def pack_summary(self):
-        with self.lock:
-            try:
-                return ', '.join(f"{p['name']} ({len(p['stickers'])})" for p in self._load()['packs'] if p['stickers'])
-            except StickerError:
-                return ''
-
     def names(self, pack_ref):
         with self.lock:
             pack = self._pack(self._load(), pack_ref)
@@ -547,9 +540,7 @@ def not_found_hint(library, pack_ref, name=None, *, capacity=8192):
     return _name_page(problem + ' Names:', names, 0, capacity, pack_name + '/') if names else problem + ' (this pack is empty)'
 
 
-def tool_schema(library):
-    from veil.tools.tool_groups import BUDGET, schema_bytes
-
+def tool_schema():
     schema = {'type': 'function', 'function': {
         'name': TOOL_NAME,
         'description': (
@@ -567,11 +558,6 @@ def tool_schema(library):
             'add': {'type': 'string'}, 'svg': {'type': 'string', 'maxLength': MAX_SVG_BYTES},
             'file': {'type': 'string'},
         }, 'additionalProperties': False}}}
-    if library and (summary := library.pack_summary()):
-        description = schema['function']['description']
-        schema['function']['description'] = f'Sticker packs: {summary}. {description}'
-        if schema_bytes(schema) > BUDGET['tool']:
-            schema['function']['description'] = description
     return schema
 
 

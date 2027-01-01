@@ -12,6 +12,40 @@ from veil.tools.tool_facts import requires_replay_guard
 
 
 class LifeRecordsTest(unittest.TestCase):
+    def test_handwritten_text_approval_survives_restart_and_checks_the_live_version(self):
+        with temporary_calendar('fixture') as records:
+            row = records.write(dict(kind='note', title='Original', content='Character text'), 'character')
+            key = row['id']
+            self.assertEqual(records.invoke(dict(action='update', id=key, title='Own edit'))[1], '成功')
+            for decision in ('n', 'stopped', 'stale', 'y'):
+                records.write(dict(id=key, content='Handwritten ' * 30), 'user')
+                records.invoke(dict(action='update', id=key, state='paused'))
+                records = LifeRecords(records.store, 'fixture')
+                revisions = {}
+                visible = json.loads(records.invoke(dict(action='list', id=key), revisions=revisions)[0])[0]
+                prompts, stopped = [], []
+
+                def approve(prompt):
+                    self.assertIsNone(records._active)
+                    self.assertIn(key, prompt)
+                    self.assertIn(visible['content'], prompt)
+                    self.assertIn('Replacement', prompt)
+                    prompts.append(prompt)
+                    if decision == 'stale':
+                        records.write(dict(id=key, content='Newer user save'), 'user')
+                    if decision == 'stopped':
+                        stopped.append(True)
+                    return 'n' if decision == 'n' else 'y'
+
+                _, state, _ = records.invoke(dict(action='update', id=visible['id'], content='Replacement'),
+                                              revisions=revisions, approval=approve, should_stop=lambda: bool(stopped))
+                self.assertEqual(len(prompts), 1)
+                self.assertEqual(state, '成功' if decision == 'y' else '被拒绝')
+                current = json.loads(records.invoke(dict(action='list', id=key))[0])[0]
+                expected = 'Replacement' if decision == 'y' else 'Newer user save' if decision == 'stale' else visible['content']
+                self.assertEqual(current['content'], expected)
+                self.assertEqual(records.invoke(dict(action='update', id=key, content='No approval'))[1], '被拒绝')
+
     def test_calendar_reads_can_repeat_but_edits_need_replay_protection(self):
         for action in LIFE_TOOL.inputSchema['properties']['action']['enum']:
             self.assertEqual(requires_replay_guard('life_record', dict(action=action), None),

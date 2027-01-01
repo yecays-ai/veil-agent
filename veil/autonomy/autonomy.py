@@ -248,7 +248,7 @@ class AutonomyController:
         spare = ALARM_CONTEXT_BYTES - sum(map(self._alarm_note_bytes, notes))
         for index, alarm in enumerate(batch):
             if alarm.get('ref'):
-                detail = followup_context.describe_followup(self.chat, alarm)
+                detail = followup_context.describe_followup(alarm)
                 extra = self._alarm_note_bytes(detail) - self._alarm_note_bytes(notes[index])
                 if extra <= spare:
                     notes[index] = detail

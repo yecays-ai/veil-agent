@@ -35,7 +35,6 @@ class StickerTests(unittest.TestCase):
         for i in range(61):
             self.library.add_pack(str(i))
         self.library.add_bytes('60', 'ok', PNG)
-        self.assertEqual(self.library.pack_summary(), '60 (1)')
 
     def test_pack_sticker_names_are_complete_unique_and_findable(self):
         self.library.add_pack('丑猫')
@@ -44,7 +43,6 @@ class StickerTests(unittest.TestCase):
         self.assertEqual(first['name'], '打人' * 6)
         self.assertNotEqual(first['name'], second['name'])
         self.assertEqual(self.library.find('丑猫', first['name'].upper())['id'], first['id'])
-        self.assertEqual(self.library.pack_summary(), '丑猫 (2)')
         self.assertEqual(stickers.marker('丑猫', '打人'), '[表情包：丑猫/打人]')
         self.assertEqual(self.library.resolve_marker('[表情包：丑猫/' + first['name'] + ']\n好')['id'], first['id'])
 
@@ -265,8 +263,6 @@ class StickerToolTests(unittest.TestCase):
         from unittest.mock import patch
 
         catalog = [('猫' * 50 + str(i), i) for i in range(20)]
-        with patch.object(self.library, 'pack_summary', return_value='猫' * 800):
-            self.assertNotIn('猫' * 800, stickers.tool_schema(self.library)['function']['description'])
         with patch.object(self.library, 'catalog', return_value=catalog):
             first, state = run_tool(self.library, {}, capacity=400)
             self.assertEqual(state, '成功')

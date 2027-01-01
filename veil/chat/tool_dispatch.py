@@ -72,7 +72,7 @@ def local_mcp_tool(chat, arguments, autonomy):
 def _tool_approval(chat, name, autonomy):
     approval, should_stop = turn_approval(chat, autonomy), _stop_check(chat, autonomy)
     bg = chat.bg if autonomy else None
-    personal_edit = name in ('profile_edit', 'ongoing', 'hold', 'trace_mem')
+    personal_edit = name in ('profile_edit', 'ongoing', 'hold', 'trace_mem', 'life_record')
     if autonomy and personal_edit:
         approval = None  # A deferred intent cannot approve a specific edit.
     if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
@@ -235,7 +235,8 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
         if (args.get('kind') == 'care' and args.get('action') != 'list'
                 and (autonomy or not chat.host_turn.owner_job_controls())):
             return 'Only an explicit owner request can change sleep care.', '被拒绝', '睡眠约定'
-        return chat.life_records.invoke(args, revisions=chat.turn.life_revisions)
+        approval, should_stop = _tool_approval(chat, name, autonomy)
+        return chat.life_records.invoke(args, revisions=chat.turn.life_revisions, approval=approval, should_stop=should_stop)
     if name == 'decorate_chat':
         from veil.chat.chat_appearance import invoke
         return invoke(chat, args)

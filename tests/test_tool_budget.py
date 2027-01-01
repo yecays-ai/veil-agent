@@ -115,7 +115,6 @@ tool_groups = [{groups}]
         chat.attachment_reader = chat.attachment_saver = chat.publish_timeline = Mock()
         chat.user_notices = Mock()
         chat.sticker_library = Mock()
-        chat.sticker_library.pack_summary.return_value = ''
         chat.mcp_services.schemas.return_value = []
         chat.mcp_services.has_stateful_services.return_value = True
         (chat.store.root / chat.cfg.id / 'health-reports' / 'archive').mkdir(parents=True)

@@ -49,7 +49,7 @@ MESSAGE_INTERACT_TOOL = {'type': 'function', 'function': {
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['react', 'favorite', 'relationship_state', 'block', 'remark', 'signature', 'pat_text', 'pat']},
         'message_id': {'type': 'string', 'maxLength': 120, 'description': 'chat:<id> or <id>.'},
-        'emoji': {'type': 'string', 'maxLength': 16, 'description': 'One emoji, or empty to remove.'},
+        'emoji': {'type': 'string', 'description': 'One emoji, or empty to remove.'},
         'favorite': {'type': 'boolean', 'description': 'False removes bookmark.'},
         'note': {'type': 'string', 'description': 'Bookmark reason; omit to keep.'},
         'value': {'type': 'string', 'description': 'Remark, signature or full pat suffix (e.g. 揉了揉{name}的脑袋). {name} means you. Empty resets.'},
@@ -61,9 +61,9 @@ MESSAGE_INTERACT_TOOL = {'type': 'function', 'function': {
 def _clean_emoji(value):
     if value is None:
         return ''
-    if not isinstance(value, str) or len(cleaned := value.strip()) > 16 or any(ord(c) < 32 for c in cleaned):
+    if not isinstance(value, str) or any(ord(c) < 32 for c in value.strip()):
         raise UserError('表情格式无效。')
-    return cleaned
+    return value.strip()
 
 
 def read_interactions(chat, *, message_id=None):
