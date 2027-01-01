@@ -803,6 +803,72 @@ class ChatSendUITests(unittest.TestCase):
                 self.assertEqual(fixture.model.call_count, 2 if selected == 'other' else 1)
                 fixture.doCleanups()
 
+    def test_removed_uncertain_attachment_hides_notice_but_keeps_late_receipt(self):
+        pixels = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKklEQVR4nGP8z0AdwEQlcxhGDSIMRsOIMBgNI8JgNIwIg9EwIgwGXxgBAHuqAS9ARg1/AAAAAElFTkSuQmCC')
+        for cancel_quote, receipt_before_text in ((True, False), (True, True), (False, True)):
+            with self.subTest(cancel_quote=cancel_quote, receipt_before_text=receipt_before_text):
+                fixture, token, _ = self.paired_chat()
+                fixture.store.append('test/chat.jsonl', {'role': 'assistant', 'content': 'source message', 'message_id': 'source'})
+                fixture.hub.push('assistant', 'source message', message_id='source', history=True)
+                attempts, uploads = [], []
+                with chat_browser(fixture, token) as (browser, port, expect):
+                    page = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+                    page.set_default_timeout(5000)
+                    page.on('request', lambda r: attempts.append(r.post_data_json) if r.url.endswith('/api/send') else None)
+                    page.on('request', lambda r: uploads.append(r.post_data_json) if r.url.endswith('/api/media') else None)
+                    open_phone_chat(page, port, token)
+                    page.get_by_text('source message', exact=True).first.click(button='right')
+                    page.get_by_role('menuitem', name='引用', exact=True).click()
+                    page.get_by_role('button', name='更多功能').click()
+                    page.get_by_role('button', name='媒体 / 文件').click()
+                    files = [{'name': 'test.png', 'mimeType': 'image/png', 'buffer': pixels}]
+                    if cancel_quote and receipt_before_text:
+                        files.append({'name': 'other.png', 'mimeType': 'image/png', 'buffer': pixels})
+                    page.locator('input[type=file]').set_input_files(files)
+                    remove = page.get_by_role('button', name='移除 test.png')
+                    expect(remove).to_be_visible()
+                    page.get_by_role('button', name='更多功能').click()
+                    lose_phone_response(page)
+                    send = page.get_by_role('button', name='发送', exact=True)
+                    send.click()
+                    timeout = page.get_by_role('button', name=re.compile('Fixture timeout'))
+                    pending = page.get_by_role('status', name='待确认的原消息')
+                    expect(timeout).to_be_visible()
+                    expect(pending).to_contain_text('原引用：source message')
+                    if cancel_quote and receipt_before_text:
+                        page.get_by_role('button', name='移除 other.png').click()
+                        expect(pending).to_be_visible()
+                    remove.click()
+                    expect(pending).to_have_count(0)
+                    if cancel_quote:
+                        page.get_by_label('取消引用').click()
+                    if receipt_before_text:
+                        page.evaluate('window.releaseReceipts()')
+                        expect(timeout).to_have_count(0)
+                        expect(page.get_by_label('取消引用')).to_have_count(0)
+                    box = page.locator('[data-chat-draft]').first
+                    box.fill('fresh after removal')
+                    with page.expect_response(lambda r: r.url.endswith('/api/send') and r.status == 200):
+                        send.click()
+                    expect(pending).to_have_count(0)
+                    box.fill('next draft')
+                    self.assertTrue(fixture.wait(lambda: bool(fixture.hub.input_coordinator._queue)))
+                    fixture._run_one_chat_input(fixture.hub.chat)
+                    if not receipt_before_text:
+                        page.evaluate('window.releaseReceipts()')
+                    expect(pending).to_have_count(0)
+                    expect(timeout).to_have_count(0)
+                    expect(box).to_have_value('next draft')
+                    self.assertEqual(len(attempts), 2)
+                    self.assertEqual(len(uploads), 1)
+                    saved = [r for r in fixture.store.read('test/chat.jsonl') if r['role'] == 'user']
+                    self.assertEqual([r['content'] for r in saved], ['[图片]', 'fresh after removal'])
+                    self.assertEqual([r['message_id'] for r in saved], [a['request_id'] for a in attempts])
+                    self.assertEqual(saved[0]['media']['id'], attempts[0]['media']['id'])
+                    self.assertEqual(saved[0].get('reply_to'), 'source')
+                    self.assertIsNone(saved[1].get('reply_to'))
+                fixture.doCleanups()
+
     def test_gap_quote_refresh_cannot_restore_edited_text(self):
         fixture, token, request = self.paired_chat()
         fixture._attach_chat(fixture.hub.chat)

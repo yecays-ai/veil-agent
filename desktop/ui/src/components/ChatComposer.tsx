@@ -176,8 +176,10 @@ export function ChatComposer(props: ChatComposerProps) {
   } = props;
   const { reasoningEffort, effortOptions, onChangeEffort } = modelPicker;
   const { quote: quotedMessage, setQuote } = draft;
-  const unconfirmed = draft.retries.current.get("draft") ?? draft.retries.current.get("file");
   const { text: [text, setText], files: [files, setFiles] } = draft;
+  const fileRetry = draft.retries.current.get("file");
+  const unconfirmed = draft.retries.current.get("draft") ??
+    (files.some((file) => draft.fileRequests.current.get(file)?.requestId === fileRetry?.id) ? fileRetry : undefined);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
   const [trayTab, setTrayTab] = useState<TrayTab>("main");
