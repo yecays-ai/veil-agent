@@ -279,9 +279,28 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                 content += note
             if role == 'user' or msg.get('reply_to'):
                 content = with_message_source(content, msg, sources)
-        history.append({'role': role, 'content': with_timeline(content, previous, msg.get('time'))})
+        if role != 'assistant':
+            content = with_timeline(content, previous, msg.get('time'))
+        history.append({'role': role, 'content': content})
         previous = msg.get('time')
     return history
+
+
+def project_reply_times(history, hist_events, labels):
+    # Keep clock metadata out of assistant examples. Positional projections must run first.
+    previous = None
+    result = []
+    for message in history:
+        event = hist_events.get(id(message))
+        if event is not None:
+            current = event.get('time')
+            if message['role'] == 'assistant' and (stamp := with_timeline('', previous, current)):
+                clock = {'role': 'system', 'content': stamp.rstrip()}
+                labels[id(clock)] = 'history'
+                result.append(clock)
+            previous = current
+        result.append(message)
+    return result
 
 
 def is_private_heart(message):
@@ -963,6 +982,7 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                                    include_read_receipts=autonomy or not persist_user, reaction_notice=reaction_notice)
     search_ev = project_search_history(history, events, tool_rows[-400:], wrap_untrusted_tool_data)
     project_recent_print(chat, history, events, wrap_untrusted_tool_data, request.labels)
+    history = project_reply_times(history, hist_events, request.labels)
     try:
         request.fit(history, events, hist_events, search_evidence=search_ev,
                     wider_route=lambda msgs: any(

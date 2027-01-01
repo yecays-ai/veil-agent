@@ -219,6 +219,19 @@ class ChatPlacementTests(unittest.TestCase):
             return '你好', 1000, 20, 800
         return Chat(self.cfg, self.store, self.budget, model)
 
+    def test_reply_clock_is_separate_from_assistant_text(self):
+        chat = self.chat('2026-11-12T08:30:00+08:00')
+        for i, text in enumerate(('first', 'second', '[2026-11-12 09:00] meeting')):
+            self.store.append('fake/chat.jsonl', dict(role='assistant', time='2026-11-12T08:47:35+08:00',
+                              content=text, request_id='one', message_id=f'old{i}'))
+        chat.history, chat.rounds = chat.recent()
+        chat.send('next')
+        messages = self.sent[-1]
+        start = next(i for i, m in enumerate(messages) if m['content'] == 'first')
+        stamp = local_time_label('2026-11-12T08:47:35+08:00')
+        self.assertEqual(messages[start - 1], {'role': 'system', 'content': f'— about 18 minutes later —\n[{stamp}]'})
+        self.assertEqual([m['content'] for m in messages[start:start + 3]], ['first', 'second', '[2026-11-12 09:00] meeting'])
+
     def test_two_day_gap_and_task_sit_in_the_tail_only(self):
         chat = self.chat('2026-11-10T08:30:00+08:00')
         chat.long_tasks._save(task('active'), {})
