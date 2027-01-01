@@ -209,17 +209,28 @@ def service_error_path(root):
 
 def tool_evidence(base, rows, *, checkpoints=True):
     """One outcome per ledger call; an old checkpoint can fill a missing receipt, not override it."""
-    from veil.core.facts import tool_fact_rows, tool_fact_status
+    from veil.core.facts import ToolHistory, tool_call_outcome, tool_fact_status
 
     def identity(row):
         key = row.get('request_id'), row.get('call_id'), recorded_tool_name(row)
         return key if all(isinstance(v, str) and v for v in key) else None
 
     seen = set()
-    for row, orphaned in tool_fact_rows(rows):
-        if checkpoints and (key := identity(row)):
-            seen.add(key)
-        yield {**row, 'diagnostic_status': tool_fact_status(row, orphaned=orphaned), 'checkpoint_only': False}
+    history = ToolHistory(rows)
+    for positions in history.calls.values():
+        by_tool = {}
+        for pos in positions:
+            raw = history.rows[pos]
+            by_tool.setdefault(recorded_tool_name(raw), []).append(raw)
+        # A provider can repeat a call id within a step. Do not let a different tool's
+        # terminal receipt overwrite an unconfirmed action in the diagnostic view.
+        for records in by_tool.values():
+            row, orphaned = tool_call_outcome(records)
+            if not row:
+                continue
+            if checkpoints and (key := identity(row)):
+                seen.add(key)
+            yield {**row, 'diagnostic_status': tool_fact_status(row, orphaned=orphaned), 'checkpoint_only': False}
     if not checkpoints:
         return
     saved = _json(base / CHECKPOINT, {})
@@ -254,12 +265,12 @@ def trace(root, role, request_id='', run_id='', call_id=''):
     checkpoint = [row for row in evidence if row['checkpoint_only']]
     conflict = False
     if call_id:
-        owners = [(_text(row.get('request_id')), _text(row.get('autonomy_run_id')))
+        owners = {(_text(row.get('request_id')), _text(row.get('autonomy_run_id')))
                   for row in evidence if row.get('call_id') == call_id
                   and (not request_id or row.get('request_id') == request_id)
-                  and (not run_id or not row.get('autonomy_run_id') or row['autonomy_run_id'] == run_id)]
+                  and (not run_id or not row.get('autonomy_run_id') or row['autonomy_run_id'] == run_id)}
         if len(owners) == 1:
-            request_id, recorded_run = owners[0]
+            request_id, recorded_run = owners.pop()
             run_id = run_id or recorded_run
         else:
             conflict = True
@@ -306,10 +317,14 @@ def trace(root, role, request_id='', run_id='', call_id=''):
     from veil.system import request_snapshots
     fields = ('step', 'kind', 'model', 'created_at', 'estimated_tokens', 'request_structure_bytes',
               'cache_prefix_bytes', 'cache_prefix_sha256', 'tool_schema_sha256', 'module_chars', 'complete')
-    bundle = request_snapshots.for_request(root, role, request_id, include_unsent=True)
-    chain['snapshots'] = [{**{key: row.get(key) for key in fields}, 'blocks': len(row.get('blocks') or [])}
-                          for row in (bundle or {}).get('steps', ())[:8]
-                          if matches({**row, 'request_id': row.get('request_id') or request_id})]
+    if len(ids) > 1:
+        steps = request_snapshots.trace_steps(root, role, ids)
+    else:
+        bundle = request_snapshots.for_request(root, role, request_id, include_unsent=True)
+        steps = (bundle or {}).get('steps', ())[:8]
+    chain['snapshots'] = [{**{key: row.get(key) for key in fields}, 'request_id': row.get('request_id'),
+                           'blocks': len(row.get('blocks') or [])}
+                          for row in steps if matches(row)]
 
     if ids:
         chats = _rows(base / 'chat.jsonl', 2000)
@@ -385,6 +400,12 @@ def trace(root, role, request_id='', run_id='', call_id=''):
                                               ('messages', 'context', 'recall', 'tools', 'costs'))))
     if not chain['confirmed']:
         chain['note'] = '当前可读的记录窗口内没有能确认关联的证据，不能据此判断是否执行。'
+    elif call_id and len({row['tool'] for row in chain['tools'] if row.get('tool')}) > 1:
+        chain['note'] = '同一调用标识对应多个工具，不能确认唯一的调用结果，请分别核对原始回执。'
+    elif run_id.startswith('glance:') and 'glance' not in chain:
+        chain['note'] = '该次瞄一眼的结果不在当前记录窗口，只显示仍可关联的请求或工具证据。'
+    if len(ids) > 1:
+        chain['snapshot_note'] = '最多显示该活动最近 8 步匹配的请求快照，不代表完整历史。'
     if wake is not None:
         keys = ('started_at', 'finished_at', 'decision', 'reason', 'result', 'result_reason',
                 'current_focus', 'next_step', 'cost_cny')

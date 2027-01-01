@@ -346,6 +346,19 @@ def for_request(root, role, request_id, *, include_unsent=False):
     return {'request_id': str(request_id), 'steps': steps} if steps else None
 
 
+def trace_steps(root, role, request_ids, limit=8):
+    """Select recent snapshot files from the existing role-local retention window."""
+    for _, request_id, path in _files(folder(root, role)):
+        if limit <= 0:
+            break
+        if request_id not in request_ids:
+            continue
+        limit -= 1
+        record = _read(path)
+        if isinstance(record, dict) and record and str(record.get('request_id') or request_id) == request_id:
+            yield {**record, 'request_id': request_id}
+
+
 def recent(root, role, limit=12, *, include_unsent=False, raw=False):
     files = _files(folder(root, role))
     grouped = {}

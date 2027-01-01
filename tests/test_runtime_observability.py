@@ -101,6 +101,46 @@ class RuntimeReceiptTests(unittest.TestCase):
         self.assertEqual([row['tool'] for row in chain['tools']], ['target'])
         self.assertEqual(chain['request_ids'], ['aa'])
 
+    def test_diagnostics_duplicate_provider_call_keeps_distinct_tool_outcomes(self):
+        from veil.system import diagnostics
+
+        identity = {'time': now(), 'request_id': 'fixture-turn', 'call_id': '2:provider-repeat',
+                    'autonomy_run_id': 'fixture-wake', 'side_effect': True}
+        self.store.append('fixture/tools.jsonl', {**identity, 'tool': 'append_file', 'state': '进行中'})
+        self.store.append('fixture/tools.jsonl', {**identity, 'tool': 'read_notes', 'state': '成功'})
+        issues = diagnostics.overview(self.store.root, 'fixture')['issues']
+        unknown, = [issue for issue in issues if issue['kind'] == 'unknown_side_effect']
+        self.assertIn('append_file', unknown['title'])
+        chain = diagnostics.trace(self.store.root, 'fixture', request_id=unknown['request_id'],
+                                  run_id=unknown['run_id'], call_id=unknown['call_id'])
+        self.assertTrue(chain['confirmed'])
+        self.assertIn('多个工具', chain['note'])
+        self.assertEqual({item['tool'] for item in chain['tools']}, {'append_file', 'read_notes'})
+
+    def test_diagnostics_wake_trace_reads_multiple_requests_in_one_bounded_snapshot_window(self):
+        from veil.system import request_snapshots
+
+        hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
+        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store)
+        request = self._start_fixture_http(hub)
+        for rid in ('first', 'second'):
+            self.store.append('fixture/context-log.jsonl', {'time': now(), 'request_id': rid,
+                              'autonomy_run_id': 'multi-wake', 'kind': 'autonomy', 'sent': True})
+            for step in range(1, 6):
+                request_snapshots.save(self.store.root, 'fixture', {
+                    'request_id': rid, 'step': step, 'autonomy_run_id': 'multi-wake',
+                    'blocks': [{'text': 'private snapshot content'}],
+                })
+        request_snapshots.save(self.store.root, 'other', {
+            'request_id': 'first', 'step': 10, 'autonomy_run_id': 'multi-wake'})
+        data = request('/api/diagnostics/trace?run_id=multi-wake')
+        self.assertEqual(len(data['snapshots']), 8)
+        self.assertEqual({row['request_id'] for row in data['snapshots']}, {'first', 'second'})
+        self.assertNotIn('private snapshot content', json.dumps(data))
+        self.assertIn('8', data['chain']['snapshot_note'])
+        data = request('/api/diagnostics/trace?request_id=first&run_id=multi-wake')
+        self.assertEqual([row['request_id'] for row in data['snapshots']], ['first'] * 5)
+
     def test_diagnostics_trace_matches_only_exact_glance_and_dream_fact(self):
         from veil.system import diagnostics
 
@@ -127,6 +167,17 @@ class RuntimeReceiptTests(unittest.TestCase):
         self.store.replace('fixture/glance-last.json', {'activity': {
             'started_at': stamp, 'result': '完成', 'result_reason': 'private glance note', 'note': 'private glance note'}})
         self.assertNotIn('private', json.dumps(diagnostics.trace(self.store.root, 'fixture', run_id='glance:' + stamp)))
+        # A replaced glance has no historical result row. Its original provider
+        # failure remains attributable without claiming the latest glance was that run.
+        self.store.append('fixture/provider-errors.jsonl', {
+            'time': stamp, 'run_id': 'glance:old', 'request_id': 'old-glance-request',
+            'status': 503, 'detail': 'fixture lost connection',
+        })
+        old = diagnostics.trace(self.store.root, 'fixture', run_id='glance:old')
+        self.assertTrue(old['confirmed'])
+        self.assertNotIn('glance', old)
+        self.assertEqual(old['provider_failures'][0]['status'], 503)
+        self.assertIn('不在当前记录窗口', old['note'])
         for run_id in ('glance:old', 'cons-old'):
             self.assertFalse(diagnostics.trace(self.store.root, 'fixture', run_id=run_id)['confirmed'])
 
