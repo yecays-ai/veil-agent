@@ -359,7 +359,8 @@ class WindowsInteractionTests(unittest.TestCase):
         button = SimpleNamespace(ControlTypeName='ButtonControl', Name='付款', IsEnabled=True, IsOffscreen=False,
                                  GetChildren=list, GetInvokePattern=lambda: True)
         footer = SimpleNamespace(ControlTypeName='GroupControl', Name='Footer', GetChildren=lambda: [button])
-        root = SimpleNamespace(ControlTypeName='WindowControl', Name='订单详情', GetChildren=lambda: [amount, footer])
+        summary = SimpleNamespace(ControlTypeName='GroupControl', Name='Order summary', GetChildren=lambda: [amount])
+        root = SimpleNamespace(ControlTypeName='WindowControl', Name='订单详情', GetChildren=lambda: [summary, footer])
         button.GetParentControl = lambda: footer
         footer.GetParentControl = lambda: root
         native = WindowsInteractionBackend()
@@ -1255,7 +1256,10 @@ idle_seconds = 3
                                         monitor, None, targets=[{'name': 'Canvas'}])
         self.assertFalse(fake_uia.pressed)
 
-        res = backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False, monitor, None, targets=[{}])
+        surface = dict(type='PaneControl', name='Drawing', patterns=[], control_rect=(0, 0, 800, 600))
+        with patch.object(backend, 'canvas_target', return_value=dict(surface, details=('50,60 px',))):
+            res = backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False,
+                                              monitor, None, targets=[dict(surface, details=('0,0 px',))])
         self.assertEqual(res['action'], 'click')
         self.assertTrue(fake_uia.pressed)
         self.assertTrue(fake_uia.released)

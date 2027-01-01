@@ -151,71 +151,68 @@ def _is_zoomed(hwnd):
     return win32gui.GetWindowPlacement(hwnd)[1] == win32con.SW_SHOWMAXIMIZED
 
 
-def _visible_details(groups, stopped):
-    # A dialog often puts its action buttons in a separate footer below the amount.
-    details = []
-    for group in groups:
-        for item in group:
-            if stopped():
-                raise ObservationPaused('The autonomous activity was paused.')
-            if item.ControlTypeName == 'TextControl' and not item.IsOffscreen:
-                details.append(_text(item.Name))
-    return tuple(details)
-
-
 class WindowsInteractionBackend(WindowsDesktopBackend):
     @staticmethod
     def _require_unchanged_input(input_monitor, snapshot):
         if input_monitor.changed_since(snapshot):
             raise HumanTookOver('Human input arrived during target verification. No desktop action was sent.')
 
+    def _scan_action_controls(self, root, stopped, *, window_id=None, control_id=None):
+        # Dialog summaries and action buttons often live in separate panels.
+        match, details = None, []
+        pending = [(root, (), None, (), details)]
+        for count in range(1, MAX_SCAN_CONTROLS + 1):
+            if not pending:
+                break
+            self._cancelled(stopped)
+            control, path, parent_type, ancestors, context = pending.pop()
+            kind = str(control.ControlTypeName or '')
+            if path and kind == 'WindowControl':
+                if control_id is None:
+                    continue
+                context = []
+            if kind in ('EditControl', 'DocumentControl'):
+                if control_id is None:
+                    continue
+                self._check_password(control, 'The input field could not be checked safely.')
+                context = None
+            if kind == 'TextControl' and context is not None and not control.IsOffscreen:
+                context.append(_text(control.Name))
+            if control_id is not None and match is None:
+                name, auto_id = _control_labels(control)
+                if _control_identity(window_id, control, path, auto_id, kind, name) == control_id:
+                    details = context if context is not None else []
+                    match = control, {
+                        'control_id': control_id, 'type': kind, 'name': name, 'automation_id': auto_id,
+                        'parent_type': parent_type, 'ancestor_labels': ancestors,
+                        'help_text': _text(getattr(control, 'HelpText', '')),
+                        'enabled': bool(control.IsEnabled), 'offscreen': bool(control.IsOffscreen),
+                        'patterns': _control_patterns(control),
+                    }
+                if name:
+                    ancestors = (*ancestors, name)
+            if len(path) < MAX_TREE_DEPTH:
+                children = _safe_attr(lambda: control.GetChildren(), [])
+                room = MAX_SCAN_CONTROLS - count - len(pending)
+                for idx in range(min(len(children), room) - 1, -1, -1):
+                    pending.append((children[idx], path + (idx,), kind, ancestors, context))
+        return match, tuple(details)
+
     def _find_control(self, current, control_id, stopped):
         self._cancelled(stopped)
         root = self._uia().ControlFromHandle(current['handle'])
         if not root:
             raise ObservationError('The selected window no longer has a UI Automation root.')
-        match, pending, count = None, [(root, (), None, (), ())], 0
-        while pending and count < MAX_SCAN_CONTROLS:
-            self._cancelled(stopped)
-            control, path, parent_type, ancestors, groups = pending.pop()
-            count += 1
-            try:
-                kind = str(control.ControlTypeName or '')
-                if kind in ('EditControl', 'DocumentControl'):
-                    self._check_password(control, 'The input field could not be checked safely.')
-                if match is None:
-                    name, auto_id = _control_labels(control)
-                if match is None and _control_identity(current['id'], control, path, auto_id, kind, name) == control_id:
-                    if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(control, name, auto_id, *ancestors):
-                        raise ProtectedWindow('A protected security or credential input was detected.')
-                    meta = {
-                        'control_id': control_id, 'type': kind, 'name': name, 'automation_id': auto_id,
-                        'parent_type': parent_type, 'ancestor_labels': ancestors, 'details': _visible_details(groups, stopped),
-                        'help_text': _text(getattr(control, 'HelpText', '')),
-                        'enabled': bool(control.IsEnabled), 'offscreen': bool(control.IsOffscreen),
-                        'patterns': _control_patterns(control),
-                    }
-                    if kind in ('EditControl', 'DocumentControl'):
-                        vp = control.GetValuePattern()
-                        meta['read_only'] = bool(vp.IsReadOnly) if vp else bool(getattr(control, 'IsReadOnly', True))
-                    match = control, meta
-                if len(path) < MAX_TREE_DEPTH:
-                    try:
-                        children = control.GetChildren()
-                    except Exception:
-                        children = []
-                    labels = ancestors + ((name,) if match is None and name else ())
-                    groups = (children,) if kind == 'WindowControl' else (*groups, children)
-                    room = MAX_SCAN_CONTROLS - count - len(pending)
-                    for idx in range(min(len(children), room) - 1, -1, -1):
-                        pending.append((children[idx], path + (idx,), kind, labels, groups))
-            except (ProtectedWindow, ObservationPaused, ObservationError):
-                raise
-            except Exception:
-                continue
+        match, details = self._scan_action_controls(root, stopped, window_id=current['id'], control_id=control_id)
         if match is None:
             raise ObservationError('That control_id is stale or ambiguous. Observe the current window again; no fallback target was used.')
         control, meta = match
+        meta['details'] = details
+        if meta['type'] in ('EditControl', 'DocumentControl'):
+            if sensitive_control_label(control, meta['name'], meta['automation_id'], *meta['ancestor_labels']):
+                raise ProtectedWindow('A protected security or credential input was detected.')
+            vp = control.GetValuePattern()
+            meta['read_only'] = bool(vp.IsReadOnly) if vp else bool(getattr(control, 'IsReadOnly', True))
         if meta['offscreen'] or not meta['enabled']:
             raise ObservationError('The selected control is not currently visible and enabled.')
         return control, meta
@@ -442,15 +439,15 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             name, auto_id = _control_labels(element)
             help_text = _text(getattr(element, 'HelpText', ''))
             parent, labels, parent_type = element.GetParentControl(), [], ''
-            groups = []
+            details = ()
             if parent:
                 parent_type = str(parent.ControlTypeName or '')
             for _ in range(MAX_TREE_DEPTH):
                 if not parent:
                     break
                 labels.append(_text(parent.Name))
-                groups.append(parent.GetChildren())
                 if parent.ControlTypeName == 'WindowControl':
+                    _, details = self._scan_action_controls(parent, stopped)
                     break
                 parent = parent.GetParentControl()
             if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(element, name, auto_id, help_text, *labels):
@@ -463,7 +460,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     rect = (bounds.left, bounds.top, bounds.right, bounds.bottom)
             return {'name': name, 'help_text': help_text, 'automation_id': auto_id, 'type': kind, 'parent_type': parent_type,
                     **({'patterns': _control_patterns(element)} if canvas else {}),
-                    'ancestor_labels': tuple(labels), 'details': _visible_details(groups, stopped), 'control_rect': rect,
+                    'ancestor_labels': tuple(labels), 'details': details, 'control_rect': rect,
                     'runtime_id': _safe_attr(lambda: tuple(element.GetRuntimeId() or ()), ())}
 
     def _check_visual_hit(self, selected, geometry, point, stopped):
@@ -613,7 +610,9 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     move(fx, fy)
                     time.sleep(0.02)
                     check_target()
-                    if self.canvas_target(self._revalidate(current, stopped), points[0], stopped) != expected:
+                    live = self._revalidate(current, stopped)
+                    hit = self.canvas_target(live, points[0], stopped)
+                    if not _same_canvas_target(live, points, expected, hit):
                         raise ObservationError('The drawing target changed before mouse-down.')
                     check_target()
                     try:
@@ -713,6 +712,14 @@ def _drawing_surface(window, meta, path):
     return all(left <= x < right and top <= y < bottom for x, y in path)
 
 
+def _same_canvas_target(window, path, expected, hit):
+    if hit == expected:
+        return True
+    # A drawing status bar can update on hover. Approved actions bind all displayed text.
+    return (hit | {'details': ()} == expected | {'details': ()}
+            and _drawing_surface(window, expected, path) and _drawing_surface(window, hit, path))
+
+
 def canvas_action(tools, args, should_stop, summary, approval):
     action = args.get('action')
     if (not isinstance(args.get('app_id'), str) or not tools._valid_window_id(args.get('window_id'))
@@ -771,7 +778,8 @@ def canvas_action(tools, args, should_stop, summary, approval):
     def do_canvas(stop):
         if grants:
             cur, _, fresh = inspect(stop)
-            if fresh != targets:
+            if not all(_same_canvas_target(cur, path, before, after)
+                       for path, before, after in zip(paths, targets, fresh, strict=True)):
                 raise ObservationError('Canvas target changed during approval. Observe the window again.')
         else:
             cur, _ = target(stop)
