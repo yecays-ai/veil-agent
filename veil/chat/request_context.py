@@ -1028,7 +1028,6 @@ def self_facts(cfg, budget, memory=None, capabilities=()):
         'tools': '' if capabilities else 'There are no tools attached to this request. ',
         'voice': 'You can speak in voice messages with bubble_up voice: true. ' if voice else 'You have no voice. ',
         'capabilities': '',
-        'maintenance': '',
     })
     return stable, f'Local time: {stamp} ({weekday}).\n' + budget.context_line(stamp, cfg.id)
 

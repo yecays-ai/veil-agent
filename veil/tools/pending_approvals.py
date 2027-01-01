@@ -8,7 +8,13 @@ from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from veil.core.agent_types import MAX_RUN_BUDGET_REQUEST, UserError, format_cny, identity_text, timeline_time
+from veil.core.agent_types import (
+    MAX_RUN_BUDGET_REQUEST,
+    UserError,
+    format_cny,
+    identity_text,
+    timeline_time,
+)
 from veil.tools import approvals
 
 TTL_HOURS = 24

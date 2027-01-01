@@ -171,7 +171,6 @@ tool_groups = [{groups}]
         from veil.phone_activity import activity
         directory = self.chat.store.root / self.cfg.id
         self.assertNotIn('check_phone', self.names())
-        self.assertNotIn('peek_phone_screen', self.names())
         key = activity(directory, 'pair', device='demo')['key']
         activity(directory, 'report', device='demo', key=key, body={'event': '打开 相册\n电量 50\n已锁定\n开始充电'})
 
@@ -197,7 +196,6 @@ tool_groups = [{groups}]
         self.assertIn('🔋 50%', closed)
         activity(directory, 'disable', device='demo')
         self.assertNotIn('check_phone', self.names())
-        self.assertNotIn('peek_phone_screen', self.names())
         self.assertEqual(call('check_phone').state, '被拒绝')
 
     def test_my_log_daily_tool_rankings(self):

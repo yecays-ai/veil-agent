@@ -3,13 +3,10 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from tests.timeline_support import timeline_payload
-from veil import prompts
 from veil.core.facts import parse_cache_usage
 from veil.core.veil_agent import Budget, Character, Chat, Store
-from veil.prompts.store import PromptStore
 
 
 class CacheOrderTests(unittest.TestCase):
@@ -49,20 +46,6 @@ class CacheOrderTests(unittest.TestCase):
         self.assertIn('Local time: 2026-10-19T09:05', second[-2]['content'])
         self.assertEqual(second[-1]['role'], 'user')
         self.assertEqual(timeline_payload(second[-1]['content']), 'two')
-
-    def test_saved_system_facts_can_keep_retired_maintenance_placeholder(self):
-        overrides = Path(self.temp.name) / 'instructions'
-        overrides.mkdir()
-        saved = overrides / 'system.facts.md'
-        old = b'Custom facts for {name}. {maintenance}Keep my wording.'
-        saved.write_bytes(old)
-
-        with patch.object(prompts, '_store', PromptStore(prompts.DEFAULTS, overrides)):
-            self.chat.send('hello')
-
-        self.assertIn('Custom facts for "Example". Keep my wording.',
-                      [message['content'] for message in self.sent[-1] if message['role'] == 'system'])
-        self.assertEqual(saved.read_bytes(), old)
 
     def test_peter_config_keeps_80_rounds(self):
         import tomllib

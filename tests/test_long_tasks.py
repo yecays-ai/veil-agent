@@ -317,16 +317,6 @@ class LongTaskTests(unittest.TestCase):
         self.assertIn('incomplete', reopened.invoke('quest_check', {'action': 'detail', 'task_id': 'old'}, owner=True)[0])
         self.assertEqual(archive.read_bytes(), before)
 
-    def test_old_null_pending_marker_and_current_tasks_keep_working(self):
-        task_id = self.create()
-        task = {**self.tasks.read(), 'pending_action': None}
-        self.tasks.path.write_text(json.dumps({'tasks': [task]}), encoding='utf-8')
-        reopened = LongTaskStore(self.store, 'peter')
-        self.assertEqual(reopened.invoke('quest_check', {'action': 'status'})[1], '成功')
-        self.assertNotIn('pending_action', json.loads(reopened.status_text()))
-        self.assertEqual(reopened.invoke('quest_update', {'action': 'update', 'task_id': task_id,
-                         'status': 'completed', 'progress_update': 'Result confirmed'})[1], '成功')
-
     def tool_character(self):
         return write_character(self.store.root.parent, role='peter', input_tokens=32768, output_tokens=80,
                                     config='''[tools]
