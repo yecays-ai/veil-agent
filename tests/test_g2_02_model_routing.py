@@ -1417,6 +1417,23 @@ class G202ModelRoutingTests(unittest.TestCase):
             resume_claimed(chat, due, runner.hub.output, runner=runner)
             self.assertEqual(chat.paused_tasks.paused_task()['status'], 'completed')
 
+    def test_unsent_connection_failure_yields_before_backup_dispatch(self):
+        interrupted = False
+
+        def disconnect(_):
+            nonlocal interrupted
+            interrupted = True
+            raise httpx.ConnectError('fictional connection interrupted')
+
+        harness = FakeProviderHarness({'fake-primary': disconnect,
+                                       'fake-backup': lambda req: _ok_reply(req, 'Unexpected backup.')})
+        _, _, budget, chat, _ = self._make_chat(harness)
+        with patch('veil.core.model_routing._internet_connected', return_value=True), chat.background_turn(
+                self.now_dt.isoformat(), should_yield=lambda: interrupted):
+            chat.send('Synthetic wake', autonomy=True)
+        self.assertEqual([call['model'] for call in harness.calls], ['fake-primary'])
+        self.assertEqual(budget.totals(), (Decimal(0), Decimal(0), Decimal(0)))
+
     def test_backup_can_restore_a_file_but_cannot_replay_a_primary_append(self):
         def endpoint(req):
             step = len(harness.calls)

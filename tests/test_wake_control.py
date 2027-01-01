@@ -189,6 +189,18 @@ class WakeControlTests(unittest.TestCase):
                 self.assertTrue(self.controller.claim_due())
             self.assertEqual(self.controller.claimed_wake_reason['source'], 'garden')
 
+    def test_garden_hint_arriving_during_cooldown_waits_for_route(self):
+        self.reservation_clock(limit=1)
+        with patch.object(self.controller, 'garden_wake_enabled', return_value=True), patch(
+                'veil.autonomy.wake_context.routes_cooling', return_value=True) as cooling:
+            self.assertIs(self.controller.queue_garden_wake('game_turn_required'), False)
+            self.assertFalse(self.controller.claim_due())
+            self.assertEqual(self.controller.garden_wake_pending, {'game_turn_required'})
+            cooling.return_value = False
+            self.assertTrue(self.controller.claim_due())
+            self.assertEqual(self.controller.claimed_wake_reason['source'], 'garden')
+            self.assertFalse(self.controller.garden_wake_pending)
+
     def test_same_time_long_notes_reserve_more_than_one_batch(self):
         self.reservation_clock(limit=3)
         at = self.current + timedelta(hours=2)

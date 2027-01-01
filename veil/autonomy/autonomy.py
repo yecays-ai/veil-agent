@@ -594,7 +594,7 @@ class AutonomyController:
         return self.activity.enabled() and not activity_paused(self.chat.cfg, 'autonomy') and not self.in_quiet()
 
     def queue_garden_wake(self, reason):
-        if not self.wake_allowed() or not self.garden_wake_enabled() or wake_context.routes_cooling(self.chat):
+        if not self.wake_allowed() or not self.garden_wake_enabled():
             return None
         coalesced = bool(self.garden_wake_pending)
         self.garden_wake_pending.add(reason)

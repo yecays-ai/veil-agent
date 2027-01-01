@@ -548,7 +548,7 @@ class ModelRouter:
                 route = (route_key, p.get('_request_options'), p.get('thinking'))
                 if route in attempted:
                     continue
-                self._check_dispatch(chat, autonomy, retry=bool(attempted))
+                self._check_dispatch(chat, autonomy, retry=bool(attempted or failed))
                 try:
                     reserved = chat.budget.matching_hold(hold, cand_cfg)
                     if hold and reserved is None:
