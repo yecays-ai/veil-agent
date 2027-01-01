@@ -372,11 +372,13 @@ def approval_prompt(sid, tool, args, info, *, who, login=''):
 
 def chrome_error_detail(exc, detail, *, uncertain):
     """Return (detail, safe_detail) for Chrome Bridge failures without leaking page text."""
+    if uncertain and '已停止' in detail:
+        return detail, '浏览器操作已停止，执行结果待确认。'
+    if (uncertain and '超时' in detail) or detail.startswith('MCP 工具返回错误：Error: Browser command timed out after '):
+        hint = ('浏览器响应超时，执行结果待确认。用 eye_window(view=list) 核对 Chrome 是否最小化或不在前台，'
+                '并检查 Chrome Bridge 扩展连接。超时本身不能确定原因。')
+        return hint, hint
     if uncertain:
-        if '已停止' in detail:
-            return detail, '浏览器操作已停止，执行结果待确认。'
-        if '超时' in detail:
-            return detail, '浏览器响应超时，执行结果待确认。请检查 Chrome 是否打开、Chrome Bridge 扩展是否显示已连接。'
         return detail, '浏览器未返回可靠回执，执行结果未知。请检查实际页面结果，不要重复执行。'
     if detail.startswith('MCP 工具返回错误：Error: Chrome extension is not connected.'):
         # The pinned bridge reports a disconnected extension as a tool-side error.

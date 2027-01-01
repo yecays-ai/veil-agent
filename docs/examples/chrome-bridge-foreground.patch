@@ -1,6 +1,6 @@
 --- a/extension/background.js
 +++ b/extension/background.js
-@@ -382,3 +382,15 @@
+@@ -382,3 +382,17 @@
        if (command.group !== false) await groupAgentTab(tab.id);
 -      return handle({ type: "attach", tabId: tab.id }, clientId);
 +      const attached = await handle({ type: "attach", tabId: tab.id }, clientId);
@@ -11,7 +11,9 @@
 +        const win = await chrome.windows.get(current.windowId);
 +        if (win.state === "minimized") await chrome.windows.update(current.windowId, { state: "normal" });
 +        const shown = await chrome.windows.update(current.windowId, { focused: true });
-+        return { ...attached, windowFocused: shown.focused && shown.state !== "minimized" };
++        const visible = await chrome.tabs.get(tab.id);
++        return { ...attached, windowFocused: shown.focused && shown.state !== "minimized"
++          && visible.active && visible.windowId === current.windowId };
 +      } catch {
 +        // The tab was opened; a failed window activation is not a failed navigation.
 +        return { ...attached, windowFocused: false };
@@ -33,6 +35,6 @@
        await browser.settle(500);
 -      return snapshot(`Opened ${url} in tab ${info.id}.`);
 +      const visibility = background !== false ? "" : info.windowFocused
-+        ? " Chrome window was focused." : " Chrome window visibility was not confirmed; the tab is already open.";
++        ? " Chrome window was focused." : " Target tab visibility was not confirmed; the tab is already open.";
 +      return snapshot(`Opened ${url} in tab ${info.id}.${visibility}`);
      }),
