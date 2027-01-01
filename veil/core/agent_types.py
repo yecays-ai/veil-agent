@@ -13,6 +13,7 @@ MEMBER_IDS = {'user': 'lan', 'character': 'peter'}
 MEMBER_ROLES = {value: key for key, value in MEMBER_IDS.items()}
 AUTONOMY_WAKE = object()
 GLANCE_WAKE = object()
+HISTORY_CLOCK_PREFIX = "History clock (next assistant message):"
 
 
 def external_chat_source(source):

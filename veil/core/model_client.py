@@ -6,7 +6,12 @@ from concurrent.futures import Future, wait
 from pathlib import Path
 from types import SimpleNamespace
 
-from veil.core.agent_types import CHAT_MODEL_SLOT, RequestNotSent, UserError
+from veil.core.agent_types import (
+    CHAT_MODEL_SLOT,
+    HISTORY_CLOCK_PREFIX,
+    RequestNotSent,
+    UserError,
+)
 from veil.core.facts import (
     CacheUsage,
     is_deepseek_official,
@@ -151,10 +156,13 @@ def _to_gemini_parts(content):
 def _gemini_contents(messages):
     import json
     sys_parts, contents, call_names = [], [], {}
+    model_messages = 0
     for msg in messages:
         role = msg.get('role')
         if role == 'system':
             if text := (msg.get('content') if isinstance(msg.get('content'), str) else ''):
+                if text.startswith(HISTORY_CLOCK_PREFIX):
+                    text = text.replace(HISTORY_CLOCK_PREFIX, f'History clock (model message #{model_messages + 1}, chronological):', 1)
                 sys_parts.append({'text': text})
             continue
         if role == 'assistant':
@@ -177,6 +185,7 @@ def _gemini_contents(messages):
                 parts.append(fc_part)
             if parts:
                 contents.append({'role': 'model', 'parts': parts})
+                model_messages += 1
             continue
         if role == 'tool':
             cid = msg.get('tool_call_id') or ''

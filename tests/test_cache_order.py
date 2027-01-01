@@ -37,9 +37,11 @@ class CacheOrderTests(unittest.TestCase):
         # Persona, stable facts and the whole earlier conversation are byte-identical at the start.
         prefix = first[:-2]  # persona, stable facts (the changing facts and the user message follow)
         self.assertEqual(second[:len(prefix)], prefix)
-        self.assertEqual([{'role': row['role'], 'content': timeline_payload(row['content'])}
-                          for row in second[len(prefix):len(prefix) + 2]],
-                         [{'role': 'user', 'content': 'one'}, {'role': 'assistant', 'content': 'reply'}])
+        earlier = second[len(prefix):len(prefix) + 3]
+        self.assertEqual([row['role'] for row in earlier], ['user', 'system', 'assistant'])
+        self.assertEqual(timeline_payload(earlier[0]['content']), 'one')
+        self.assertTrue(earlier[1]['content'].startswith('History clock (next assistant message):'))
+        self.assertEqual(earlier[2]['content'], 'reply')
         # Time and ledger sit right before the user's message, not in the prefix.
         for message in second[:-2]:
             self.assertNotIn('Local time', message['content'])
