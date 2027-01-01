@@ -21,6 +21,7 @@ from veil.chat.chat_search import project_search_history
 from veil.chat.message_media import degrade_oldest_media
 from veil.chat.turn import activity_status, turn_output
 from veil.core.agent_types import (
+    HISTORY_CLOCK_PREFIX,
     MESSAGE_ID_RE,
     QQ_CHANNEL_TAG,
     ChatOutput,
@@ -279,9 +280,29 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                 content += note
             if role == 'user' or msg.get('reply_to'):
                 content = with_message_source(content, msg, sources)
-        history.append({'role': role, 'content': with_timeline(content, previous, msg.get('time'))})
+        if role != 'assistant':
+            content = with_timeline(content, previous, msg.get('time'))
+        history.append({'role': role, 'content': content})
         previous = msg.get('time')
     return history
+
+
+def project_reply_times(history, hist_events, labels):
+    # Keep clock metadata out of assistant examples. Positional projections must run first.
+    previous = None
+    result = []
+    for message in history:
+        assistant = message['role'] == 'assistant' and bool(message.get('content'))
+        event = hist_events.get(id(message))
+        if event is not None:
+            current = event.get('time')
+            if assistant and (stamp := with_timeline('', previous, current)):
+                clock = {'role': 'system', 'content': f'{HISTORY_CLOCK_PREFIX}\n{stamp.rstrip()}'}
+                labels[id(clock)] = 'history'
+                result.append(clock)
+            previous = current
+        result.append(message)
+    return result
 
 
 def is_private_heart(message):
@@ -305,7 +326,10 @@ def fit_messages(messages, history_start, history_count, over_limit, *, cfg, rat
                 return 0
         if degrade_oldest_media(history, cfg):
             return 0
-        ends = [i for i in range(1, len(history)) if history[i]['role'] == exchange_role] + [len(history)]
+        ends = [i - int(exchange_role == 'assistant' and history[i - 1]['role'] == 'system'
+                        and str(history[i - 1].get('content', '')).startswith(HISTORY_CLOCK_PREFIX))
+                for i in range(1, len(history)) if history[i]['role'] == exchange_role]
+        ends = [end for end in ends if end] + [len(history)]
         if keep_hearts and any(map(is_private_heart, history)):
             end = ends[0]
             messages[history_start:history_start + history_count] = history[end:] + [m for m in history[:end] if is_private_heart(m)]
@@ -963,6 +987,7 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                                    include_read_receipts=autonomy or not persist_user, reaction_notice=reaction_notice)
     search_ev = project_search_history(history, events, tool_rows[-400:], wrap_untrusted_tool_data)
     project_recent_print(chat, history, events, wrap_untrusted_tool_data, request.labels)
+    history = project_reply_times(history, hist_events, request.labels)
     try:
         request.fit(history, events, hist_events, search_evidence=search_ev,
                     wider_route=lambda msgs: any(
