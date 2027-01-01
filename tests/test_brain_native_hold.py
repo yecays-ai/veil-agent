@@ -1,10 +1,11 @@
 """P2-A: a real native hold behind the authority adapter writes Brain."""
 import sqlite3
-from contextlib import closing
 import unittest
+from contextlib import closing
 from types import SimpleNamespace
 
 from test_p3_1_brain_only import BrainFixture
+
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -36,30 +37,29 @@ class NativeHoldAuthorityTests(BrainFixture):
         self.assertIn(('user', 'message-for-event', 'Lan said the ferry bell sounded blue.'),
                       [(r.get('outer_sender'), r.get('message_id'), r['text']) for r in evidence])
 
-    def test_startup_recovers_uncommitted_hold_with_event_model_disabled(self):
+    def test_startup_rejects_unconverted_pending_or_duplicate_events_without_writing(self):
         from test_native_memory import fixture_event_append
-        self.cfg.memory['events'] = {'enabled': False}
-        fixture_event_append(self.memory, 'event-stages', {
-            'stage_id': 's-legacy-pending',
-            'event_id': 'ev-legacy-pending',
-            'event_row': {'event_id': 'ev-legacy-pending', 'title': 'Ferry', 'status': 'open'},
-            'at': '2026-11-25T10:05:00+08:00',
-            'saved_at': '2026-11-25T10:05:00+08:00',
-            'title': 'Ferry',
-            'text': 'The ferry bell sounded blue.',
-            'state': 'pending',
-            'why': 'interrupted write',
-        })
-        with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute('SELECT state FROM event_stages').fetchall(), [('pending',)])
 
-        with Memory(self.cfg, self.store, self.memory.budget) as reopened:
-            reopened._embedder = self.memory._embedder
-            tools = NativeMemoryTools(reopened)
-            with closing(sqlite3.connect(self.db)) as db:
-                self.assertEqual(db.execute('SELECT state FROM event_stages').fetchall(), [('committed',)])
-            event = next(iter(tools.events.events().values()))
-            self.assertIn('The ferry bell sounded blue.', reopened.content_for(event['memory_id']))
+        from veil.brain.storage import brain_events, brain_writer
+        from veil.core.veil_agent import UserError
+        with closing(brain_writer.connect_write(self.db)) as db:
+            with brain_writer._write_tx(db):
+                brain_events.upsert_stage(db, {'stage_id': 's-legacy', 'event_id': 'e-legacy',
+                                               'state': 'pending', 'text': 'Interrupted historical stage'})
+        before = self.db.read_bytes()
+        with self.assertRaises(UserError):
+            Memory(self.cfg, self.store, self.memory.budget)
+        self.assertEqual(self.db.read_bytes(), before)
+        with closing(brain_writer.connect_write(self.db)) as db:
+            with brain_writer._write_tx(db):
+                db.execute("UPDATE event_stages SET state='superseded'")
+        event = self.tools.events.record('Fictional current experience', 'Ferry')
+        original = self.tools.events.event(event['event_id'])
+        fixture_event_append(self.memory, 'events', {**original, 'event_id': 'duplicate-owner'})
+        before = self.db.read_bytes()
+        with self.assertRaises(UserError):
+            Memory(self.cfg, self.store, self.memory.budget)
+        self.assertEqual(self.db.read_bytes(), before)
 
     def _library_item(self, memory_id):
         from veil.brain.brain_p4_api import library

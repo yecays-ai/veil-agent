@@ -8,6 +8,7 @@ from pathlib import Path
 
 from veil.brain.storage import brain_events
 from veil.brain.storage.brain_lock import write_lock
+from veil.brain.storage.primitives import SCHEMA
 
 
 UPGRADE_REQUIRED = '旧记忆格式尚未完成升级。请保留完整数据备份，先用 55d371f5 完成迁移及旧故事归一，再启动当前版本。'
@@ -18,6 +19,12 @@ MIGRATIONS = ('raw_card_prefix_v1', 'continuations_v1', 'event_history_v1',
 def require_current(db, role_dir):
     if any((role_dir / name).is_file() for name in brain_events.RETIRED_EVENT_FILES):
         raise ValueError('检测到旧事件账本，未导入或删除。' + UPGRADE_REQUIRED)
+    columns = ("SELECT t.name,c.name FROM sqlite_schema t JOIN pragma_table_info(t.name) c "
+               "WHERE t.type='table' AND t.name NOT LIKE 'sqlite_%'")
+    with closing(sqlite3.connect(':memory:')) as reference:
+        reference.executescript(SCHEMA)
+        if not set(reference.execute(columns)) <= set(db.execute(columns)):
+            raise ValueError(UPGRADE_REQUIRED)
     files = ('memory/_agent/state.jsonl', 'memory/_agent/write-reconciliation.jsonl')
     if (any((role_dir / name).is_file() for name in files)
             or ((role_dir / 'memory/_agent/write-reconciliation.key').is_file()
@@ -29,6 +36,9 @@ def require_current(db, role_dir):
             or db.execute("SELECT 1 FROM sidecar_state WHERE links_json!='[]' LIMIT 1").fetchone()
             or db.execute("SELECT 1 FROM events WHERE json_extract(payload_json,'$.story_pending') LIMIT 1").fetchone()):
         raise ValueError(UPGRADE_REQUIRED)
+
+    if brain_events.has_legacy_event_state(db):
+        raise ValueError('Legacy unfinished or duplicate events require recovery with VEIL 865e063b on an isolated copy before startup.')
 
 
 @contextmanager

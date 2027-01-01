@@ -27,11 +27,11 @@ class HoldImportanceTests(Base):
     def test_importance_is_forwarded_for_a_new_memory(self):
         result, state, _ = self.tools.invoke('hold', {'title': 'A', 'content': 'a', 'importance': 8})
         self.assertEqual(state, '成功', result)
-        mid_a = result.split('memory_id: ')[1].split()[0]
+        mid_a = result.memory_receipt[0]
         self.assertEqual(self._row(mid_a)['importance'], 8)
         result, state, _ = self.tools.invoke('hold', {'title': 'B', 'content': 'b'})
         self.assertEqual(state, '成功')
-        mid_b = result.split('memory_id: ')[1].split()[0]
+        mid_b = result.memory_receipt[0]
         self.assertEqual(self._row(mid_b)['importance'], 5)
 
     def test_bad_importance_or_pinned_values_never_write_to_brain(self):
@@ -61,7 +61,7 @@ class PinnedTests(Base):
         result, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True,
                                                       'why_remembered': 'must surface first'})
         self.assertEqual(state, '成功', result)
-        mid = result.split('memory_id: ')[1].split()[0]
+        mid = result.memory_receipt[0]
         row = self._row(mid)
         self.assertEqual(row['pinned'], 1)
         self.assertEqual(row['importance'], 10)

@@ -1,46 +1,20 @@
 import json
-import tempfile
 import unittest
 from pathlib import Path
 
 from tests.chat_fixture import _model_script, _text_message, _tool_message, write_character
-from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics
-from tests.test_desktop_icons import FakeDesktopIconsBackend
+from tests.test_desktop_icons import DesktopIconsFixture, FakeDesktopIconsBackend
+from tests.windows_interaction_fixture import FakeInputMonitor
+from veil.windows.desktop_icons import DesktopIcon
 from veil.tools.tool_access import READ_ONLY_TOOLS
 from veil.tools.tool_access import tool_policy
 from veil.core.veil_agent import Store
 from veil.windows.windows_interaction import WindowsInteractionTools
 
 
-class FakeInputMonitor:
-    def __init__(self, idle=True):
-        self.idle = idle
-
-    def require_idle(self, _minimum_seconds):
-        pass
-
-    def idle_seconds(self):
-        return 10 if self.idle else 0
-
-    def snapshot(self):
-        return 0
-
-    def changed_since(self, snapshot):
-        return False
-
-
-class DesktopIconsToolsTests(unittest.TestCase):
+class DesktopIconsToolsTests(DesktopIconsFixture):
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.store = Store(self.temp_dir.name)
-        self.metrics = DisplayMetrics(
-            resolution=(1920, 1080),
-            monitors=[{'id': 0, 'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080, 'is_primary': True}],
-            scale_factor=1.0,
-            grid_spacing=(100, 100),
-            auto_arrange=False,
-            align_to_grid=True,
-        )
+        super().setUp()
         self.icons = [
             DesktopIcon('icon_calc_shortcut', '计算器', 'shortcut', 10, 10),
             DesktopIcon('icon_paint_shortcut', '画图', 'shortcut', 10, 110),
@@ -55,9 +29,6 @@ class DesktopIconsToolsTests(unittest.TestCase):
             store=self.store,
             character_id='peter',
         )
-
-    def tearDown(self):
-        self.temp_dir.cleanup()
 
     def test_tool_policies_and_read_only_declarations(self):
         self.assertEqual(tool_policy('scout_desktop'), 'desktop_read')
@@ -165,7 +136,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
         manager = self.interaction_tools.desktop_icons_manager
         layout = manager.arrange_icons([{'icon_id': self.icons[0].icon_id, 'x': 300, 'y': 300}])
         first = manager.restore_snapshot()
-        restarted = DesktopIconsManager(store=Store(self.temp_dir.name), character_id='peter', backend=self.backend)
+        restarted = DesktopIconsManager(store=Store(self.temp_dir), character_id='peter', backend=self.backend)
         self.assertEqual(restarted.restore_snapshot()['snapshot_id'], layout['snapshot_id'])
         self.assertEqual(self.icons[0].x, 10)
         restarted.restore_snapshot(first['pre_restore_snapshot_id'])
@@ -271,7 +242,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
         from veil.core.veil_agent import Budget, Chat
         from veil.tools.tool_access import ToolBinding, ToolDirectory
 
-        cfg = write_character(Path(self.temp_dir.name), role='peter', input_tokens=65536,
+        cfg = write_character(Path(self.temp_dir), role='peter', input_tokens=65536,
                                    config='[tools]\nenabled=true\nmax_steps=4')
         interaction = self.interaction_tools
         interaction.desktop_icons_manager.arrange_icons([
@@ -286,7 +257,7 @@ class DesktopIconsToolsTests(unittest.TestCase):
             _tool_message(('retry', 'tidy_icons', {'restore': 'last'})), _text_message('Checked the receipt.'))
 
         def restart():
-            store = Store(self.temp_dir.name)
+            store = Store(self.temp_dir)
             chat = Chat(cfg, store, Budget(store), model, tools=tools, output=lambda _: None)
             self.addCleanup(chat.mcp_services.close)
             return chat

@@ -204,6 +204,8 @@ async function showChat(selectedRole) {
         if (!selected) return;
       }
     }
+    // Discovery must keep the chosen role even if connect times out before it becomes ready.
+    if (selected && selected !== settings.roleId) { settings.roleId = selected; await save().catch(() => {}); }
     const endpoint = await connect(root, undefined, selected); if (quitting) return;
     agentEndpoint = endpoint;
     if (endpoint.role_id && settings.roleId !== endpoint.role_id) { settings.roleId = endpoint.role_id; await save(); }
@@ -289,7 +291,7 @@ const screenPop = createScreenPopHost({
     if (connecting || (settings.roleId && endpoint.role_id !== settings.roleId)) return;
     const changed = agentEndpoint?.role_id !== endpoint.role_id;
     agentEndpoint = endpoint;
-    publishIdentity();
+    publishIdentity(); refreshTrayMenu();
     if (changed) void readAvatar().then(avatar => {
       if (agentEndpoint?.role_id === endpoint.role_id) broadcastChannel('avatar:changed', avatar);
     });

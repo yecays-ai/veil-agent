@@ -210,8 +210,7 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
             for key, row in self.rows.items():
                 brain_events.upsert_event(db, {'event_id': 'picnic-' + key, 'memory_id': key,
                                                'title': row['title'], 'story': row['content'], 'status': 'open',
-                                               'first_at': row['created'], 'story_source': 'final-import'},
-                                         commit=False, ensure=False)
+                                               'first_at': row['created'], 'story_source': 'final-import'})
 
         chat, model, memory = self.build(30000)
         memory.brain_authority.write_event_rows(add_events)
@@ -260,12 +259,12 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
             db.execute('BEGIN IMMEDIATE')
             brain_events.upsert_event(db, {'event_id': 'cat', 'memory_id': 's2', 'title': 'The cat',
                                          'story': '', 'status': 'open', 'first_at': '2026-10-01T20:00:00',
-                                         'last_at': '2026-10-20T20:00:00'}, commit=False, ensure=False)
+                                         'last_at': '2026-10-20T20:00:00'})
             for index, key in enumerate(('s1', 's2', 's3', 's4'), 1):
                 brain_events.upsert_stage(db, {
                     'stage_id': f'st{index}', 'event_id': 'cat', 'at': f'2026-10-0{index}T20:00:00',
                     'text': self.rows[key]['content'], 'state': 'committed',
-                }, index, commit=False, ensure=False)
+                }, index)
             brain_writer.apply_digest(db)
         # Only the middle stage is a search hit. The ending must arrive through the tool.
         memory.cfg.memory['events'] = {'enabled': True}
@@ -341,7 +340,7 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         body = 'The silverleaf film was about brass refining. Its ending was a paper compass.'
         saved, state, _ = NativeMemoryTools(memory).invoke('hold', {'title': 'Silverleaf film', 'content': body})
         self.assertEqual(state, '成功', saved)
-        memory_id = saved.split('memory_id: ')[1].split()[0]
+        memory_id = saved.memory_receipt[0]
         chat.send('那我当时是什么反应？', message_id='seq-2')
         self.assertTrue(memory.last_recall_debug['retrieval']['previous_candidate'])
         self.assertIn('[bucket_id:', message_text(model.call_args.args[0]))

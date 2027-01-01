@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from test_brain_writer import edit_seed
 from test_memory_363 import Fixture
 
+from tests.chat_fixture import record_fixture
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -30,7 +31,7 @@ def fixture_event_append(memory, name, row):
     events = EventMemory(memory)
     if name in ('events', 'event-stages'):
         write = brain_events.upsert_event if name == 'events' else brain_events.upsert_stage
-        memory.brain_authority.write_event_rows(lambda db: write(db, row, commit=False, ensure=False))
+        memory.brain_authority.write_event_rows(lambda db: write(db, row))
     else:
         events.append_ledger(name, row)
 
@@ -258,7 +259,7 @@ class NativeMemoryTests(Fixture):
         self.assertEqual(self.budget.totals()[2], 0)
 
     def test_hold_rolls_back_body_if_source_cannot_be_saved(self):
-        with patch.object(brain_writer, 'apply_sidecar', side_effect=sqlite3.OperationalError('disk full')):
+        with patch.object(brain_events, 'upsert_stage', side_effect=sqlite3.OperationalError('disk full')):
             _, state, _ = self.tools.invoke('hold', {'title': 'Lamp', 'content': 'The lamp is blue.'})
         self.assertNotEqual(state, '成功')
         self.assertEqual(self.memory_count(), 0)
@@ -275,7 +276,7 @@ class NativeMemoryTests(Fixture):
         self.assertEqual(self.memory_count(), before + 1)
 
     def test_failed_save_is_reported_to_the_model_and_not_tracked(self):
-        with patch.object(self.memory.brain_authority, 'call', side_effect=RuntimeError('fail')):
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=RuntimeError('fail')):
             result, state, _ = self.tools.invoke('hold', {'title': 't', 'content': 'c'})
         self.assertEqual(state, '出错')
         self.assertEqual(fixture_memory_ids(self.memory), {})
@@ -404,7 +405,7 @@ class NativeMemoryTests(Fixture):
 
     def test_only_the_native_memory_tools_are_offered_and_delete_is_not_one_of_them(self):
         self.assertEqual({t['function']['name'] for t in permitted_tools(self.tools.tools)},
-                         {'hold', 'recall', 'trace_mem', 'memory_history', 'mem_shelf', 'read_memory'})
+                         {'hold', 'recall', 'trace_mem', 'memory_history', 'mem_shelf', 'read_memory', 'memory_timeline'})
         result, state, _ = self.tools.invoke('trace_mem', {'bucket_id': 'x', 'delete': True})
         self.assertEqual(state, '被拒绝')
 
@@ -738,12 +739,20 @@ class MemoryToolGuardTests(Fixture):
 
     def test_interrupted_before_commit_can_retry_and_after_commit_reuses_original_reply(self):
         args = {'title': 'Delayed receipt', 'content': 'fictional saved line'}
+        from veil.brain.memory_tool_protocol import turn_provenance
+        self.addCleanup(turn_provenance.reset, turn_provenance.set({'kind': 'dream', 'run_id': 'fictional-run'}))
         count = len(fixture_memory_ids(self.memory))
         with patch.object(brain_writer, 'apply_digest', side_effect=SystemExit):
             with self.assertRaises(SystemExit):
                 self.call('hold', args)
         self.assertEqual(len(fixture_memory_ids(self.memory)), count)
-        with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=SystemExit):
+        commit = self.memory.brain_authority.commit_event_bundle
+
+        def lose_reply(**kwargs):
+            commit(**kwargs)
+            raise SystemExit
+
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=lose_reply):
             with self.assertRaises(SystemExit):
                 self.call('hold', args)
         self.assertEqual(len(fixture_memory_ids(self.memory)), count + 1)
@@ -757,7 +766,7 @@ class MemoryToolGuardTests(Fixture):
     def test_legacy_unconfirmed_stays_blocked_even_if_similar_body_exists_and_upgrade_restarts(self):
         store = self.memory.store
         args = {'content': 'same unsent text', 'title': 'Old intent'}
-        self.memory.call('hold', {**args, 'title': 'Unrelated op'})
+        record_fixture(self.memory, {**args, 'title': 'Unrelated op'})
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
             brain_writer._journal(db, 'legacy_claim', None,
                 {'operation_id': 'old-unknown', 'pending_fingerprint': self.memory.write_fingerprint(args)}, 'unconfirmed')
@@ -857,17 +866,15 @@ class MemoryToolGuardTests(Fixture):
 
     def test_old_exact_commit_receipt_recovers_the_same_id_but_is_private_to_its_role(self):
         args = {'title': 'Role-only', 'content': 'identical text'}
-        key = self.memory.created_id(self.memory.call('hold', args))
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
-            operation = db.execute("SELECT json_extract(detail_json,'$.operation_id') FROM write_journal "
-                                   "WHERE operation='create' AND memory_id=?", (key,)).fetchone()[0]
+        key = record_fixture(self.memory, args)['memory_id']
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
-            db.execute("UPDATE write_journal SET detail_json=json_set(detail_json,'$.pending_fingerprint',?,'$.reply',?) "
-                       "WHERE json_extract(detail_json,'$.operation_id')=?", (self.memory.write_fingerprint(args), '新建→' + key, operation))
+            brain_writer._journal(db, 'legacy_claim', key,
+                {'operation_id': 'f' * 32, 'pending_fingerprint': self.memory.write_fingerprint(args),
+                 'reply': 'old saved receipt'}, 'saved')
         reopened = Memory(self.cfg, self.memory.store, self.memory.budget)
         self.addCleanup(reopened.__exit__, None, None, None)
         reopened.embedder = lambda: None
-        self.assertEqual(reopened.created_id(reopened.call('hold', args)), key)
+        self.assertEqual(record_fixture(reopened, args)['memory_id'], key)
         from copy import copy
         other = copy(self.cfg)
         other.id = 'other'
@@ -875,7 +882,7 @@ class MemoryToolGuardTests(Fixture):
         self.addCleanup(separate.__exit__, None, None, None)
         separate.embedder = lambda: None
         self.assertNotEqual(separate.write_fingerprint(args), reopened.write_fingerprint(args))
-        separate.call('hold', args)
+        record_fixture(separate, args)
         with closing(sqlite3.connect(separate.brain_authority.db_path)) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM memories WHERE body=?', (args['content'],)).fetchone()[0], 1)
 
@@ -916,12 +923,11 @@ class MemoryToolGuardTests(Fixture):
         self.assertIn('mem001', self.call('recall', {'query': 'old memory'})[0])
         reply, state, summary = self.call('hold', args)
         self.assertEqual(state, '成功', reply)
-        self.assertIn('It continues mem001', reply)
-        self.assertIn('接着', summary)
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
-            saved, = db.execute("SELECT id FROM memories WHERE body='a later part'").fetchone()
-        self.assertIn(saved, reply)
-        self.assertEqual(self.native.sidecar.get(saved)['links'], ['mem001'])
+        self.assertIn('Updated memory mem001', reply)
+        cards = fixture_memory_ids(self.memory)
+        self.assertIn('mem001', cards)
+        self.assertIn('a later part', self.memory.content_for('mem001'))
+        self.assertEqual(len(self.native.events.read_events('event-stages')), 2)
 
     def test_native_rewrite_and_merge_rollback_together(self):
         args = {'bucket_id': 'mem001', 'title': 'combined', 'content': 'combined body',

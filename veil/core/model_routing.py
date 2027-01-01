@@ -1,7 +1,7 @@
 """Authorized model selection, explicit modality/protocol checks, bounded failover, cooldowns, and output fitting."""
 from contextlib import nullcontext
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from decimal import Decimal
 from inspect import getattr_static
 import json
@@ -214,30 +214,15 @@ class ModelRouter:
         self.turn.primary = role, cfg
         return cfg
 
-    def _health_entry(self, state, model_id, provider):
-        rows = state['candidates']
-        if provider is None:
-            return rows.setdefault(model_id, {})
-        key = billing_route_key(provider)
-        legacy = []
-        # Before route-keyed records, aliases could each have a separate cooldown.
-        data = self.models.data if self.models is not None else None
-        for old_id in tuple(rows):
-            if re.fullmatch(r'[a-f0-9]{64}', old_id):
-                continue
-            old = self.models._provider(data, old_id) if data is not None else None
-            if old_id == model_id or (old and billing_route_key(old) == key):
-                legacy.append(rows.pop(old_id))
-        if key not in rows:
-            floor = datetime.min.replace(tzinfo=timezone.utc)
-            rows[key] = max(legacy, key=lambda entry: _parse_iso(entry.get('cooldown_until')) or floor, default={})
-        return rows[key]
+    @staticmethod
+    def _health_entry(state, provider):
+        return state['candidates'].setdefault(billing_route_key(provider), {})
 
-    def candidate_health(self, model_id, provider, state=None):
+    def candidate_health(self, provider, state=None):
         if state is None:
             with self.store.mutex:
                 state = read_routing_state(self.path)
-        entry = self._health_entry(state, model_id, provider)
+        entry = self._health_entry(state, provider)
         until = _parse_iso(entry.get('cooldown_until'))
         cooling = bool(until and until > self._now())
         lats = [x for x in (entry.get('recent_latencies_ms') or []) if isinstance(x, (int, float))]
@@ -251,7 +236,7 @@ class ModelRouter:
             return
         with self.store.mutex:
             state = read_routing_state(self.path)
-            entry = self._health_entry(state, model_id, provider)
+            entry = self._health_entry(state, provider)
             entry.update(consecutive_failures=0, cooldown_until=None, last_success_at=self._now().isoformat(),
                          recent_latencies_ms=[*(entry.get('recent_latencies_ms') or []), max(0, round(float(latency_seconds) * 1000))][-MAX_RECENT_LATENCIES:])
             try:
@@ -259,26 +244,25 @@ class ModelRouter:
             except OSError as exc:
                 _LOG.warning('Could not save route success statistics: %s', type(exc).__name__)
 
-    def record_failure(self, model_id, kind, exc, *, retry_after=None, cfg=None, request_id='', source='chat', run_id=''):
+    def record_failure(self, model_id, kind, exc, *, retry_after=None, cfg, request_id='', source='chat', run_id=''):
         if not model_id:
             return None
         status, detail = getattr(exc, 'status_code', None), _redact(getattr(exc, 'message', None) or exc)
-        if cfg is not None:
-            model = cfg.provider.get('model')
-            try:
-                self.store.append(f'{cfg.id}/provider-errors.jsonl', {
-                    'time': now(), 'model': model, 'candidate_id': model_id, 'channel': cfg.provider_name,
-                    'base_url': cfg.provider.get('base_url'), 'status': status, 'input_context_limit': kind == 'context_limit',
-                    'type': type(exc).__name__, 'detail': detail, 'request_id': str(request_id or ''), 'kind': source, 'run_id': run_id,
-                })
-                if kind == 'context_limit':
-                    self.store.append(f'{cfg.id}/memory/_agent/diagnostics.jsonl',
-                                      {'time': now(), 'code': 'provider_input_context_limit', 'model': model, 'status': status})
-            except (OSError, UserError):
-                pass
+        model = cfg.provider.get('model')
+        try:
+            self.store.append(f'{cfg.id}/provider-errors.jsonl', {
+                'time': now(), 'model': model, 'candidate_id': model_id, 'channel': cfg.provider_name,
+                'base_url': cfg.provider.get('base_url'), 'status': status, 'input_context_limit': kind == 'context_limit',
+                'type': type(exc).__name__, 'detail': detail, 'request_id': str(request_id or ''), 'kind': source, 'run_id': run_id,
+            })
+            if kind == 'context_limit':
+                self.store.append(f'{cfg.id}/memory/_agent/diagnostics.jsonl',
+                                  {'time': now(), 'code': 'provider_input_context_limit', 'model': model, 'status': status})
+        except (OSError, UserError):
+            pass
         with self.store.mutex:
             state = read_routing_state(self.path)
-            entry = self._health_entry(state, model_id, cfg.provider if cfg else None)
+            entry = self._health_entry(state, cfg.provider)
             now_dt = self._now()
             consec = int(entry.get('consecutive_failures') or 0) + 1
             entry.update(consecutive_failures=consec, recent_failures=[*(entry.get('recent_failures') or []), {
@@ -329,7 +313,7 @@ class ModelRouter:
         usable = [c for c in self._candidates_for_role(chat.cfg, role) if c.get('key_set')]
         with self.store.mutex:
             state = read_routing_state(self.path)
-        return bool(usable) and all(self.candidate_health(c['id'], c['provider'], state)['in_cooldown'] for c in usable)
+        return bool(usable) and all(self.candidate_health(c['provider'], state)['in_cooldown'] for c in usable)
 
     def inspect_state(self, cfg, budget, *, role='peter', actual_model=None, find_paused_task=None):
         cands, spend = self._candidates_for_role(cfg, role), budget.spend_by_route()
@@ -370,7 +354,7 @@ class ModelRouter:
             pricing = {**_pricing_summary(p), 'today_spend_cny': format_cny(paid), 'pending_cny': format_cny(pending)}
             rows.append({**_model_info(c), 'is_default': c['is_default'], 'authorized': True, 'key_set': c['key_set'],
                          'capabilities': caps, 'pricing': pricing,
-                         'health': self.candidate_health(c['id'], p, state)})
+                         'health': self.candidate_health(p, state)})
         return {'role': role, 'configured': configured, 'active': active, 'candidates': rows, 'budget': budget_info,
                 'paused_task': find_paused_task(state) if find_paused_task else None}
 
@@ -415,7 +399,7 @@ class ModelRouter:
                 return 'not_authorized', None
             if self._should_check_key(base_cfg, model, for_select=select_only) and not candidate.get('key_set', False):
                 return ('plan_login' if cfg.provider.get('protocol') == PLAN_PROTOCOL else 'missing_key'), None
-        if (health := self.candidate_health(mid, cfg.provider))['in_cooldown'] and not ignore_cooldown:
+        if (health := self.candidate_health(cfg.provider))['in_cooldown'] and not ignore_cooldown:
             return f"in_cooldown:{health['cooldown_until']}", None
         history = self._candidate_messages(cfg.provider, messages)
         return prepare_request(cfg, budget, role, history, tools, is_default=candidate.get('is_default'),

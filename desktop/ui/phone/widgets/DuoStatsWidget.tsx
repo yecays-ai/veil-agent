@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Activity, Heart, Smartphone } from "lucide-react";
 import type { LivePhoneSummary } from "../model/types";
 import { api } from "../../src/liveChat";
-import { useAsyncTask } from "../../src/components/uiPrimitives";
+import { useLiveRead } from "../../src/components/uiPrimitives";
 
 type AppStat = { name: string; opens: number; seconds: number | null };
 type PhoneStats = { longest: AppStat | null; most_opened: AppStat | null; veil_seconds: number | null; chat_seconds: number | null };
@@ -17,19 +17,11 @@ function duration(seconds: number | null | undefined) {
 
 export function DuoStatsWidget({ summary }: { summary: LivePhoneSummary }) {
   const [phone, setPhone] = useState<PhoneStats | null>(null);
-  const version = useRef(0);
-  const { runLatest } = useAsyncTask();
-  useEffect(() => {
-    const load = () => {
-      if (document.hidden) return;
-      void runLatest(version,
-        () => api<{ stats?: PhoneStats | null }>("/api/mobile/activity", { action: "stats" }).catch(() => ({ stats: null })),
-        value => setPhone(value.stats ?? null));
-    };
-    load();
-    document.addEventListener("visibilitychange", load);
-    return () => { ++version.current; document.removeEventListener("visibilitychange", load); };
-  }, [summary.footprintRevision]);
+  useLiveRead(
+    () => api<{ stats?: PhoneStats | null }>("/api/mobile/activity", { action: "stats" }).catch(() => ({ stats: null })),
+    value => setPhone(value.stats ?? null),
+    [summary.footprintRevision],
+  );
   const stats = summary.activityStats;
   return (
     <div className="widget-card-inner widget-surface px-4 py-3 flex flex-col gap-2 [@media(max-height:700px)]:py-2 [@media(max-height:700px)]:gap-1">

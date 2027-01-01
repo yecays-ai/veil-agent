@@ -48,9 +48,7 @@ def _seed_rounds(chat, count, *, start_time=None, prefix='r'):
 
 class ChatHistoryWindowTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_recent_tracks_appends_rewrites_and_new_conversations(self):
         chat, _ = _make_chat(self.root)

@@ -33,10 +33,10 @@ class FakeDesktopIconsBackend:
         return {key: (x, y) for key, x, y in moves}
 
 
-class DesktopIconsCoreTests(unittest.TestCase):
+class DesktopIconsFixture(unittest.TestCase):
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.store = Store(self.temp_dir.name)
+        self.temp_dir = self.enterContext(tempfile.TemporaryDirectory())
+        self.store = Store(self.temp_dir)
         self.metrics = DisplayMetrics(
             resolution=(1920, 1080),
             monitors=[{'id': 0, 'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080, 'is_primary': True}],
@@ -45,6 +45,11 @@ class DesktopIconsCoreTests(unittest.TestCase):
             auto_arrange=False,
             align_to_grid=True,
         )
+
+
+class DesktopIconsCoreTests(DesktopIconsFixture):
+    def setUp(self):
+        super().setUp()
         self.test_icons = [
             DesktopIcon('icon_recycle_bin_system', '回收站', 'system', 20, 20),
             DesktopIcon('icon_calculator_shortcut', '计算器', 'shortcut', 20, 120),
@@ -57,9 +62,6 @@ class DesktopIconsCoreTests(unittest.TestCase):
             character_id='peter',
             backend=self.backend,
         )
-
-    def tearDown(self):
-        self.temp_dir.cleanup()
 
     def test_generate_icon_id_slugification_and_deduplication(self):
         seen = set()
@@ -121,14 +123,14 @@ class DesktopIconsCoreTests(unittest.TestCase):
         self.assertEqual(snaps[0]['snapshot_id'], snap['snapshot_id'])
 
         second = self.manager.take_snapshot(trigger='second')
-        restarted = DesktopIconsManager(store=Store(self.temp_dir.name), character_id='peter',
+        restarted = DesktopIconsManager(store=Store(self.temp_dir), character_id='peter',
                                         backend=self.backend)
         latest, = restarted.list_snapshots(limit=1)
         self.assertEqual(latest['snapshot_id'], second['snapshot_id'])
         self.assertEqual([item['snapshot_id'] for item in restarted.list_snapshots()],
                          [second['snapshot_id'], snap['snapshot_id']])
         from veil.windows.desktop_icons import DesktopIconsError
-        empty_mgr = DesktopIconsManager(store=Store(self.temp_dir.name + '/empty'),
+        empty_mgr = DesktopIconsManager(store=Store(self.temp_dir + '/empty'),
                                         character_id='peter', backend=FakeDesktopIconsBackend(icons=[self.test_icons[0]], metrics=self.metrics))
         with self.assertRaises(DesktopIconsError):
             empty_mgr.take_snapshot(icons=[])

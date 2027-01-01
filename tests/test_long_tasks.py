@@ -17,9 +17,7 @@ from veil.tools.tools_agent import FilesystemTools
 
 class LongTaskTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
+        self.store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data')
         self.tasks = LongTaskStore(self.store, 'peter')
 
     def create(self):
@@ -249,19 +247,13 @@ class LongTaskTests(unittest.TestCase):
         self.assertCountEqual([r['task_id'] for r in self.store.read('peter/long-task-history.jsonl')], [a, b])
         self.assertEqual(self.tasks.find(a)['completion_evidence'], 'Saved final file.')
 
-    def test_legacy_final_goal_moves_once_and_remains_readable_before_upgrade(self):
+    def test_old_single_task_state_is_not_rewritten_at_startup(self):
         key = self.create()
-        legacy = dict(self.tasks.read(key), status='completed', completion_evidence='Saved final file.')
-        self.tasks.path.write_text(json.dumps(legacy), encoding='utf-8')
+        self.tasks.path.write_text(json.dumps(self.tasks.read(key)), encoding='utf-8')
         before = self.tasks.path.read_bytes()
-        self.assertEqual(LongTaskStore(self.store, 'peter', upgrade=False).find(key), legacy)
+        with self.assertRaises(UserError):
+            LongTaskStore(self.store, 'peter')
         self.assertEqual(self.tasks.path.read_bytes(), before)
-        for _ in range(2):
-            reopened = LongTaskStore(self.store, 'peter')
-            self.assertEqual(reopened.read_all(), {})
-            self.assertEqual(json.loads(reopened.path.read_text(encoding='utf-8')), {'tasks': []})
-            self.assertEqual(reopened.find(key)['completion_evidence'], 'Saved final file.')
-        self.assertEqual(len(self.store.read('peter/long-task-history.jsonl')), 1)
 
     def test_full_progress_rolls_oldest_into_archive_instead_of_refusing(self):
         from veil.autonomy.long_tasks import MAX_PROGRESS_ITEMS
@@ -304,7 +296,7 @@ class LongTaskTests(unittest.TestCase):
         task = self.tasks.read()
         task['pending_action'] = {'tool': 'write_file', 'target': 'lab/old.txt',
                                   'started_at': task['created_at']}
-        self.tasks.path.write_text(json.dumps(task), encoding='utf-8')
+        self.tasks.path.write_text(json.dumps({'tasks': [task]}), encoding='utf-8')
         before = self.tasks.path.read_bytes()
         with self.assertRaisesRegex(UserError, '322d299c'):
             LongTaskStore(self.store, 'peter')
@@ -325,7 +317,7 @@ class LongTaskTests(unittest.TestCase):
     def test_old_null_pending_marker_and_current_tasks_keep_working(self):
         task_id = self.create()
         task = {**self.tasks.read(), 'pending_action': None}
-        self.tasks.path.write_text(json.dumps(task), encoding='utf-8')
+        self.tasks.path.write_text(json.dumps({'tasks': [task]}), encoding='utf-8')
         reopened = LongTaskStore(self.store, 'peter')
         self.assertEqual(reopened.invoke('quest_check', {'action': 'status'})[1], '成功')
         self.assertNotIn('pending_action', json.loads(reopened.status_text()))

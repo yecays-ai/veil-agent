@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from test_p4_p5_brain_routes import create_legacy_schema
+from test_p4_p5_brain_routes import create_report_fixture_schema
 from veil.brain import brain_health
 
 
@@ -26,7 +26,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.role.mkdir(parents=True)
         self.db = self.role / 'brain.db'
         conn = sqlite3.connect(str(self.db))
-        create_legacy_schema(conn)
+        create_report_fixture_schema(conn)
         conn.executescript("""
         CREATE TABLE event_sources(event_id TEXT, ord INTEGER, memory_id TEXT);
         CREATE TABLE quotes(memory_id TEXT, ord INTEGER, speaker TEXT, text TEXT);

@@ -1,31 +1,14 @@
 """Browser-driven contract for the actual React composer and its preload RPCs."""
-import os
-import unittest
-
-from test_chat_send_ui import open_renderer, RENDERER
+from test_chat_send_ui import open_renderer
+from tests.renderer_fixture import RendererTestCase
 
 
-class DesktopComposerContract(unittest.TestCase):
+class DesktopComposerContract(RendererTestCase):
+    require_chat = True
+    launch_args = ('--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream')
+
     def open(self):
-        required = os.environ.get('VEIL_REQUIRE_CHAT_UI') == '1' or os.environ.get('VEIL_REQUIRE_MEMORY_UI') == '1'
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            if required:
-                raise
-            self.skipTest('Playwright not installed')
-        if not (RENDERER / 'index.html').is_file() and not required:
-            self.skipTest('React renderer not built')
-        pw = self.enterContext(sync_playwright())
-        try:
-            browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None,
-                args=['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'])
-        except Exception as exc:
-            if not required and "Executable doesn't exist" in str(exc):
-                self.skipTest('Playwright Chromium not installed')
-            raise
-        self.addCleanup(browser.close)
-        page = browser.new_page(permissions=['microphone'])
+        page = self.new_page(permissions=['microphone'])
         page.add_init_script("""
             window.calls=[];
             window.snapshot={ready:true,busy:false,started_at:1,events:[],name:'Peter',character_name:'Peter'};

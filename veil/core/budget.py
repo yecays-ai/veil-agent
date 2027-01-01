@@ -23,8 +23,6 @@ from veil.system import ledger_recovery
 from veil.system.ledger_recovery import NOT_SENT_ACCOUNTINGS, synchronized
 
 MILLION = Decimal(1_000_000)
-ESTIMATE_ACCOUNTINGS = frozenset({'embedding-estimate', 'ombre-model-estimate', 'memory-extraction',
-                                  'short-term-notes-extraction', 'workbench-estimate'})
 MAX_RUN_BUDGET_REQUEST = Decimal('50')
 
 
@@ -620,7 +618,7 @@ class Budget:
     @synchronized
     def recover_interrupted(self, *, matches=lambda _: True):
         return self._recover(matches,
-                             lambda r: r.get('accounting') in ESTIMATE_ACCOUNTINGS and not r.get('dispatch_tracked'),
+                             lambda r: r.get('accounting') == 'embedding-estimate' and not r.get('dispatch_tracked'),
                              lambda r: f"{r.get('accounting') or 'chat'}-recovered")
 
     def reconcile_unsettled(self, accountings, *, character=None, request_ids=None):

@@ -272,7 +272,7 @@ CREATE TABLE memories(
     is_deleted INTEGER NOT NULL DEFAULT 0,
     erasure_mode TEXT, deleted_at TEXT, pinned INTEGER, protected INTEGER, anchor INTEGER,
     dont_surface INTEGER, digested INTEGER, resolved INTEGER, first_of_kind INTEGER,
-    extra_json TEXT NOT NULL DEFAULT '{}');
+    extra_json TEXT NOT NULL DEFAULT '{}', vector_state TEXT NOT NULL DEFAULT 'ready');
 CREATE TABLE versions(
     seq INTEGER PRIMARY KEY, memory_id TEXT NOT NULL, time TEXT, operation_reason TEXT,
     why_remembered TEXT, fields_json TEXT, old_content TEXT, old_sha256 TEXT, source_index INTEGER);
@@ -296,10 +296,36 @@ CREATE TABLE quotes(
 CREATE TABLE vectors(
     memory_id TEXT PRIMARY KEY, dim INTEGER NOT NULL, vector BLOB NOT NULL,
     vector_sha256 TEXT NOT NULL, updated_at TEXT, content_hash TEXT);
-CREATE TABLE events(event_id TEXT PRIMARY KEY, memory_id TEXT, source_count INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE events(
+    event_id TEXT PRIMARY KEY, memory_id TEXT, source_count INTEGER NOT NULL DEFAULT 0,
+    story TEXT, title TEXT, status TEXT, first_at TEXT, last_at TEXT, story_source TEXT,
+    confidence REAL, approved INTEGER, created_at TEXT, updated_at TEXT, related_events_json TEXT,
+    previous_events_json TEXT, source_parts_json TEXT, sources_json TEXT, payload_json TEXT,
+    import_baseline INTEGER, import_signature TEXT);
 CREATE TABLE event_sources(event_id TEXT NOT NULL, ord INTEGER NOT NULL, memory_id TEXT, part TEXT,
     PRIMARY KEY(event_id, ord));
-CREATE TABLE event_stages(stage_id TEXT PRIMARY KEY, event_id TEXT, at TEXT, state TEXT);
+CREATE TABLE event_stages(
+    stage_id TEXT PRIMARY KEY, event_id TEXT, at TEXT, state TEXT,
+    text TEXT, facts_json TEXT, ord INTEGER, payload_json TEXT);
+CREATE TABLE event_ledger(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ledger_seq INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    source_file TEXT NOT NULL,
+    source_seq INTEGER,
+    at TEXT, event_id TEXT, stage_id TEXT, memory_id TEXT,
+    payload_json TEXT NOT NULL);
+CREATE UNIQUE INDEX event_ledger_source
+    ON event_ledger(source_file, source_seq) WHERE source_seq IS NOT NULL;
+CREATE INDEX event_ledger_kind
+    ON event_ledger(kind, ledger_seq, id);
+CREATE INDEX event_ledger_event ON event_ledger(event_id);
+CREATE INDEX event_ledger_stage ON event_ledger(stage_id) WHERE kind='stage-evidence';
+CREATE TABLE event_state(
+    key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at TEXT);
+CREATE TABLE tombstones(memory_id TEXT PRIMARY KEY, deleted_at TEXT, reason_hash TEXT);
+CREATE TABLE delete_requests(request_id TEXT PRIMARY KEY, memory_id TEXT, reason TEXT, status TEXT, created_at TEXT, raw_json TEXT);
+CREATE TABLE write_journal(seq INTEGER PRIMARY KEY, time TEXT, operation TEXT, memory_id TEXT, detail_json TEXT, status TEXT);
 """
 
 DIGEST_TABLES = (
@@ -345,23 +371,12 @@ def canonical_digest(connection):
     return digest.hexdigest()
 
 
-def table_fingerprints(connection, tables=DIGEST_TABLES, *, legacy=None):
+def table_fingerprints(connection, tables=DIGEST_TABLES):
     fingerprints = {}
-    separator = b''
     for table in tables:
         digest = hashlib.sha256()
         if columns := _digest_columns(connection, table):
-            if legacy is None:
-                _digest_table(connection, table, columns, digest.update)
-            else:
-                legacy.update(separator)
-
-                def update(chunk):
-                    legacy.update(chunk)
-                    digest.update(chunk)
-
-                _digest_table(connection, table, columns, update)
-                separator = b','
+            _digest_table(connection, table, columns, digest.update)
         else:
             digest.update(b'null')
         fingerprints[table] = digest.hexdigest()

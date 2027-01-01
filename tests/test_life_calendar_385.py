@@ -1,14 +1,11 @@
 """Ticket 385: one shared calendar (both see everything), Peter edits but never deletes Lan's records,
 optional time, a per-day log of daily to-dos, and two daily mood emoji."""
 import json
-import tempfile
-import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
-from tests.calendar_fixture import stored_records
+from tests.calendar_fixture import stored_records, temporary_calendar
 from veil.life import life_records
 from veil.life.calendar_db import save_record
 from veil.life.life_records import LifeRecords, valid_emoji
@@ -16,9 +13,7 @@ from veil.life.life_records import LifeRecords, valid_emoji
 
 class CalendarFixture(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.records = LifeRecords(SimpleNamespace(root=Path(self.temp.name), mutex=threading.RLock()), 'peter')
+        self.records = self.enterContext(temporary_calendar('peter'))
 
 
 class SharedCalendarTests(CalendarFixture):
@@ -187,36 +182,16 @@ class DailyLogTests(CalendarFixture):
             self.records.write({'id': note['id'], 'repeat': 'daily'}, 'Lan')
         self.assertEqual(self.records.daily_checks()['days']['2026-11-18'][note['id']]['state'], 'completed')
 
-    def test_ticks_made_on_the_start_day_before_the_log_existed_are_kept(self):
+    def test_ticks_made_on_the_start_day_survive_reopen(self):
         with mock.patch.object(life_records, 'now', return_value='2026-11-18T08:00:00+08:00'):
             todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
             self.records.write({'id': todo['id'], 'state': 'completed'}, 'Peter')
-        rows = stored_records(self.records)
-        self.records = LifeRecords(self.records.store, 'copy')
-        self.records.path.parent.mkdir()
-        self.records.path.with_name('life-records.json').write_text(json.dumps({'records': rows}))
+        self.records = LifeRecords(self.records.store, 'peter')
         with mock.patch.object(life_records, 'now', return_value='2026-11-18T12:00:00+08:00'):
             self.records.ensure_checks_started()
         checks = self.records.daily_checks()
         self.assertEqual(checks['started'], '2026-11-18')
         self.assertEqual(checks['days']['2026-11-18'][todo['id']]['by'], 'character')
-
-    def test_days_before_the_log_are_rebuilt_from_record_history_only_as_completions(self):
-        row = {'id': 'd1', 'kind': 'note', 'title': '成长日记', 'repeat': 'daily', 'owner': '共同', 'date': '2026-11-01',
-               'state': 'completed', 'completed_at': '2026-11-17T00:24:04+08:00', 'created_by': 'Lan',
-               'created_at': '2026-11-01T00:00:00+08:00', 'updated_by': 'Peter',
-               'updated_at': '2026-11-17T00:24:04+08:00', 'content': '', 'mood': '',
-               'history': [{'at': '2026-11-15T23:50:00+08:00', 'by': 'Peter', 'state': 'completed',
-                            'title': '成长日记', 'content': ''},
-                           {'at': '2026-11-16T00:00:01+08:00', 'by': 'Lan', 'state': 'active',
-                            'title': '成长日记', 'content': ''}]}
-        self.records.path.parent.mkdir(parents=True, exist_ok=True)
-        self.records.path.with_name('life-records.json').write_text(json.dumps({'records': [row]}), encoding='utf-8')
-        self.records.ensure_checks_started('2026-11-18')
-        days = self.records.daily_checks()['days']
-        self.assertTrue(days['2026-11-15']['d1']['reconstructed'])
-        self.assertEqual(days['2026-11-17']['d1']['state'], 'completed')
-        self.assertNotIn('2026-11-16', days)   # an unchecked day is never invented
 
 
 class MoodTests(CalendarFixture):

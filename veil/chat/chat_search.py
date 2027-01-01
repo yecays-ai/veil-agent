@@ -172,116 +172,83 @@ def _fit_web_evidence(saved, words, wrap_result, limit):
     return ''
 
 
-def _browse(rows, first, last, *, reader, limit, favorite_words=None):
-    folded = [w.casefold() for w in favorite_words or ()]
-    picked = []
-    for row in rows:
-        if not _visible(row):
-            continue
-        when = _local(row.get('time'))
-        if not _in_period(when, first, last) or (favorite_words is None and not when):
-            continue
-        if folded:
-            content = row['content'].casefold()
-            note = row.get('bookmark_note', '').casefold()
-            if not any(word in content or word in note for word in folded):
-                continue
-        picked.append((when, row))
-    scope = f'{first or "the start"} to {last or "now"}'
-    if favorite_words is not None:
-        if not picked:
-            return 'No messages you bookmarked match.', False
-        shown = picked[-BROWSE_MESSAGES:][::-1]
-        head = (
-            f'Your bookmarked messages: showing up to {len(shown)} of {len(picked)}, newest first. '
-            'Use message_id to read the exact original.'
-        )
-    else:
-        if not picked:
-            return f'No saved messages from {scope}.', False
-        shown = picked[::max(1, -(-len(picked) // BROWSE_MESSAGES))]
-        head = (
-            f'Saved chat from {scope}: {len(picked)} messages, showing {len(shown)} evenly spaced, in order. '
-            'Search with keywords in the same period for the exact part you need.'
-        )
-    lines = [head]
-    for when, row in shown:
-        excerpt = _shorten(row['content'], favorite_words or [])
-        lines.append(_caption(row, when, reader)[1] + _evidence_prefix(row) + excerpt)
-        if note := row.get('bookmark_note'):
-            lines.append(f'[Your bookmark note] {note}')
-    return _clip_result('\n'.join(lines), limit), True
-
-
-def _rank_excerpts(matches, size):
-    scored = []
-    for i, hit in matches.items():
-        window = range(i - NEIGHBOUR_WINDOW, i + NEIGHBOUR_WINDOW + 1)
-        nearby = set().union(*(matches[j] for j in window if j in matches))
-        scored.append((len(nearby), len(hit), i, nearby))
-    covered, chosen = set(), []
-    for _, _, i, nearby in sorted(scored, reverse=True):
-        if i in covered:
-            continue
-        span = range(max(0, i - CONTEXT_EACH_SIDE), min(size, i + CONTEXT_EACH_SIDE + 1))
-        chosen.append((nearby, [j for j in span if j not in covered]))
-        if len(chosen) == MAX_EXCERPTS:
-            break
-        covered.update(span)
-    return chosen
-
-
 def search_chat(rows, words, first=None, last=None, *, web_searches=None, wrap_result=None,
                 reader='user', limit=DEFAULT_RESULT_BYTES, favorites_only=False, source_rows=()):
     web_searches = web_searches or {}
-    if favorites_only or not words:
-        return _browse(rows, first, last, reader=reader, limit=limit, favorite_words=words if favorites_only else None)
     folded = [w.casefold() for w in words]
     usable = {i: _local(r.get('time')) for i, r in enumerate(rows) if _visible(r)}
+    keyword_search = bool(words) and not favorites_only
     matches = {}
     for i, when in usable.items():
-        if not _in_period(when, first, last):
+        if not _in_period(when, first, last) or (not keyword_search and not favorites_only and not when):
             continue
-        res = web_searches.get(rows[i].get('request_id'), ())
-        hay = '\n'.join([rows[i]['content'], *(['rabbit_hole', 'web_search', *res] if res else [])]).casefold()
-        if hit := {k for k, w in enumerate(folded) if w in hay}:
+        row = rows[i]
+        res = web_searches.get(row.get('request_id'), ()) if keyword_search else ()
+        hay = '\n'.join((row['content'], row.get('bookmark_note', '') if favorites_only else '',
+                         *(['rabbit_hole', 'web_search', *res] if res else []))).casefold()
+        hit = {k for k, word in enumerate(folded) if word in hay}
+        if hit or not folded:
             matches[i] = hit
     if not matches:
+        if favorites_only:
+            return 'No messages you bookmarked match.', False
+        if not words:
+            return f'No saved messages from {first or "the start"} to {last or "now"}.', False
         return f'No messages containing {", ".join(words)} were found{" in that period" if first or last else ""} in the saved chat log.', False
-    chosen = _rank_excerpts(matches, len(rows))
-    pieces = [(
-        f'Searched the whole saved chat log for: {", ".join(words)}. '
-        f'Best matches first (of {len(matches)} matching messages); [*] marks a message that contains a clue word.'
-    )]
-    shown_reqs, saved, source_lines = set(), [], {}
-    for num, (nearby, idxs) in enumerate(chosen, 1):
-        cnt = len(nearby)
-        found = ', '.join(words[k] for k in sorted(nearby))
-        label = ('all clue words near each other' if cnt == len(words) and len(words) > 1
-                 else f'{cnt} of {len(words)} clue words ({found})' if len(words) > 1 else f'contains {found}')
-        lines = [f'#{num} {label}']
-        for i in idxs:
-            if i not in usable:
-                continue
-            r = rows[i]
-            stamp, cap = _caption(r, usable[i], reader)
-            excerpt = _shorten(r['content'], words)
-            line = f'{"[*] " if i in matches else ""}{cap}{_evidence_prefix(r)}{excerpt}'
-            lines.append(line)
-            mid = r.get('message_id')
-            if (id(r) in source_rows and excerpt == ' '.join(r['content'].split())
-                    and (ver := _user_source_version(r))):
-                source_lines[line] = (mid, ver)
-            rid = r.get('request_id')
-            if rid in shown_reqs or not wrap_result:
-                continue
+
+    source_lines, saved, shown_reqs = {}, [], set()
+
+    def excerpt(i):
+        row = rows[i]
+        stamp, cap = _caption(row, usable[i], reader)
+        preview = _shorten(row['content'], words)
+        line = f'{"[*] " if keyword_search and i in matches else ""}{cap}{_evidence_prefix(row)}{preview}'
+        if keyword_search and id(row) in source_rows and preview == ' '.join(row['content'].split()):
+            if ver := _user_source_version(row):
+                source_lines[line] = (row.get('message_id'), ver)
+        rid = row.get('request_id')
+        if keyword_search and wrap_result and rid not in shown_reqs:
             shown_reqs.add(rid)
             for raw in reversed(web_searches.get(rid, ())):
                 if len(raw.encode('utf-8')) > limit // 2 and (entries := re.split(r'\n(?=\d+\. )', raw)[1:]):
                     raw = '\n'.join([e for e in entries if any(w in e.casefold() for w in folded)] or entries)
-                link = _evidence_prefix(r).strip()
-                saved.append((f'{stamp} {link}' if link else stamp, raw))
-        pieces.append('\n'.join(lines))
+                saved.append((f'{stamp} {_evidence_prefix(row).strip()}'.rstrip(), raw))
+        if not keyword_search and (note := row.get('bookmark_note')):
+            line += f'\n[Your bookmark note] {note}'
+        return line
+
+    if not keyword_search:
+        indexes = list(matches)
+        scope = f'{first or "the start"} to {last or "now"}'
+        if favorites_only:
+            shown = indexes[-BROWSE_MESSAGES:][::-1]
+            head = (f'Your bookmarked messages: showing up to {len(shown)} of {len(indexes)}, newest first. '
+                    'Use message_id to read the exact original.')
+        else:
+            shown = indexes[::max(1, -(-len(indexes) // BROWSE_MESSAGES))]
+            head = (f'Saved chat from {scope}: {len(indexes)} messages, showing {len(shown)} evenly spaced, in order. '
+                    'Search with keywords in the same period for the exact part you need.')
+        return _clip_result('\n'.join([head, *(excerpt(i) for i in shown)]), limit), True
+
+    pieces = [f'Searched the whole saved chat log for: {", ".join(words)}. '
+              f'Best matches first (of {len(matches)} matching messages); [*] marks a message that contains a clue word.']
+    covered = set()
+    # Different clue words in adjacent messages can identify the same episode.
+    nearby = {i: set().union(*(matches.get(j, ()) for j in range(i - NEIGHBOUR_WINDOW, i + NEIGHBOUR_WINDOW + 1)))
+              for i in matches}
+    for i in sorted(matches, key=lambda k: (len(nearby[k]), len(matches[k]), k), reverse=True):
+        if i in covered:
+            continue
+        span = [j for j in range(max(0, i - CONTEXT_EACH_SIDE), min(len(rows), i + CONTEXT_EACH_SIDE + 1))
+                if j in usable and j not in covered]
+        hit = nearby[i]
+        found = ', '.join(words[k] for k in sorted(hit))
+        label = ('all clue words near each other' if len(hit) == len(words) and len(words) > 1
+                 else f'{len(hit)} of {len(words)} clue words ({found})' if len(words) > 1 else f'contains {found}')
+        pieces.append('\n'.join([f'#{len(pieces)} {label}', *(excerpt(j) for j in span)]))
+        covered.update(span)
+        if len(pieces) > MAX_EXCERPTS:
+            break
     if saved:
         saved.sort(key=lambda item: not any(w in item[1].casefold() for w in folded))
         if ev := (_fit_web_evidence(saved, words, wrap_result, limit // 2) or _fit_web_evidence(saved, words, wrap_result, limit)):

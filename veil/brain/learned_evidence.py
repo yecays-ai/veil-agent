@@ -134,25 +134,20 @@ class LearnedEvidence:
                 return dict(result, unavailable=True)
             with closing(connect_readonly(path, timeout=min(1.0, budget.remaining()))) as db:
                 db.execute('BEGIN')
-                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 mid = pointer_id
                 if pointer_kind == 'event':
-                    row = db.execute('SELECT memory_id FROM events WHERE event_id=?', (pointer_id,)).fetchone() if 'events' in tables else None
+                    row = db.execute('SELECT memory_id FROM events WHERE event_id=?', (pointer_id,)).fetchone()
                     if not row:
                         return result
                     mid = row[0]
-                if mid and ('memories' not in tables or not db.execute(
-                        'SELECT 1 FROM memories WHERE id=? AND is_tombstone=0 AND is_deleted=0', (mid,)).fetchone()):
-                    return result
-                if mid and 'delete_requests' in tables and not db.execute(
+                if mid and not db.execute(
                         f"SELECT 1 FROM memories m WHERE m.id=? AND {ACTIVE_MEMORY_SQL}", (mid,)).fetchone():
                     return result
                 result['missing_origin'] = False
-                if {'event_ledger', 'events'} <= tables:
-                    if self._stage_origins(db, pointer_kind, pointer_id, mid, chat_index, budget, result):
-                        return result
-                if mid and 'quotes' in tables:
-                    self._card_origins(db, tables, mid, chat_index, budget, result)
+                if self._stage_origins(db, pointer_kind, pointer_id, mid, chat_index, budget, result):
+                    return result
+                if mid:
+                    self._card_origins(db, mid, chat_index, budget, result)
             return result
         except (sqlite3.Error, OSError, ValueError):
             return {'unavailable': True, 'missing_origin': False, 'infos': {}}
@@ -167,11 +162,9 @@ class LearnedEvidence:
                 result['missing_origin'] = True
 
         owner = 'event_id' if kind == 'event' else 'memory_id'
-        event_payload = bool(db.execute("SELECT 1 FROM pragma_table_info('events') WHERE name='payload_json'").fetchone())
-        fields = 'status,payload_json' if event_payload else 'NULL,NULL'
-        events = db.execute(f"SELECT event_id,{fields} FROM events WHERE {owner}=?", (key,)).fetchall()
+        events = db.execute(f"SELECT event_id,status,payload_json FROM events WHERE {owner}=?", (key,)).fetchall()
         cards = [memory_id] if memory_id and not events else []
-        revisions = chat_revisions(db, [r[0] for r in events], cards=cards, event_payload=event_payload)
+        revisions = chat_revisions(db, [r[0] for r in events], cards=cards)
         for revision in revisions.values():
             for mid in revision['source'].get('message_ids', []):
                 verify(mid, stamp=revision.get('at'))
@@ -192,7 +185,7 @@ class LearnedEvidence:
         return bool(revisions)
 
     @staticmethod
-    def _card_origins(db, tables, mid, chat_index, budget, result):
+    def _card_origins(db, mid, chat_index, budget, result):
         quotes = "SELECT text FROM quotes WHERE memory_id=? AND speaker='user' ORDER BY ord,rowid"
         texts, truncated = set(), False
         for rows in _pages(db, quotes, mid, budget, EVIDENCE_QUOTE_PAGES):
@@ -201,7 +194,7 @@ class LearnedEvidence:
                 break
         else:
             truncated = True
-        if texts and 'sources' in tables:
+        if texts:
             sources = ("SELECT ref FROM sources WHERE memory_id=? AND kind='chat' "
                        "AND (status IS NULL OR status IN ('', 'active', 'verified')) ORDER BY ord,rowid")
             for rows in _pages(db, sources, mid, budget, EVIDENCE_SOURCE_PAGES):
@@ -304,7 +297,7 @@ class LearnedEvidence:
         if goals:
             from veil.autonomy.long_tasks import LongTaskStore
             from veil.system.ledger_recovery import Store
-            tasks = LongTaskStore(Store(self.root.parent), self.root.name, upgrade=False)
+            tasks = LongTaskStore(Store(self.root.parent), self.root.name)
             for key in goals:
                 task = tasks.find(key)
                 if not task or (completing and task['status'] != 'completed'):

@@ -159,9 +159,7 @@ class ToolArgumentTests(unittest.TestCase):
 
 class ChatTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cfg = write_character(self.root, character='user_name = "Lan"\nhistory_rounds = 20')
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)

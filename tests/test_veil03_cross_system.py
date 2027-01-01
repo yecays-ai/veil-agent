@@ -3,6 +3,7 @@
 Runs strictly offline on isolated TemporaryDirectory fixtures with zero paid API calls.
 """
 from __future__ import annotations
+from tests.chat_fixture import record_fixture
 
 from decimal import Decimal
 import json
@@ -120,9 +121,9 @@ class VeilThreeTicketCrossSystemTests(unittest.TestCase):
         budget_a = Budget(self.store)
         mem_a = Memory(cfg_a, self.store, budget_a)
         mem_a.embedder = lambda: None
-        mid = mem_a.created_id(mem_a.call('hold', {
+        mid = record_fixture(mem_a, {
             'title': 'Harbor Evening', 'content': 'Initial harbor note.', 'importance': 8,
-        }))
+        })['memory_id']
         rev = brain_read.memory_revision(mem_a.brain_authority.db_path, mid, full=True)
         mem_a.call('trace_mem', {
             'bucket_id': mid, 'content': f'User curated harbor evening: {secret_fact}.',
@@ -219,7 +220,8 @@ cfg = Character(
 budget = Budget(store)
 mem = Memory(cfg, store, budget)
 mem.embedder = lambda: None
-mid = mem.created_id(mem.call('hold', {{'title': 'LockNote', 'content': 'LOCKED_FACT_CRASH1', 'importance': 8}}))
+from veil.brain.memory_agent import record_memory
+mid = record_memory(mem, {{'title': 'LockNote', 'content': 'LOCKED_FACT_CRASH1', 'importance': 8}}, events=mem.event_memory())['memory_id']
 Sidecar(store, 'role_crash_1').set_locked(mid, True)
 files = tools_agent.FilesystemTools(root, cfg, store)
 (files.workspace / 'target.txt').write_text('before\\n', encoding='utf-8')

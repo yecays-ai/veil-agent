@@ -1,19 +1,19 @@
 """Ticket 363: every explicit save remains distinct, updates rewrite the whole memory,
 merged copies are archived (not deleted), and Lan can lock, restore and see what changed."""
 import sqlite3
+import tempfile
+import unittest
 from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-import tempfile
-import unittest
 from unittest.mock import Mock, patch
 
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.tools.tools_agent import FilesystemTools, mount_tools
 from veil.core.veil_agent import Budget, Character, Store
+from veil.tools.tools_agent import FilesystemTools, mount_tools
 
 
 def memory_character():
@@ -47,7 +47,7 @@ class Fixture(unittest.TestCase):
         """Save one explicit memory."""
         result, state, _ = self.hold(title=title, content=content)
         self.assertEqual(state, '成功', result)
-        return result.split('memory_id: ')[1].split()[0]
+        return result.memory_receipt[0]
 
     def memory_count(self):
         conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
@@ -71,11 +71,12 @@ class NewSaveTests(Fixture):
 
     def test_related_memories_do_not_block_a_new_explicit_save(self):
         key = self.saved('Lamp', 'she showed me the blue lamp on 11-02.')
-        self.assertEqual(self.native.sidecar.get(key)['sources'][0]['via'], 'hold')
+        event_id = self.native.events.event_for_memory(key)
+        self.assertIn('blue lamp', self.native.events.stages(event_id)[0]['text'])
         result, state, summary = self.hold(title='Lamp', content='we talked about the lamp again.')
         self.assertEqual(state, '成功', result)
         self.assertEqual(self.memory_count(), 2)
-        other = result.split('memory_id: ')[1].split()[0]
+        other = result.memory_receipt[0]
         self.assertNotEqual(other, key)
         self.assertFalse(self.native.sidecar.get(other).get('links'))
         self.assertIn(other, {row['id'] for row in self.memory.search_candidates('lamp', 8)})
@@ -86,7 +87,7 @@ class NewSaveTests(Fixture):
         text = 'The blue lamp belongs upstairs.'
         reply, status, _ = self.hold(title='Blue lamp', content=text, why_remembered='original reason')
         self.assertEqual(status, '成功', reply)
-        key = reply.split('memory_id: ')[1].split()[0]
+        key = reply.memory_receipt[0]
         self.assertIn(key, self.tools.invoke('recall', {'query': 'blue lamp'}, None)[0])
         embed = Mock(side_effect=AssertionError('metadata does not need re-embedding'))
         self.memory.embedder = lambda: embed
@@ -97,7 +98,7 @@ class NewSaveTests(Fixture):
         self.assertEqual(card['why_remembered'], 'corrected reason')
         self.assertEqual(card['body'], text)
         version, = self.memory._brain_read(lambda r: r.versions(key))
-        self.assertEqual(version['fields'], ['why_remembered'])
+        self.assertEqual(set(version['fields']), {'why_remembered', f'event:{self.native.events.event_for_memory(key)}'})
         self.assertIn(text, version['old_content'])
         self.assertIn('why_remembered: original reason', version['old_content'])
         embed.assert_not_called()
@@ -130,8 +131,12 @@ class NewSaveTests(Fixture):
 class RewriteTests(Fixture):
     def setUp(self):
         super().setUp()
-        self.a = self.saved('Fog Tide', 'on 11-06 i bet her a week on fog tide.')
-        self.b = self.saved('Fog Tide copy', 'fog tide week, honey and the axe.')
+        from test_brain_writer import seed_memory
+
+        from veil.brain.storage import brain_writer
+        with closing(brain_writer.connect_write(self.memory.brain_authority.db_path)) as db:
+            self.a = seed_memory(db, {'title': 'Fog Tide', 'body': 'on 11-06 i bet her a week on fog tide.'})['memory_id']
+            self.b = seed_memory(db, {'title': 'Fog Tide copy', 'body': 'fog tide week, honey and the axe.'})['memory_id']
         self.tools.invoke('recall', {'query': 'fog'}, None)
 
     def test_archived_merge_target_does_not_hide_the_active_copy(self):

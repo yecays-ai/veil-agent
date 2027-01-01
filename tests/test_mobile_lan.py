@@ -798,7 +798,8 @@ class MobileLanTest(TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(self.request(port, path, body)[0], 200)
                     self.assertEqual(calls[-1], ('POST', path, body))
-            advanced = {'request_parameters': {'role': 'peter', 'values': {'temperature': 0.4}}}
+            advanced = {'role_options': {'role': 'peter', 'model': 'mock', 'previous': {},
+                                         'values': {'temperature': 0.4}}}
             status, _, body = self.request(port, '/api/models', advanced)
             self.assertEqual(status, 200)
             self.assertEqual(calls[-1], ('POST', '/api/models', advanced))

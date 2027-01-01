@@ -4,6 +4,8 @@ import {
   GRID_COLS,
   GRID_ROWS,
   WIDGET_SPAN,
+  rectanglesOverlap,
+  type GridRect,
   type BuiltinAppId,
   type DesktopState,
   type FolderId,
@@ -33,32 +35,11 @@ export function saveDesktopState(state: DesktopState): void {
 
 type Tile = GridItemPosition | WidgetInstance;
 
-function buildOccupancy(state: DesktopState, page: number, exclude?: Tile) {
-  const grid = Array.from({ length: GRID_ROWS }, () => Array<Tile | undefined>(GRID_COLS));
-  for (const widget of state.widgets) {
-    if (widget.page !== page || widget === exclude) continue;
-    const [height, width] = WIDGET_SPAN[widget.size];
-    const start = Math.max(0, widget.col - 1);
-    const end = Math.max(0, widget.col - 1 + width);
-    for (let row = widget.row - 1; row < widget.row - 1 + height; row++) {
-      grid[row]?.fill(widget, start, end);
-    }
-  }
-  for (const icon of state.icons) {
-    if (icon.page !== page || icon === exclude) continue;
-    const row = grid[icon.row - 1];
-    if (row && icon.col >= 1 && icon.col <= GRID_COLS) row[icon.col - 1] = icon;
-  }
-  return grid;
-}
-
-function fits(grid: ReturnType<typeof buildOccupancy>, row: number, col: number, height: number, width: number) {
-  for (let y = row - 1; y < row - 1 + height; y++) {
-    for (let x = col - 1; x < col - 1 + width; x++) {
-      if (grid[y][x]) return false;
-    }
-  }
-  return true;
+function overlappingTile(state: DesktopState, rect: GridRect, exclude?: Tile) {
+  return [...state.widgets, ...state.icons].find(tile => {
+    const [height, width] = "kind" in tile ? WIDGET_SPAN[tile.size] : [1, 1];
+    return tile !== exclude && rectanglesOverlap(rect, { ...tile, height, width });
+  });
 }
 
 // Search each page's grid once. When none fits, the first cell on a fresh page always does.
@@ -67,10 +48,9 @@ function firstSpace(state: DesktopState, firstPage: number, height = 1, width = 
   const candidates = pages.slice(firstPage);
   if (state.pageCount >= PAGE_MAX) candidates.push(...pages.slice(0, firstPage));
   for (const page of candidates) {
-    const grid = buildOccupancy(state, page);
     for (let row = 1; row <= GRID_ROWS - height + 1; row++) {
       for (let col = 1; col <= GRID_COLS - width + 1; col++) {
-        if (fits(grid, row, col, height, width)) return { page, row, col };
+        if (!overlappingTile(state, {page, row, col, height, width})) return { page, row, col };
       }
     }
   }
@@ -104,8 +84,7 @@ export function moveIconToCell(
   const clampedRow = Math.max(1, Math.min(GRID_ROWS, targetRow));
   const clampedCol = Math.max(1, Math.min(GRID_COLS, targetCol));
   const sourceIcon = state.icons.find((i) => i.id === sourceId);
-  const grid = buildOccupancy(state, targetPage, fromDock ? undefined : sourceIcon);
-  const occupant = grid[clampedRow - 1][clampedCol - 1];
+  const occupant = overlappingTile(state, {page: targetPage, row: clampedRow, col: clampedCol, height: 1, width: 1}, fromDock ? undefined : sourceIcon);
   if (occupant && "kind" in occupant) return state;
 
   let nextIcons = state.icons.filter((i) => i.id !== sourceId);
@@ -235,8 +214,7 @@ export function moveWidgetToCell(
   const clampedRow = Math.max(1, Math.min(GRID_ROWS - rSpan + 1, targetRow));
   const clampedCol = Math.max(1, Math.min(GRID_COLS - cSpan + 1, targetCol));
 
-  const grid = buildOccupancy(state, targetPage, widget);
-  if (!fits(grid, clampedRow, clampedCol, rSpan, cSpan)) {
+  if (overlappingTile(state, {page: targetPage, row: clampedRow, col: clampedCol, height: rSpan, width: cSpan}, widget)) {
     return state;
   }
 

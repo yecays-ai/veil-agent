@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Calendar, ChevronRight, Copy, FileText, Gift, Image as ImageIcon, Link2, Search, User, X } from "lucide-react";
-import { copyText, decorateChatMessage, fetchArchive, previewChatText } from "../liveChat";
+import { type ArchivePage, copyText, decorateChatMessage, fetchArchive, previewChatText } from "../liveChat";
 import { useStickerCatalog } from "../stickerCatalog";
 import type { ChatMessage } from "../types/veil";
 import { ArchiveMedia } from "./ChatRichCards";
 import { CalendarMonth, dateKey } from "./CalendarMonth";
-import { errorMessage, useDismiss, VEIL_ACCENT_STYLE } from "./uiPrimitives";
+import { useLatestRequest, useDismiss, VEIL_ACCENT_STYLE } from "./uiPrimitives";
 
 const TABS = [
   ["all", "全部", Search],
@@ -45,12 +45,10 @@ export function ChatSearchModal(props: {
   const [sender, setSender] = useState<"all" | "user" | "assistant">("all");
   const [query, setQuery] = useState("");
   const [day, setDay] = useState(() => dateKey(new Date()));
-  const [page, setPage] = useState<Awaited<ReturnType<typeof fetchArchive>>>();
+  const [page, setPage] = useState<ArchivePage>();
   const { items: rows = [], total = 0, more = false } = page ?? {};
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<ChatMessage | null>(null);
-  const request = useRef(0);
   const loadedKey = useRef("");
   const input = useRef<HTMLInputElement>(null);
 
@@ -59,23 +57,15 @@ export function ChatSearchModal(props: {
   if (sender !== "all") params.set("sender", sender);
   const key = params.toString();
 
-  async function load(append = false) {
-    const generation = ++request.current;
-    setLoading(true);
-    setError("");
-    try {
-      const current = () => generation === request.current;
-      const count = append ? rows.length + 30 : loadedKey.current === key ? Math.max(1, rows.length) : 1;
-      const result = await fetchArchive(new URLSearchParams(key), count, append ? page : undefined, current);
-      if (!current()) return;
-      loadedKey.current = key;
-      setPage(result);
-      setPreview((old) => old ? result.items.find((row) => row.id === old.id) ?? null : null);
-    } catch (e) {
-      if (generation === request.current) setError(errorMessage(e));
-    } finally {
-      if (generation === request.current) setLoading(false);
-    }
+  const { loading, setLoading, load: request, cancel } = useLatestRequest<ArchivePage>(result => {
+    loadedKey.current = key;
+    setPage(result);
+    setPreview(old => old ? result.items.find(row => row.id === old.id) ?? null : null);
+  }, setError);
+
+  function load(append = false) {
+    const count = append ? rows.length + 30 : loadedKey.current === key ? Math.max(1, rows.length) : 1;
+    return request(current => fetchArchive(new URLSearchParams(key), count, append ? page : undefined, current));
   }
 
   useEffect(() => {
@@ -89,7 +79,7 @@ export function ChatSearchModal(props: {
     const timer = setTimeout(() => void load(), query ? 220 : 0);
     return () => {
       clearTimeout(timer);
-      request.current++;
+      cancel();
     };
   }, [open, key, props.revision]);
 

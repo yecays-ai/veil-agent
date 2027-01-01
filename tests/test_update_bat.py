@@ -33,14 +33,18 @@ class UpdateBatTests(unittest.TestCase):
         self.assertIn(command, self.commands)
         self.assertIn(command, (ROOT / 'update-main.cmd').read_text(encoding='utf-8'))
 
+    def test_update_reopens_through_the_desktop_launcher(self):
+        self.assertNotIn('start "" "%EXE%"', self.commands)
+        self.assertIn('call start-desktop.bat', self.commands)
+
     def test_runs_from_a_copy_because_pull_may_rewrite_it(self):
         self.assertIn('--running-copy', self.commands)
         self.assertLess(self.commands.index('update-running.bat'), self.commands.index('git merge'))
 
-    def test_helper_scripts_are_found_from_the_agent_folder_not_the_running_copy(self):
-        # The running copy lives in .local-tmp, so %~dp0 would point there (ticket 170).
-        self.assertNotIn('%~dp0scripts', self.commands)
-        self.assertIn('-File "%CD%\\scripts\\install-nowhere.ps1"', self.commands)
+    def test_installers_run_from_the_agent_folder_after_merge(self):
+        for installer in ('setup.bat', 'setup-desktop.bat'):
+            command = f'call {installer} --update'
+            self.assertLess(self.commands.index('git merge'), self.commands.index(command))
 
     def test_backs_up_before_pulling_and_stops_when_the_backup_fails(self):
         # Ticket 197: a failed backup stops the update before any code changes.

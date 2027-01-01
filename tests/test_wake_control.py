@@ -159,7 +159,7 @@ class WakeControlTests(unittest.TestCase):
         with patch.object(router, '_now', return_value=now), patch.object(
                 router, '_candidates_for_role', return_value=[
                     primary, {'id': 'backup', 'key_set': False}]):
-            router.record_failure('primary', 'timeout', TimeoutError())
+            router.record_failure('primary', 'timeout', TimeoutError(), cfg=self.chat.cfg)
             self.assertFalse(self.controller.due())
             self.assertFalse(self.controller.claim_due())
             self.assertEqual(self.controller._pending_alarms(), [alarm])

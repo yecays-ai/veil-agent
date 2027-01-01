@@ -13,12 +13,12 @@ import subprocess
 import sys
 import threading
 import time
-from types import SimpleNamespace
 
 from veil.core.agent_types import TruncatedToolResult
 from veil.tools.host_files import DEFAULT_MAX_RESULT_BYTES, HOST_FILE_TOOLS, resolve_host_path
 from veil.tools.host_turn import current_subagent_id
 from veil.tools.job_control import MAX_LABEL_CHARS, job_label
+from veil.tools.tool_access import local_tool
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 HOST_COMMAND_TOOL_NAME = 'shell'
@@ -26,26 +26,20 @@ DEFAULT_COMMAND_TIMEOUT = 120
 MAX_COMMAND_TIMEOUT = 600
 MAX_CAPTURE_BYTES = 2 * 1024 * 1024
 
-HOST_COMMAND_TOOL = SimpleNamespace(
-    name=HOST_COMMAND_TOOL_NAME,
-    description=(
-        'Run PowerShell under the current Windows user (Python, Git, tests, etc.). Returns '
-        'output and exit code, or a job ID in background. Unhandled cmdlet errors stop the script. '
-        'Redirect app logs to a file when needed.'
-    ),
-    inputSchema={
-        'type': 'object',
-        'properties': {
-            'background': {'type': 'boolean', 'description': 'Return a job ID. Without timeout, no timer.'},
-            'command': {'type': 'string'},
-            'label': {'type': 'string', 'maxLength': MAX_LABEL_CHARS, 'description': 'Background job name.'},
-            'cwd': {'type': 'string', 'description': 'Absolute or workspace-relative; default workspace.'},
-            'detach': {'type': 'boolean', 'description': 'Keep app/service after success, outside job stops. Default false; timeout, failure or stop still cleans up.'},
-            'timeout': {'type': 'integer', 'minimum': 1, 'description': 'Seconds; foreground defaults to 120, max 600.'},
-        },
-        'required': ['command'],
-        'additionalProperties': False,
+HOST_COMMAND_TOOL = local_tool(
+    HOST_COMMAND_TOOL_NAME,
+    'Run PowerShell under the current Windows user (Python, Git, tests, etc.). Returns '
+    'output and exit code, or a job ID in background. Unhandled cmdlet errors stop the script. '
+    'Redirect app logs to a file when needed.',
+    {
+        'background': {'type': 'boolean', 'description': 'Return a job ID. Without timeout, no timer.'},
+        'command': {'type': 'string'},
+        'label': {'type': 'string', 'maxLength': MAX_LABEL_CHARS, 'description': 'Background job name.'},
+        'cwd': {'type': 'string', 'description': 'Absolute or workspace-relative; default workspace.'},
+        'detach': {'type': 'boolean', 'description': 'Keep app/service after success, outside job stops. Default false; timeout, failure or stop still cleans up.'},
+        'timeout': {'type': 'integer', 'minimum': 1, 'description': 'Seconds; foreground defaults to 120, max 600.'},
     },
+    required=['command'],
 )
 HOST_TOOL_SCHEMAS = (HOST_COMMAND_TOOL, *HOST_FILE_TOOLS)
 

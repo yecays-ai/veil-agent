@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from test_recall_rotation import seed_brain_rows
 
+from tests.chat_fixture import record_fixture
 from veil.brain.memory_agent import Memory, memory_dir
 from veil.brain.memory_native import NativeMemoryTools
 from veil.brain.storage.brain_migrate import migrate_role
@@ -60,8 +61,8 @@ class MemoryTests(unittest.TestCase):
 
     def save(self, content='Fictional memory body', title='Fictional memory'):
         args = {'content': content, 'title': title}
-        text = self.memory.call('hold', args)
-        return self.memory.created_id(text)
+        text = record_fixture(self.memory, args)
+        return text['memory_id']
 
     def _brain_row(self, memory, memory_id):
         with closing(sqlite3.connect(memory.brain_authority.db_path)) as db:
@@ -100,7 +101,7 @@ class MemoryTests(unittest.TestCase):
         path = Path(self.memory.brain_authority.db_path)
         with closing(brain_writer.connect_write(path)) as db, brain_writer._write_tx(db):
             brain_events.upsert_event(db, {'event_id': 'old-event', 'memory_id': key, 'status': 'open',
-                                          'story': 'Original note', 'story_pending': True}, commit=False, ensure=False)
+                                          'story': 'Original note', 'story_pending': True})
         before = path.read_bytes()
         with self.assertRaisesRegex(UserError, '55d371f5'):
             self.open()
@@ -235,9 +236,9 @@ class MemoryTests(unittest.TestCase):
         return (Path(self.temp.name) / 'data/fake/memory/_agent/diagnostics.jsonl').read_text(encoding='utf-8')
 
     def test_failed_memory_tool_diagnostic_omits_arguments_and_memory_body(self):
-        with patch.object(self.memory.brain_authority, 'call', side_effect=RuntimeError('fictional failure')):
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=RuntimeError('fictional failure')):
             with self.assertRaises(RuntimeError):
-                self.memory.call('hold', {'content': 'FICTIONAL_MEMORY_BODY',
+                record_fixture(self.memory, {'content': 'FICTIONAL_MEMORY_BODY',
                                           'query': 'FICTIONAL_QUERY', 'title': 'fictional'})
         row = json.loads(self.diagnostics_text().splitlines()[-1])
         self.assertEqual(row['code'], 'memory_tool_failed')
@@ -306,9 +307,9 @@ class MemoryTests(unittest.TestCase):
             t.join()
         self.assertEqual(sorted(results), [False, True])
 
-    def test_recovered_legacy_reservation_is_settled_once_after_restart(self):
+    def test_recovered_embedding_reservation_is_settled_once_after_restart(self):
         pending = self.budget.reserve_amount('fake', 'fake-chat', Decimal('0.0002'),
-                                             'ombre-model-estimate', estimated_tokens=150)
+                                             'embedding-estimate', estimated_tokens=150)
         self.memory.__exit__(None, None, None)
         reopened = self.open()
         self.assertEqual(self.budget.totals()[2], 0)

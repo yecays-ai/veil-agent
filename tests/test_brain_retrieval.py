@@ -43,7 +43,7 @@ class BrainRetrievalTests(unittest.TestCase):
         self.db = self.root / 'brain.db'
         with closing(sqlite3.connect(self.db)) as connection, connection:
             connection.executescript(veil_brain.SCHEMA)
-            brain_writer.ensure_schema(connection)
+            brain_writer.refresh_digest(connection)
             def vector(first, second=0.0):
                 values = [0.0] * 1024
                 values[0], values[1] = first, second
@@ -93,8 +93,6 @@ class BrainRetrievalTests(unittest.TestCase):
 
     def test_standalone_search_hides_pending_deletions_when_schema_supports_them(self):
         with closing(sqlite3.connect(self.db)) as db, db:
-            for ddl in brain_writer.TABLE_DDLS:
-                db.execute(ddl)
             db.execute("INSERT INTO delete_requests(request_id,memory_id,status) VALUES('a','blue','pending')")
         self.assertNotIn('blue', self.search('blue')[1]['ids'])
         with closing(sqlite3.connect(self.db)) as db, db:

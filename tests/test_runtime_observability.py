@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.request import Request, urlopen
-from urllib.error import HTTPError
 import tempfile
 import unittest
 
@@ -162,16 +161,6 @@ class RuntimeReceiptTests(unittest.TestCase):
         historical_user_receipt(self.store, 'fixture', 'sub-example', 'first',
                                 'executed', 'Historical file inspection.')
         self.assertEqual(list(unresolved_foreground_actions(self.store, 'fixture')), [])
-
-    def test_retired_diagnostic_actions_are_not_routed(self):
-        hub = Hub('Fixture', self.activity, data_root=self.store.root)
-        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store)
-        request = self._start_fixture_http(hub)
-        for path, body in [('links', None), ('handoff', {'id': 'old'}),
-                           ('verify-tool', {'request_id': 'old', 'call_id': 'old'})]:
-            with self.subTest(path=path), self.assertRaises(HTTPError) as error:
-                request('/api/diagnostics/' + path, body)
-            self.assertEqual(error.exception.code, 404)
 
     def test_saved_sticker_does_not_verify_its_unrecorded_caption_or_allow_replay(self):
         from veil.tools.tool_facts import unresolved_autonomous_actions

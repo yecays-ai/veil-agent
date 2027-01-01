@@ -251,15 +251,6 @@ def read_request_key(root, models, provider):
     return (values.get(provider['api_key_env']) or '').strip()
 
 
-def basic_request_update(payload):
-    item = payload.get('request_parameters')
-    if (set(payload) != {'request_parameters'} or not isinstance(item, dict)
-            or set(item) != {'role', 'values'} or item['role'] not in ROLES
-            or not isinstance(item['values'], dict) or set(item['values']) - BASIC_REQUEST_FIELDS):
-        raise SettingsError('高级参数格式无效。')
-    return item['role'], item['values']
-
-
 class ModelSettings:
     def __init__(self, root, character_id, builtins, default_name):
         self.root, self.env_path = Path(root), env_file(Path(root))
@@ -277,8 +268,14 @@ class ModelSettings:
         return self.path.read_bytes() if self.path.exists() else None
 
     def _load(self):
-        self.data = self._clean(self._read())
-        self._source_bytes = self._current_bytes()
+        try:
+            source = self._current_bytes()
+            raw = {} if source is None else json.loads(source.decode('utf-8'))
+        except (OSError, ValueError):
+            raise SettingsError('模型配置 models.json 无法读取或解析；原文件已保留，请修复后重启。') from None
+        if not isinstance(raw, dict):
+            raise SettingsError('模型配置 models.json 顶层必须是对象；原文件已保留。')
+        self.data, self._source_bytes = self._clean(raw), source
 
     def configuration_revision(self):
         return hashlib.sha256(self._source_bytes or b'').hexdigest()
@@ -296,7 +293,6 @@ class ModelSettings:
                 self._recover()
             self._load()
             self.revision += 1
-        return self.public()
 
     def _env_values(self):
         try:
@@ -340,17 +336,6 @@ class ModelSettings:
         except (OSError, ValueError, KeyError, TypeError):
             self.blocked = True
             raise SettingsError('模型设置上次保存未完成且无法自动恢复；已停止模型请求，请检查磁盘权限并保留配置文件。') from None
-
-    def _read(self):
-        try:
-            val = json.loads(self.path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError, UnicodeError):
-            raise SettingsError('模型配置 models.json 无法读取或解析；原文件已保留，请修复后重启。') from None
-        if not isinstance(val, dict):
-            raise SettingsError('模型配置 models.json 顶层必须是对象；原文件已保留。')
-        return val
 
     def _clean(self, raw):
         for field, kind in (('endpoints', list), ('models', list), ('use', dict), ('limits', dict)):
@@ -457,34 +442,40 @@ class ModelSettings:
     def _active_provider(self, data, role):
         return self._provider(data, self._effective_id(data, role)) or {}
 
-    def _store_options(self, data, options, *, previous):
-        profiles, generic = data['route_request_options'], {}
-        data['request_options'] = generic
-        for role in ROLES:
-            cur = options.get(role, {})
-            active = self._active_provider(data, role)
-            if active.get('protocol') == PLAN_PROTOCOL:
-                if set(cur) - {'reasoning_effort'}:
-                    raise SettingsError('ChatGPT 订阅仅支持设置推理强度 reasoning_effort，无法指定输出上限。')
-                cur = {**cur, **previous['request_options'].get(role, {})}
-            if basic := {k: v for k, v in cur.items() if k not in ROUTE_REQUEST_FIELDS}:
-                generic[role] = basic
-            route = _route_key(active)
-            before = self._active_provider(previous, role)
-            scoped = {k: v for k, v in cur.items() if k in ROUTE_REQUEST_FIELDS}
-            if route is None or _route_key(before) != route:
-                old = request_options_for(before, previous, role)
-                if scoped and any(old.get(k) != v for k, v in scoped.items()):
-                    raise SettingsError('请先保存模型选择，再设置该模型的专属请求参数。')
-                continue
-            if scoped or route in profiles.get(role, {}):
-                by = profiles.setdefault(role, {})
-                if scoped:
-                    by[route] = scoped
-                else:
-                    by.pop(route, None)
-                if not by:
-                    profiles.pop(role, None)
+    def _store_options(self, item):
+        if (not isinstance(item, dict) or set(item) != {'role', 'model', 'previous', 'values'} or item['role'] not in ROLES):
+            raise SettingsError('场景参数格式无效。')
+        role = item['role']
+        active = self._active_provider(self.data, role)
+        if item['model'] != self._effective_id(self.data, role) or item['previous'] != request_options_for(active, self.data, role):
+            raise SettingsConflict('该场景的模型或参数已变更，请核对后重试。')
+        values = _validate_options(item['values'])
+        generic = dict(self.data['request_options'])
+        profiles = dict(self.data['route_request_options'])
+        if active.get('protocol') == PLAN_PROTOCOL:
+            if set(values) - {'reasoning_effort'}:
+                raise SettingsError('ChatGPT 订阅仅支持设置推理强度 reasoning_effort，无法指定输出上限。')
+            values.update(generic.get(role, {}))
+        if basic := {k: v for k, v in values.items() if k not in ROUTE_REQUEST_FIELDS}:
+            generic[role] = basic
+        else:
+            generic.pop(role, None)
+        route = _route_key(active)
+        scoped = {k: v for k, v in values.items() if k in ROUTE_REQUEST_FIELDS}
+        if scoped and not route:
+            raise SettingsError('请先保存模型选择，再设置该模型的专属请求参数。')
+        by = dict(profiles.get(role, {}))
+        if scoped:
+            by[route] = scoped
+        else:
+            by.pop(route, None)
+        if by:
+            profiles[role] = by
+        else:
+            profiles.pop(role, None)
+        data = {**self.data, 'request_options': generic, 'route_request_options': profiles}
+        self._save_files(data, {}, [])
+        return self.public()
 
     def _public_options(self, data):
         return {r: o for r in ROLES if (o := request_options_for(self._active_provider(data, r), data, r))}
@@ -748,7 +739,7 @@ class ModelSettings:
             notice = ''
             if choice is None:
                 notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
-            elif not self._key_available(choice[2]):
+            elif not self._key_available(choice[2], env):
                 notice = PLAN_LOGIN if choice[2]['protocol'] == PLAN_PROTOCOL else '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。'
             return {'revision': self.configuration_revision(), 'endpoints': endpoints, 'models': models, 'use': use,
                     'use_explicit': {r: r in self.data['use'] for r in ROLES}, 'migration_notice': notice,
@@ -760,6 +751,8 @@ class ModelSettings:
     def save(self, payload, *, busy=False):
         if not isinstance(payload, dict):
             raise SettingsError('设置格式不对。')
+        if payload.keys() & {'request_options', 'request_parameters', 'use', 'authorized_models'}:
+            raise SettingsError('请刷新设置页，使用当前设置入口。')
         endpoints_in, models_in = payload.get('endpoints') or [], payload.get('models') or []
         if not isinstance(endpoints_in, list) or not isinstance(models_in, list) or len(endpoints_in) > MAX_ENDPOINTS or len(models_in) > MAX_MODELS:
             raise SettingsError('接口或模型太多了。')
@@ -772,6 +765,10 @@ class ModelSettings:
                 raise SettingsConflict('模型配置已更新，请核对后重试。')
             if 'previous_limits' in payload and payload['previous_limits'] != self._public_limits():
                 raise SettingsConflict('预算上限已更新，请重新打开核对后再保存。')
+            if 'role_options' in payload:
+                if set(payload) != {'role_options'}:
+                    raise SettingsError('场景参数格式无效。')
+                return self._store_options(payload['role_options'])
             if 'fallback' in payload:
                 item = payload['fallback']
                 if set(payload) != {'fallback'} or not isinstance(item, dict) or set(item) != {'id', 'enabled'} or not isinstance(item['id'], str) or type(item['enabled']) is not bool:
@@ -781,26 +778,15 @@ class ModelSettings:
                     sel.append(item['id'])
                 elif not item['enabled'] and item['id'] in sel:
                     sel.remove(item['id'])
-                payload = {'authorized_models': sel}
+                data = {**self.data, 'authorized_models': self._authorized_models(self.data, sel)}
+                self._save_files(data, {}, [])
+                return self.public()
             if 'endpoints' in payload or 'models' in payload:
                 endpoints, models, new_keys = self._catalog(endpoints_in, models_in, current=self.data)
             else:
                 endpoints, models, new_keys = self.data['endpoints'], self.data['models'], {}
             limits = self._limits(payload.get('limits') or {}) if 'limits' in payload else dict(self.data['limits'])
-            req_opts = payload.get('request_options', self._public_options(self.data))
-            if 'role_options' in payload:
-                item = payload['role_options']
-                if (set(payload) != {'role_options'} or not isinstance(item, dict)
-                        or set(item) != {'role', 'model', 'previous', 'values'} or item['role'] not in ROLES):
-                    raise SettingsError('场景参数格式无效。')
-                role = item['role']
-                if item['previous'] != req_opts.get(role, {}) or item['model'] != self._effective_id(self.data, role):
-                    raise SettingsConflict('该场景的模型或参数已变更，请核对后重试。')
-                req_opts = {**req_opts, role: item['values']}
-            if 'request_parameters' in payload:
-                role, values = basic_request_update(payload)
-                req_opts = {**req_opts, role: {**{k: v for k, v in req_opts.get(role, {}).items() if k not in BASIC_REQUEST_FIELDS}, **values}}
-            options = self._settings_options({**self.data, **payload, 'request_options': req_opts})
+            options = self._settings_options({**self.data, **payload})
             if busy and (options['builtin_overrides'] != self.data['builtin_overrides']
                          or options['output_limits'] not in (self.data['output_limits'], self.effective_output_limits())):
                 raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
@@ -810,28 +796,20 @@ class ModelSettings:
             for name, key in bkeys.items():
                 new_keys[self.builtins[name]['api_key_env']] = _key(key)
             data = {'endpoints': endpoints, 'models': models, 'use': {}, 'limits': limits, **options,
-                    'request_options': self.data['request_options'],
-                    'route_request_options': {r: dict(p) for r, p in self.data['route_request_options'].items()},
-                    'authorized_models': []}
-            data['authorized_models'] = (self._authorized_models(data, payload.get('authorized_models')) if 'authorized_models' in payload
-                                         else [m for m in self.data['authorized_models'] if self._provider(data, m) is not None])
-            use = payload.get('use') if isinstance(payload.get('use'), dict) else self.data['use']
-            for role in ROLES:
-                mid = use.get(role, self.data['use'].get(role))
-                if role == 'dream' and mid and mid != FOLLOW_CHAT and not self._choice_ok(data, role, mid):
-                    raise SettingsError('请先切换 Dream 模型再移除当前模型。')
-                if not (role in ('autonomy', 'dream') and mid == FOLLOW_CHAT) and self._choice_ok(data, role, mid):
+                    'route_request_options': self.data['route_request_options']}
+            data['authorized_models'] = [m for m in self.data['authorized_models'] if self._provider(data, m) is not None]
+            for role, mid in self.data['use'].items():
+                if self._choice_ok(data, role, mid):
                     data['use'][role] = mid
+                elif role == 'dream':
+                    raise SettingsError('请先切换 Dream 模型再移除当前模型。')
             for role in ROLES:
                 old = self._effective_id(self.data, role)
                 previous = self._active_provider(self.data, role)
                 if (previous.get('billing') == 'subscription'
                         and (self._provider(data, old) is None or previous.get('protocol') == PLAN_PROTOCOL)
-                        and (fallback := self._active_provider(data, role)) and fallback.get('billing') != 'subscription'
-                        and (role not in data['use'] or self._selected(data, role) == self._selected(self.data, role))):
+                        and (fallback := self._active_provider(data, role)) and fallback.get('billing') != 'subscription'):
                     raise SettingsError(f'请先在场景分配中切换{ROLE_LABELS[role]}模型，再删除当前订阅，以免自动切到按量付费接口。')
-            if payload.keys() & {'request_options', 'request_parameters', 'role_options'}:
-                self._store_options(data, options['request_options'], previous=self.data)
             ep_ids = {e['id'] for e in endpoints}
             removed = [e['key_env'] for e in self.data['endpoints'] if e['id'] not in ep_ids and e.get('auth') != PLAN_PROTOCOL]
             self._save_files(data, new_keys, removed)
@@ -875,9 +853,7 @@ class ModelSettings:
                 raise SettingsError('这个模型已经不在列表里了。')
             else:
                 use[role] = model_id
-            data = {**self.data, 'use': use}
-            self._write(data)
-            self._publish(data)
+            self._save_files({**self.data, 'use': use}, {}, [])
             choice = None if clear else self.startup_choice(role)
             return choice or (None, None, None)
 

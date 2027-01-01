@@ -8,11 +8,11 @@ import queue
 import re
 import threading
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from veil import prompts
 from veil.paths import is_reparse_or_link, path_key
-from urllib.parse import unquote, urlsplit
-
+from veil.tools.tool_access import local_tool
 
 MAX_PAGE_BYTES = 5 * 1024 * 1024
 MAX_RESOURCE_REQUESTS = 128
@@ -298,20 +298,15 @@ class LabPreview:
         self.runner = runner or (lambda root, entry, stopped: _playwright_render(root, entry, stopped, legacy_lab_name))
         self._lock = threading.Lock()
         self._used = 0
-        self.tools = [type("Tool", (), {
-            "name": "test_drive",
-            "description": (
-                'Preview a workspace HTML page: screenshot, JavaScript errors and missing '
-                'resources. Isolated from network, files outside the page assets and '
-                'profile; no popups/downloads. Limits: 5 MB/file, 128 requests/20 MB per '
-                'preview, two per turn or wake.'
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {"path": {"type": "string", "description": 'Workspace-relative HTML path.'}},
-                "required": ["path"], "additionalProperties": False,
-            },
-        })()]
+        self.tools = [local_tool(
+            'test_drive',
+            description='Preview a workspace HTML page: screenshot, JavaScript errors and missing '
+            'resources. Isolated from network, files outside the page assets and '
+            'profile; no popups/downloads. Limits: 5 MB/file, 128 requests/20 MB per '
+            'preview, two per turn or wake.',
+            properties={'path': {'type': 'string', 'description': 'Workspace-relative HTML path.'}},
+            required=['path'],
+        )]
 
     def begin_request(self):
         with self._lock:

@@ -117,14 +117,12 @@ def initialize(path):
     conn = sqlite3.connect(str(path), timeout=30)
     try:
         conn.executescript(SCHEMA)
-        brain_writer.ensure_schema(conn)
-        brain_events.ensure_schema(conn)
+        conn.execute("INSERT INTO meta(key,value) VALUES('schema_version', ?)", (str(brain_events.SCHEMA_VERSION),))
         from veil.brain.storage.brain_migrate import MIGRATIONS
         conn.executemany("INSERT INTO meta(key,value) VALUES(?,'1')", ((key,) for key in MIGRATIONS))
         check = conn.execute('PRAGMA quick_check').fetchone()
         if not check or check[0] != 'ok':
             raise BrainDatabaseProblem('新建 brain.db 后完整性检查失败；请从备份恢复。')
-        conn.commit()
         brain_writer.refresh_digest(conn)
     except Exception:
         conn.rollback()
@@ -201,7 +199,7 @@ def _sync_event_metadata(conn, event_id, changes, stamp, panel_edit, *, body_cha
         brain_events.use_current_body(event)
         if panel_edit:
             event['story_source'] = 'panel'
-    return brain_events.upsert_event(conn, event, commit=False, ensure=False)
+    return brain_events.upsert_event(conn, event)
 
 
 def trace_changes(args):
@@ -263,8 +261,8 @@ class BrainAuthority:
         )
 
     @staticmethod
-    def _prepare_write_body(db, name, args, current, replace):
-        if name == 'trace_mem' and args.get('importance') not in (None, 10):
+    def _prepare_write_body(db, args, current, replace):
+        if args.get('importance') not in (None, 10):
             pinned = args.get('pinned')
             if pinned is True or (pinned is None and current and current['pinned']):
                 raise ProjectionLocked('A pinned memory has importance 10. Set pinned=false to lower it.')
@@ -280,7 +278,7 @@ class BrainAuthority:
                 raise AmbiguousMemoryPassage('The passage is not unique. Choose a longer exact passage; nothing was changed.')
             body = live_body.replace(old_s, new_s, 1)
             args = {**args, 'content': body}
-        needs_text = name == 'hold' or replace or (isinstance(body, str) and bool(body))
+        needs_text = replace or (isinstance(body, str) and bool(body))
         if needs_text and (not isinstance(body, str) or not body.strip()):
             raise LocalWriteNotSent('empty memory content')
         skip_embed = (
@@ -319,12 +317,12 @@ class BrainAuthority:
         return row
 
     def _write(self, name, args, embedder, claim, via, if_current):
-        if name not in ('hold', 'trace_mem'):
+        if name != 'trace_mem':
             raise ValueError(f'unsupported authority tool: {name}')
         operation_id, fingerprint, legacy_fp = claim or (None, None, None)
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
         key, old_s, new_s = args.get('bucket_id'), args.get('old_str'), args.get('new_str')
-        replace = name == 'trace_mem' and isinstance(old_s, str) and bool(old_s) and isinstance(new_s, str)
+        replace = isinstance(old_s, str) and bool(old_s) and isinstance(new_s, str)
         vector = snapshot = None
         while True:
             with self._writer() as db:
@@ -345,12 +343,11 @@ class BrainAuthority:
                     raise conflict
                 if vector is None:
                     snapshot = current
-                    args, body, vector = self._prepare_write_body(db, name, args, current, replace)
+                    args, body, vector = self._prepare_write_body(db, args, current, replace)
                 if vector is not None:
                     with brain_writer._write_tx(db):
                         last = db.execute('SELECT coalesce(max(seq),0) FROM write_journal').fetchone()[0] if claim else 0
-                        handler = self._hold if name == 'hold' else self._trace
-                        result, ready, key = handler(db, args, vector, brain_writer.embedding_model_of(embed))
+                        result, ready, key = self._trace(db, args, vector, brain_writer.embedding_model_of(embed))
                         row = self._commit_claimed_write(db, key, result, claim, via, last)
                     break
             vector = brain_writer._vector(body, None, embed)
@@ -381,30 +378,6 @@ class BrainAuthority:
                 )['cursor']
             finally:
                 self._last_pending_retry = now
-
-    def _hold(self, db, args, vector, model):
-        link, pinned = args.get('link_to'), args.get('pinned') is True
-        if link and not db.execute(f'SELECT 1 FROM memories m WHERE m.id=? AND {ACTIVE_MEMORY_SQL}', (link,)).fetchone():
-            raise LocalWriteNotSent('link target no longer available')
-        result = brain_writer.apply_create_memory(
-            db,
-            {
-                'body': args['content'],
-                'title': args.get('title'),
-                'type': args.get('type'),
-                'importance': 10 if pinned else args.get('importance'),
-                'pinned': pinned,
-                'why_remembered': args.get('why_remembered'),
-                'meaning': args.get('meaning'),
-            },
-            vector=vector[0],
-            state=vector[1],
-            embedder_model=model,
-        )
-        key, status = result['memory_id'], result['status']
-        if link and link != key:
-            brain_writer._set_link(db, key, link, present=True)
-        return f'新建→{key}{self._pending_notice(status)}', status == 'saved' and vector[1] == 'ready', key
 
     @staticmethod
     def _pending_notice(status):
@@ -491,8 +464,7 @@ class BrainAuthority:
         keys = [target, *sources]
         if not all(recall_visible(cards.get(k)) for k in keys):
             raise ProjectionLocked('Merge needs active memories. Nothing changed. Search again.')
-        cols = {row[1] for row in conn.execute('PRAGMA table_info(events)')}
-        events = linked_events(conn, keys, 'status', cols=cols, include_retired=True)
+        events = linked_events(conn, keys, 'status', include_retired=True)
         if (any(cards[k]['locked'] or cards[k]['lan_edited'] for k in keys)
                 or any(status in ('closed', 'merged') for _, status in events.values())):
             raise ProjectionLocked('Cannot merge a locked, user-edited, closed or merged memory.')
@@ -537,7 +509,7 @@ class BrainAuthority:
             if event_ref := memory_story(conn, memory_id):
                 event = brain_events.read_rows(conn, 'events', event_ref[0])[0]
                 self._apply_event_merge(conn, event, {key: current[key] for key in sources}, merge_events)
-                brain_events.upsert_event(conn, event, commit=False, ensure=False)
+                brain_events.upsert_event(conn, event)
             else:
                 for src in sources:
                     brain_writer.apply_merge_into(conn, src, memory_id, 'memory merge')
@@ -634,7 +606,6 @@ class BrainAuthority:
             if stale or (if_current and not if_current()):
                 if stage is None:
                     raise ProjectionConflict('source messages changed')
-                brain_events.retire_pending(conn, [stage['stage_id']])
                 return None
             target, live = self._verify_bundle_preconditions(
                 conn, event, stage, memory_id, seen_event, seen_body, body,
@@ -647,9 +618,9 @@ class BrainAuthority:
             if body:
                 event = event.copy()
                 brain_events.use_current_body(event)
-            brain_events.upsert_event(conn, event, commit=False, ensure=False)
+            brain_events.upsert_event(conn, event)
             for item in (*stages, *([stage] if stage is not None else ())):
-                brain_events.upsert_stage(conn, item, commit=False, ensure=False)
+                brain_events.upsert_stage(conn, item)
                 if memory_id:
                     conn.execute(
                         'INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)',
@@ -686,7 +657,7 @@ class BrainAuthority:
                     brain_writer.apply_update_memory(conn, src_id, {'why_remembered': why},
                         operation_reason='合并归档保留记忆原因', archive_raw=True, event_id=old_id)
                 moved = brain_events.relocate_stages(conn, old_id, event_id)
-                brain_events.upsert_event(conn, {**payload, 'status': 'merged', 'merged_from': event_id}, commit=False, ensure=False)
+                brain_events.upsert_event(conn, {**payload, 'status': 'merged', 'merged_from': event_id})
                 brain_events.append_ledger(conn, 'event-op', {'at': brain_writer.now(), 'op': 'merge', 'from': old_id, 'into': event_id, 'stages': moved})
             brain_writer.apply_merge_into(conn, src_id, target_id, 'event merge')
         stages = brain_events.read_rows(conn, 'event-stages', event_id, stage_scope='committed')

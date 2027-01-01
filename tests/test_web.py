@@ -878,6 +878,24 @@ class WebTests(unittest.TestCase):
         self.assertIn('TimeoutError', failure)
         self.assertNotIn('hidden-value', failure)
 
+    def test_offline_calendar_reports_conversion_without_exposing_unrelated_errors(self):
+        from veil.brain.storage.brain_authority import initialize
+
+        role = self.store.root / self.cfg.id
+        initialize(role / 'brain.db')
+        old = role / 'life-records.json'
+        old.write_bytes(b'{"records":[]}')
+        with self.assertLogs(level='WARNING') as logs:
+            self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.assertIn('865e063b', ' '.join(logs.output))
+        status, data = self.call('/api/life')
+        self.assertEqual(status, 500)
+        self.assertIn('865e063b', data['error'])
+        self.assertFalse((role / 'calendar.sqlite3').exists())
+        self.assertEqual(old.read_bytes(), b'{"records":[]}')
+        with patch('veil.life.life_desktop.desktop_records', side_effect=ValueError('private')):
+            self.assertEqual(self.call('/api/life')[1], {'error': '生活记录无法安全读取。'})
+
     def test_life_page_shares_moods_daily_log_and_tells_lan_when_peter_edits_hers(self):
         self.assertEqual(self.call('/api/life')[0], 503)
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)

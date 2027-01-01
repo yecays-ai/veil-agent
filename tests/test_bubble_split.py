@@ -14,9 +14,7 @@ from veil.core.veil_agent import Budget, Chat, Store
 
 class ChatSplitTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.shown = []
         cfg = write_character(root)
         store = Store(root / 'data')

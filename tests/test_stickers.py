@@ -210,9 +210,7 @@ class StickerTests(unittest.TestCase):
 
 class StickerToolTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.library = StickerLibrary(Path(self.tmp.name))
+        self.library = StickerLibrary(Path(self.enterContext(tempfile.TemporaryDirectory())))
         self.library.add_bytes('丑猫', '打人', PNG, create_pack=True)
 
     def test_list_and_save_only_suggest_the_enabled_send_tool(self):

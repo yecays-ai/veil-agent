@@ -16,16 +16,9 @@ import uuid
 from veil.brain.storage import brain_events
 from veil.brain.storage.brain_read import effective_memory_body, header_value, linked_events, raw_markdown, register_stage_reason, stage_reasons, standalone_event
 from veil.brain.storage.primitives import (
-    ACTIVE_MEMORY_SQL, DIGEST_TABLES, MERGED_MEMORY_LIMIT_BYTES, digest_matches, memory_edit_revision, parse_frontmatter, sha256_hex as _sha, split_frontmatter, table_fingerprints,
+    ACTIVE_MEMORY_SQL, DIGEST_TABLES, MERGED_MEMORY_LIMIT_BYTES, memory_edit_revision, parse_frontmatter, sha256_hex as _sha, split_frontmatter, table_fingerprints,
 )
 
-SCHEMA_ADDITIONS = ("ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",)
-TABLE_NAMES = ('tombstones', 'delete_requests', 'write_journal')
-TABLE_DDLS = (
-    'CREATE TABLE IF NOT EXISTS tombstones(memory_id TEXT PRIMARY KEY, deleted_at TEXT, reason_hash TEXT)',
-    'CREATE TABLE IF NOT EXISTS delete_requests(request_id TEXT PRIMARY KEY, memory_id TEXT, reason TEXT, status TEXT, created_at TEXT, raw_json TEXT)',
-    'CREATE TABLE IF NOT EXISTS write_journal(seq INTEGER PRIMARY KEY, time TEXT, operation TEXT, memory_id TEXT, detail_json TEXT, status TEXT)',
-)
 SOURCES_KEPT = 20
 EMBEDDING_MODEL_META = 'embedding_model'
 
@@ -71,42 +64,6 @@ def _write_tx(connection):
 
 def now():
     return time.strftime('%Y-%m-%dT%H:%M:%S%z')
-
-
-def verify_trusted_digest(connection):
-    row = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
-    if not row or not digest_matches(connection, row[0]):
-        raise sqlite3.DatabaseError('Brain migration does not match the trusted fingerprint')
-
-
-def ensure_schema(connection):
-    need_vs = 'vector_state' not in {r[1] for r in connection.execute('PRAGMA table_info(memories)')}
-    present = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if not need_vs and all(n in present for n in TABLE_NAMES):
-        if connection.in_transaction:
-            connection.commit()
-        return
-    if connection.in_transaction:
-        connection.commit()
-    connection.execute('BEGIN IMMEDIATE')
-    try:
-        recorded = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
-        trusted = not recorded or digest_matches(connection, recorded[0])
-        for ddl in TABLE_DDLS:
-            connection.execute(ddl)
-        if not trusted:
-            verify_trusted_digest(connection)
-        if need_vs:
-            connection.execute(SCHEMA_ADDITIONS[0])
-        try:
-            apply_digest(connection)
-        except sqlite3.Error:
-            pass
-        connection.commit()
-    except Exception:
-        if connection.in_transaction:
-            connection.rollback()
-        raise
 
 
 class _TrackedWrite(sqlite3.Connection):
@@ -470,77 +427,55 @@ def confirm_delete_pending(connection, memory_id):
 
 
 def _erase_memory(connection, memory_id, tables):
-    keys = set()
-    if 'events' in tables and 'event_stages' in tables and connection.execute(
-            "SELECT 1 FROM pragma_table_info('event_stages') WHERE name='payload_json'").fetchone():
-        keys = {r[0] for r in connection.execute(
-            "SELECT json_extract(s.payload_json,'$.source_key') FROM event_stages s "
-            "JOIN events e USING(event_id) WHERE e.memory_id=?", (memory_id,))}
-    if 'event_ledger' in tables and 'events' in tables:
-        keys.update(k for k, in connection.execute(
-            "SELECT json_extract(payload_json,'$.source_key') FROM event_ledger WHERE kind='event-revision' "
-            "AND (memory_id=? OR event_id IN (SELECT event_id FROM events WHERE memory_id=?))", (memory_id, memory_id)))
-    if 'event_state' in tables:
-        pending = brain_events.read_state(connection, 'experience-pending')
-        if pending.get('decisions'):
-            pending['decisions'] = [d for d in pending['decisions']
-                                    if memory_id not in (d.get('id'), d.get('continues'))
-                                    and f"{d.get('source_key')}:entry:{d.get('entry_index', 0)}" not in keys]
-            brain_events.write_state(connection, 'experience-pending', pending)
-    for table in ('vectors', 'versions', 'relations', 'sources', 'quotes', 'sidecar_state', 'sidecar_events',
-                  'experience_recoveries', 'memory_activation', 'memory_delivery_events',
-                  'memory_delivery_receipts', 'memory_importance_proposals'):
-        if table in tables:
-            connection.execute(f'DELETE FROM {table} WHERE memory_id=?', (memory_id,))
-    if connection.execute("SELECT 1 FROM pragma_table_info('event_stages') WHERE name='payload_json'").fetchone():
-        connection.execute("UPDATE event_stages SET payload_json=json_remove(payload_json,'$.related_memory_id') "
-                           "WHERE state='pending' AND json_extract(payload_json,'$.related_memory_id')=?", (memory_id,))
-    if 'relations' in tables:
-        connection.execute("DELETE FROM relations WHERE type='continuation' AND target_id=?", (memory_id,))
-    if 'delete_requests' in tables:
-        req_rows = connection.execute(
-            'SELECT request_id,status,created_at FROM delete_requests WHERE memory_id=?',
-            (memory_id,),
-        ).fetchall()
-        for req_id, status, created_at in req_rows:
-            cleaned = json.dumps(
-                {'request_id': req_id, 'memory_id': memory_id, 'reason': '', 'status': status, 'created_at': created_at},
-                ensure_ascii=False, sort_keys=True,
-            )
-            connection.execute('UPDATE delete_requests SET reason=?,raw_json=? WHERE request_id=?', ('', cleaned, req_id))
-    owned = (" AND (kind!='stage-evidence' OR NOT EXISTS (SELECT 1 FROM event_stages s WHERE s.stage_id=event_ledger.stage_id))"
-             if 'event_stages' in tables else '')
-    if 'event_ledger' in tables:
-        connection.execute('DELETE FROM event_ledger WHERE memory_id=?' + owned, (memory_id,))
-    if 'events' in tables:
-        owned_events = {r[0] for r in connection.execute('SELECT event_id FROM events WHERE memory_id=?', (memory_id,))}
-        if 'event_sources' in tables:
-            # Retire a previously cleared shared event only when its final link is removed.
-            owned_events.update(r[0] for r in connection.execute(
-                "SELECT e.event_id FROM events e JOIN event_sources s USING(event_id) "
-                "WHERE e.memory_id IS NULL AND s.memory_id=? AND NOT EXISTS "
-                "(SELECT 1 FROM event_sources t WHERE t.event_id=e.event_id AND t.memory_id!=?)",
-                (memory_id, memory_id)))
-            connection.execute('DELETE FROM event_sources WHERE memory_id=?', (memory_id,))
-        for eid in owned_events:
-            if 'event_ledger' in tables:
-                connection.execute('DELETE FROM event_ledger WHERE event_id=?' + owned, (eid,))
-                if 'event_stages' in tables:
-                    connection.execute(
-                        "DELETE FROM event_ledger WHERE kind='stage-evidence' "
-                        "AND stage_id IN (SELECT stage_id FROM event_stages WHERE event_id=?)",
-                        (eid,),
-                    )
-            if 'event_stages' in tables:
-                connection.execute('DELETE FROM event_stages WHERE event_id=?', (eid,))
-            if 'event_sources' in tables and connection.execute('SELECT 1 FROM event_sources WHERE event_id=?', (eid,)).fetchone():
-                connection.execute('UPDATE events SET memory_id=NULL WHERE event_id=?', (eid,))
-                if connection.execute("SELECT 1 FROM pragma_table_info('events') WHERE name='payload_json'").fetchone():
-                    connection.execute("""UPDATE events SET story=NULL,title=NULL,status='closed',story_source=NULL,
-                        payload_json='{"closed_reason":"owner_deleted"}',sources_json=NULL,source_parts_json=NULL
-                        WHERE event_id=?""", (eid,))
-            else:
-                connection.execute('DELETE FROM events WHERE event_id=?', (eid,))
+    keys = {r[0] for r in connection.execute(
+        "SELECT json_extract(s.payload_json,'$.source_key') FROM event_stages s "
+        "JOIN events e USING(event_id) WHERE e.memory_id=?", (memory_id,))}
+    keys.update(k for k, in connection.execute(
+        "SELECT json_extract(payload_json,'$.source_key') FROM event_ledger WHERE kind='event-revision' "
+        "AND (memory_id=? OR event_id IN (SELECT event_id FROM events WHERE memory_id=?))", (memory_id, memory_id)))
+    pending = brain_events.read_state(connection, 'experience-pending')
+    if pending.get('decisions'):
+        pending['decisions'] = [d for d in pending['decisions']
+                                if memory_id not in (d.get('id'), d.get('continues'))
+                                and f"{d.get('source_key')}:entry:{d.get('entry_index', 0)}" not in keys]
+        brain_events.write_state(connection, 'experience-pending', pending)
+    required = ('vectors', 'versions', 'relations', 'sources', 'quotes', 'sidecar_state', 'sidecar_events')
+    historical = ('experience_recoveries', 'memory_activation', 'memory_delivery_events',
+                  'memory_delivery_receipts', 'memory_importance_proposals')
+    for table in (*required, *(table for table in historical if table in tables)):
+        connection.execute(f'DELETE FROM {table} WHERE memory_id=?', (memory_id,))
+    connection.execute("UPDATE event_stages SET payload_json=json_remove(payload_json,'$.related_memory_id') "
+                       "WHERE state='pending' AND json_extract(payload_json,'$.related_memory_id')=?", (memory_id,))
+    connection.execute("DELETE FROM relations WHERE type='continuation' AND target_id=?", (memory_id,))
+    req_rows = connection.execute(
+        'SELECT request_id,status,created_at FROM delete_requests WHERE memory_id=?', (memory_id,)).fetchall()
+    for req_id, status, created_at in req_rows:
+        cleaned = json.dumps(
+            {'request_id': req_id, 'memory_id': memory_id, 'reason': '', 'status': status, 'created_at': created_at},
+            ensure_ascii=False, sort_keys=True,
+        )
+        connection.execute('UPDATE delete_requests SET reason=?,raw_json=? WHERE request_id=?', ('', cleaned, req_id))
+    owned = " AND (kind!='stage-evidence' OR NOT EXISTS (SELECT 1 FROM event_stages s WHERE s.stage_id=event_ledger.stage_id))"
+    connection.execute('DELETE FROM event_ledger WHERE memory_id=?' + owned, (memory_id,))
+    owned_events = {r[0] for r in connection.execute('SELECT event_id FROM events WHERE memory_id=?', (memory_id,))}
+    # Retire a previously cleared shared event only when its final link is removed.
+    owned_events.update(r[0] for r in connection.execute(
+        "SELECT e.event_id FROM events e JOIN event_sources s USING(event_id) "
+        "WHERE e.memory_id IS NULL AND s.memory_id=? AND NOT EXISTS "
+        "(SELECT 1 FROM event_sources t WHERE t.event_id=e.event_id AND t.memory_id!=?)", (memory_id, memory_id)))
+    connection.execute('DELETE FROM event_sources WHERE memory_id=?', (memory_id,))
+    for eid in owned_events:
+        connection.execute('DELETE FROM event_ledger WHERE event_id=?' + owned, (eid,))
+        connection.execute(
+            "DELETE FROM event_ledger WHERE kind='stage-evidence' "
+            "AND stage_id IN (SELECT stage_id FROM event_stages WHERE event_id=?)", (eid,))
+        connection.execute('DELETE FROM event_stages WHERE event_id=?', (eid,))
+        if connection.execute('SELECT 1 FROM event_sources WHERE event_id=?', (eid,)).fetchone():
+            connection.execute("""UPDATE events SET memory_id=NULL,story=NULL,title=NULL,status='closed',story_source=NULL,
+                payload_json='{"closed_reason":"owner_deleted"}',sources_json=NULL,source_parts_json=NULL
+                WHERE event_id=?""", (eid,))
+        else:
+            connection.execute('DELETE FROM events WHERE event_id=?', (eid,))
     connection.execute('DELETE FROM memories WHERE id=?', (memory_id,))
     return sorted(k for k in keys if isinstance(k, str) and k.startswith('direct:'))
 
@@ -554,7 +489,7 @@ def _purge_library_postings(db, tables):
 def apply_restore_tombstones(path, markers):
     with closing(connect_write(path)) as connection:
         connection.execute('PRAGMA journal_mode=DELETE')
-        ensure_schema(connection)
+
         tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         connection.execute('PRAGMA secure_delete=ON')
         with _write_tx(connection):
@@ -565,7 +500,7 @@ def apply_restore_tombstones(path, markers):
 
 
 def hard_delete(connection, memory_id, reason=''):
-    ensure_schema(connection)
+
     if not connection.execute('SELECT 1 FROM memories WHERE id=?', (memory_id,)).fetchone():
         with _write_tx(connection):
             connection.execute('DELETE FROM delete_requests WHERE request_id=?', ('confirmed:' + memory_id,))
@@ -599,7 +534,7 @@ PENDING_VECTORS = f"FROM memories m WHERE m.vector_state='pending' AND {ACTIVE_M
 
 def retry_pending_vectors(open_db, embedder, *, model='', after=0):
     with open_db() as connection:
-        ensure_schema(connection)
+
         total = connection.execute(f'SELECT count(*) {PENDING_VECTORS}').fetchone()[0]
         model, stored_model = str(model or '').strip() or embedding_model_of(embedder), _meta_model(connection)
         if total and stored_model and model and stored_model != model:
@@ -640,7 +575,7 @@ def retry_pending_vectors(open_db, embedder, *, model='', after=0):
 
 
 def prepare_embedding_reindex(connection, model):
-    ensure_schema(connection)
+
     model = str(model or '').strip()
     if not model:
         raise ValueError('the new embedding model name is required')
@@ -695,8 +630,8 @@ def resolve_or_promote_target(db, target_id):
     if not (seed := standalone_event(db, target_id)):
         return None
     event, stage, _ = seed
-    brain_events.upsert_event(db, event, commit=False, ensure=False)
-    brain_events.upsert_stage(db, stage, commit=False, ensure=False)
+    brain_events.upsert_event(db, event)
+    brain_events.upsert_stage(db, stage)
     db.execute('INSERT OR IGNORE INTO event_sources(event_id,ord,memory_id,part) VALUES(?,?,?,?)',
                (event['event_id'], 0, target_id, 'projection'))
     return event

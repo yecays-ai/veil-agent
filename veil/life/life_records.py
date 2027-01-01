@@ -5,7 +5,6 @@ import re
 import secrets
 from datetime import date as calendar_date
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 
 from emoji import is_emoji as valid_emoji
 
@@ -29,46 +28,40 @@ from veil.life.calendar_db import (
     save_reminder,
     save_undo,
 )
-from veil.life.calendar_import import migrate_calendar
+from veil.tools.tool_access import local_tool
 
 READ_ACTIONS = ('list', 'history')
-LIFE_TOOL = SimpleNamespace(
-    name='life_record',
-    description=(
-        'Create: kind + title. Dates YYYY-MM-DD. Events: date range, alerts with HH:MM + remind=true. '
-        'Notes daily/weekly, plans for goals, deadlines without alerts. List/history(id): offset/limit. '
-        'Read before edit or pass expected_revision. Delete only yours. Sticky: reply(id,content), delete_reply(id,reply_id). '
-        'Period read-only. Empty emoji clears mood. Omit occurrence_day for the due check, or use YYYY-MM-DD '
-        '(yesterday: weekly, daily before 06:00). snoozed_until needs timezone.'
-    ),
-    inputSchema={
-        'type': 'object',
-        'additionalProperties': False,
-        'properties': {
-            'action': {'type': 'string', 'enum': [*READ_ACTIONS, 'create', 'update', 'delete', 'mood', 'reply', 'delete_reply', 'followup']},
-            'id': {'type': 'string'},
-            'expected_revision': {'type': 'integer'},
-            'occurrence_day': {'type': 'string'},
-            'offset': {'type': 'integer'},
-            'limit': {'type': 'integer'},
-            'reply_id': {'type': 'string'},
-            'kind': {'type': 'string', 'enum': ['event', 'note', 'plan', 'sticky', 'period', 'deadline']},
-            'repeat': {'type': 'string', 'enum': ['none', 'daily', 'weekly']},
-            'title': {'type': 'string'},
-            'content': {'type': 'string'},
-            'time': {'type': 'string'},
-            'date': {'type': 'string'},
-            'date_from': {'type': 'string'},
-            'date_to': {'type': 'string'},
-            'emoji': {'type': 'string'},
-            'state': {'type': 'string', 'enum': ['active', 'completed', 'paused', 'cancelled']},
-            'followup_status': {'type': 'string', 'enum': ['reminded', 'snoozed', 'completed', 'cancelled', 'active']},
-            'snoozed_until': {'type': 'string'},
-            'remind': {'type': 'boolean'},
-            'remind_before': {'type': 'integer', 'enum': [0, 15, 30]},
-        },
-        'required': ['action'],
+LIFE_TOOL = local_tool(
+    'life_record',
+    description='Create: kind + title. Dates YYYY-MM-DD. Events: date range, alerts with HH:MM + remind=true. '
+    'Notes daily/weekly, plans for goals, deadlines without alerts. List/history(id): offset/limit. '
+    'Read before edit or pass expected_revision. Delete only yours. Sticky: reply(id,content), delete_reply(id,reply_id). '
+    'Period read-only. Empty emoji clears mood. Omit occurrence_day for the due check, or use YYYY-MM-DD '
+    '(yesterday: weekly, daily before 06:00). snoozed_until needs timezone.',
+    properties={
+        'action': {'type': 'string', 'enum': [*READ_ACTIONS, 'create', 'update', 'delete', 'mood', 'reply', 'delete_reply', 'followup']},
+        'id': {'type': 'string'},
+        'expected_revision': {'type': 'integer'},
+        'occurrence_day': {'type': 'string'},
+        'offset': {'type': 'integer'},
+        'limit': {'type': 'integer'},
+        'reply_id': {'type': 'string'},
+        'kind': {'type': 'string', 'enum': ['event', 'note', 'plan', 'sticky', 'period', 'deadline']},
+        'repeat': {'type': 'string', 'enum': ['none', 'daily', 'weekly']},
+        'title': {'type': 'string'},
+        'content': {'type': 'string'},
+        'time': {'type': 'string'},
+        'date': {'type': 'string'},
+        'date_from': {'type': 'string'},
+        'date_to': {'type': 'string'},
+        'emoji': {'type': 'string'},
+        'state': {'type': 'string', 'enum': ['active', 'completed', 'paused', 'cancelled']},
+        'followup_status': {'type': 'string', 'enum': ['reminded', 'snoozed', 'completed', 'cancelled', 'active']},
+        'snoozed_until': {'type': 'string'},
+        'remind': {'type': 'boolean'},
+        'remind_before': {'type': 'integer', 'enum': [0, 15, 30]},
     },
+    required=['action'],
 )
 
 
@@ -184,7 +177,7 @@ def _event_summary(row, *, details=False):
 
 class LifeRecords(CalendarDB):
     def __init__(self, store, character_id, cfg=None):
-        super().__init__(store, character_id, migrate_calendar)
+        super().__init__(store, character_id)
         self.cfg = cfg
         self.on_lan_record_changed = None
 

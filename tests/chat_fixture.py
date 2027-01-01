@@ -17,6 +17,20 @@ TINY_PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADEl
 TINY_GIF = base64.b64decode('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7')
 
 
+def save_role_options(settings, role, values):
+    previous = settings.public()['request_options'].get(role, {})
+    return settings.save({'role_options': {'role': role, 'model': settings.primary_id(role),
+                                           'previous': previous, 'values': values}})
+
+
+def save_fallbacks(settings, ids):
+    for mid in settings.public()['authorized_models']:
+        if mid not in ids:
+            settings.save({'fallback': {'id': mid, 'enabled': False}})
+    for mid in ids:
+        settings.save({'fallback': {'id': mid, 'enabled': True}})
+
+
 def write_character(root, *, role='test', input_tokens=6000, output_tokens=50, character='', config='',
                     persona='Fictional test persona', name=None, model='fake-model', api_key_env='FAKE_KEY'):
     folder = root / 'characters' / role
@@ -84,3 +98,9 @@ def _tool_message(*calls):
 
 def _text_message(text):
     return _ModelMessage(content=text, tool_calls=None, reasoning_content='')
+
+
+def record_fixture(memory, fields):
+    """Exercise the current event writer, not the retired standalone hold path."""
+    from veil.brain.memory_agent import record_memory
+    return record_memory(memory, fields, events=memory.event_memory())

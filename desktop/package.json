@@ -10,7 +10,7 @@
     "prestart": "npm run build:frontend",
     "build:frontend": "node package-desktop.cjs --frontend-only",
     "test": "node --test tests/*.test.cjs",
-    "test:windows": "electron tests/react-smoke.cjs && electron tests/react-chat-flows.cjs && electron tests/react-chat-pet.cjs && electron tests/react-phone-appearance.cjs",
+    "test:windows": "node tests/windows.cjs",
     "package": "node package-desktop.cjs"
   },
   "devDependencies": {
@@ -19,6 +19,9 @@
     "esbuild": "0.28.2"
   },
   "overrides": {
-    "plist": "5.0.1"
+    "plist": "5.0.1",
+    "@electron/asar": {
+      "glob": "15.0.20"
+    }
   }
 }

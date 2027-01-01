@@ -2,21 +2,19 @@
 from __future__ import annotations
 
 import hashlib
-import logging
 import re
 import uuid
 from datetime import datetime, timedelta
 
 from veil.brain.content_safety import redact_event_evidence_text
 from veil.brain.event_changes import (
-    close_event_tx, recover_stage_owner, regroup_stages,
-    repair_duplicate_events, replace_stage, withdraw_chat_drafts,
+    close_event_tx, regroup_stages, replace_stage, withdraw_chat_drafts,
 )
 from veil.brain.experience_memory import chat_source_guard, stale_chat_drafts, visible_chat
 from veil.brain.learned_evidence import LearnedEvidence, current_chat_evidence
 from veil.brain.memory_tool_protocol import MemoryToolResult, is_memory_tool_record
 from veil.brain.storage import brain_events, brain_read
-from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
+from veil.brain.storage.brain_authority import ProjectionLocked
 from veil.brain.storage.brain_lock import event_write_lock
 from veil.brain.storage.brain_read import BrainRead, effective_memory_body, linked_events
 from veil.brain.storage.primitives import (
@@ -140,9 +138,6 @@ class EventMemory:
         with BrainRead(self.db_path) as reader:
             events = linked_events(reader.connection, memory_ids, include_retired=include_retired)
             return {mid: event[0] for mid, event in events.items()}
-
-    def pending_stages(self):
-        return self.read_events('event-stages', stage_scope='unfinished')
 
     def stages(self, event_id=None):
         return brain_events.ordered_stages(self.read_events('event-stages', event_id, stage_scope='committed'))
@@ -463,51 +458,3 @@ class EventMemory:
             return changed
 
         return self.memory.brain_authority.write_event_rows(retire)
-
-    # --- Deterministic zero-LLM startup recovery for interrupted legacy writes ---
-    def _replay_pending_stages(self):
-        authority, fixed = self.memory.brain_authority, 0
-        pending = sorted(self.read_events('event-stages', stage_scope='runnable'),
-                         key=lambda r: str(r.get('saved_at') or r.get('at') or ''))
-        chosen, older = {}, []
-        for stage in pending:
-            key = ('source', stage['source_key']) if stage.get('source_key') else ('stage', stage.get('stage_id'))
-            if key in chosen:
-                older.append(chosen[key]['stage_id'])
-            chosen[key] = stage
-        if older:
-            authority.write_event_rows(lambda db: brain_events.retire_pending(db, older))
-        for draft in chosen.values():
-            if not isinstance(draft.get('event_row'), dict):
-                continue
-            try:
-                with BrainRead(self.db_path) as reader:
-                    reader.connection.execute('BEGIN')
-                    owner, current, committed = recover_stage_owner(reader.connection, draft)
-                state, before = self._projection(owner)
-                if state:
-                    continue
-                stage = {k: v for k, v in draft.items() if k not in ('event_row', 'direct_entry', 'source_versions')}
-                stage['event_id'] = owner['event_id']
-                stage['state'] = 'committed'
-                legacy_ids = (stage.get('source') or {}).get('message_ids') or ()
-                guard = chat_source_guard(self.memory, draft.get('source_versions'), message_ids=legacy_ids, saved_at=stage.get('saved_at'))
-                stage['saved_at'] = stage.get('saved_at') or stage.get('at') or datetime.now().astimezone().isoformat()
-                event = {k: v for k, v in owner.items() if k not in ('importance', 'pinned')}
-                res = self._save_stage(event, current, before, committed, stage, stage.get('source'), guard,
-                                       importance=draft['event_row'].get('importance'), pinned=draft['event_row'].get('pinned'))
-                fixed += res is not None
-            except (ProjectionLocked, ProjectionConflict):
-                continue
-            except Exception as exc:
-                logging.getLogger(__name__).warning('Pending stage recovery skipped (%s)', type(exc).__name__)
-        return fixed
-
-    @_serialized
-    def recover_interrupted(self):
-        with BrainRead(self.db_path) as reader:
-            if not brain_events.has_pending_recovery(reader.connection):
-                return 0
-        fixed = self._replay_pending_stages()
-        fixed += self.memory.brain_authority.write_event_rows(repair_duplicate_events)
-        return fixed

@@ -10,11 +10,11 @@ import {
   MemoryViewHeader,
   normalizeLF,
   surface,
-  useLatestSeq,
   useMemoryDraftGuard,
   useMemoryRead,
   VeilSelect,
 } from "./MemoryUi";
+import { useLatestRequest } from "./uiPrimitives";
 import { HealthArchive } from "./HealthArchive";
 import { MemoryEventsPanel } from "./MemoryEventsPanel";
 import { MemoryCognitionPanel } from "./MemoryCognitionPanel";
@@ -87,9 +87,15 @@ export function MemoryVaultView({
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [raw, setRaw] = useState("");
-  const [rawLoading, setRawLoading] = useState(false);
+  const { load: loadRaw, loading: rawLoading, cancel: cancelRaw } = useLatestRequest<string | null>(
+    text => setRaw(text || "（空文件）"), setRaw, errorText,
+  );
   const originalDraft = useRef(draft);
-  const detailSeq = useLatestSeq();
+  const { sequence: detailSeq, load: loadDetail, cancel: cancelDetail } = useLatestRequest<Memory | undefined>(memory => {
+    if (!memory) throw Error("找不到这条记忆");
+    setSelected(memory);
+    setConflict(false);
+  }, setError, errorText);
   const busy = pendingAction !== null;
 
   const { loading, reload } = useMemoryRead(
@@ -111,17 +117,17 @@ export function MemoryVaultView({
   useMemoryDraftGuard(pendingAction !== null && pendingAction !== "versions", dirty, DRAFT_PROMPT);
 
   const checkDraft = () => !dirty || window.confirm(DRAFT_PROMPT);
-  const clearDetail = () => {
-    detailSeq.current++;
-    setSelected(null);
-    setEditing(false);
+  const resetDetail = (memory: Memory | null = null) => {
+    cancelDetail();
+    setSelected(memory);
+    if (!memory) setEditing(false);
     setVersions(null);
     setRaw("");
-    setRawLoading(false);
+    cancelRaw();
   };
   const changeList = (update?: () => void) => {
     if (!checkDraft()) return;
-    clearDetail();
+    resetDetail();
     update?.();
   };
   const readMemory = async (id: string) => (await api<{ items: Memory[] }>("/api/memory/library?" + new URLSearchParams({ id }))).items?.[0];
@@ -131,48 +137,18 @@ export function MemoryVaultView({
     content: normalizeLF(m.body_exact ?? m.body),
   });
 
-  async function readRaw(id: string) {
-    const seq = detailSeq.current;
-    setRawLoading(true);
-    setRaw("");
-    try {
-      const text = await readMemoryRaw(id, () => seq === detailSeq.current);
-      if (text !== null) setRaw(text || "（空文件）");
-    } catch (e) {
-      if (seq === detailSeq.current) setRaw(errorText(e));
-    } finally {
-      if (seq === detailSeq.current) setRawLoading(false);
-    }
-  }
-
-  async function openMemory(id: string) {
+  function openMemory(id: string) {
     if (!checkDraft()) return;
-    clearDetail();
-    const seq = detailSeq.current;
-    setError("");
+    resetDetail();
     setMessage("");
-    try {
-      const memory = await readMemory(id);
-      if (seq !== detailSeq.current) return;
-      if (!memory) throw Error("找不到这条记忆");
-      setSelected(memory);
-      setEditing(false);
-      setConflict(false);
-    } catch (e) {
-      if (seq === detailSeq.current) setError(errorText(e));
-    }
+    return loadDetail(() => readMemory(id));
   }
 
   async function refreshSelected(id: string, seq = detailSeq.current) {
     const memory = await readMemory(id);
     if (seq !== detailSeq.current) return false;
-    if (!memory) { clearDetail(); return false; }
-    detailSeq.current++;
-    setSelected(memory);
-    setVersions(null);
-    setRaw("");
-    setRawLoading(false);
-    return true;
+    resetDetail(memory ?? null);
+    return !!memory;
   }
 
   function beginEdit() {
@@ -198,7 +174,7 @@ export function MemoryVaultView({
       if (action !== "versions") reload();
       if (seq !== detailSeq.current) return;
       if (action === "versions") return setVersions(out.versions || []);
-      if (action === "delete") clearDetail();
+      if (action === "delete") resetDetail();
       else {
         if (action === "edit") setEditing(false);
         if (await refreshSelected(selected.memory_id, seq)) setMessage(out.message || "已更新");
@@ -215,7 +191,7 @@ export function MemoryVaultView({
   useLayoutEffect(() => {
     if (actualTab !== "events") setInitialStoryId("");
     if (actualTab !== "memories") {
-      clearDetail();
+      resetDetail();
       setMessage("");
       setError("");
     }
@@ -457,7 +433,7 @@ export function MemoryVaultView({
                       <details
                         key={selected.memory_id + (selected.edit_revision || selected.sha256 || "")}
                         className="mt-4 text-xs"
-                        onToggle={(e) => { if (e.currentTarget.open && !raw && !rawLoading) void readRaw(selected.memory_id); }}
+                        onToggle={(e) => { if (e.currentTarget.open && !raw && !rawLoading) void loadRaw(current => readMemoryRaw(selected.memory_id, current)); }}
                       >
                         <summary className="cursor-pointer">原始文件与来源</summary>
                         {selected.source_channel && (

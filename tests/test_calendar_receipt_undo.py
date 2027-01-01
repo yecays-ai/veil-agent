@@ -114,26 +114,15 @@ class CalendarReceiptUndoTests(unittest.TestCase):
         self.assertEqual([h['title'] for h in restored['history']], ['Initial', *map(str, range(49))])
         self.assertEqual(restored, dict(row, revision=row['revision'] + 2))
 
-    def test_failed_import_never_publishes_partial_calendar(self):
-        root = self.records.path.parent
-        root.mkdir(exist_ok=True)
-        (root / 'life-records.json').write_text(json.dumps({'records': [{'id': 'kept', 'kind': 'note', 'updated_at': '2026-11-25T09:00:00+08:00'}]}))
-        path = root / 'life-daily-checks.jsonl'
-        path.write_text('{"started":"2026-01-01"}\n\n{')
-        with self.assertLogs(level='ERROR') as logs, self.assertRaises(ValueError):
-            stored_records(self.records)
-        self.assertIn('life-daily-checks.jsonl line 3', logs.output[0])
-        path.write_text('')
-        self.assertEqual([r['id'] for r in stored_records(self.records)], ['kept'])
-        self.assertEqual(len(list(root.glob('calendar-backup-*'))), 2)
+    def test_migrated_reply_ids_survive_withdrawal(self):
+        from veil.life.calendar_db import save_record
 
-    def test_old_reply_ids_are_persisted_once_and_survive_withdrawal(self):
-        root = self.records.path.parent
-        root.mkdir(exist_ok=True)
         stamp = '2026-11-25T09:00:00+08:00'
         row = dict(id='s', kind='sticky', updated_at=stamp, content='Keep', date=stamp[:10],
-                   replies=[dict(at=stamp, content='First'), dict(at=stamp, content='Second')])
-        (root / 'life-records.json').write_text(json.dumps({'records': [row]}))
+                   revision=0, replies=[dict(id=f'legacy-{i}', at=stamp, content=text)
+                                        for i, text in enumerate(('First', 'Second'))])
+        with self.records.transaction() as db:
+            save_record(db, row)
         self.records.delete_sticky_reply('s', 'legacy-0')
         reopened = LifeRecords(self.store, 'peter')
         saved, = stored_records(reopened)
@@ -141,19 +130,20 @@ class CalendarReceiptUndoTests(unittest.TestCase):
         self.assertEqual([r['id'] for r in reopened.visible_sticky_replies(saved)], ['legacy-1'])
         self.assertEqual(saved['revision'], 1)
 
-    def test_import_does_not_rearm_a_delivered_reminder_or_restore_old_shape_on_undo(self):
-        root = self.records.path.parent
-        root.mkdir(exist_ok=True)
+    def test_undo_does_not_rearm_a_delivered_reminder(self):
+        from datetime import datetime
+
+        from veil.life.calendar_db import save_record, save_reminder, save_undo
+
         stamp = '2026-11-25T09:00:00+08:00'
         original = dict(id='e', kind='event', updated_at=stamp, title='Original', state='active',
-                        date=stamp[:10], time='10:00', remind=True, history=[], auto_recorded=True)
+                        date=stamp[:10], time='10:00', remind=True, history=[], revision=0, reminder_revision=stamp)
         edited = dict(original, title='Renamed', reminder_revision=stamp, updated_at='2026-11-25T09:30:00+08:00')
-        (root / 'life-records.json').write_text(json.dumps({'records': [edited]}))
-        (root / 'calendar-reminders.jsonl').write_text(json.dumps(dict(id='e', revision=stamp, status='processed')))
         token = 'e' * 24
-        from datetime import datetime
-        (root / 'calendar-agreements.jsonl').write_text(json.dumps(dict(
-            undo_id=token, at=datetime.now().astimezone().isoformat(), before=original, after=edited)))
+        with self.records.transaction() as db:
+            save_record(db, edited)
+            save_reminder(db, dict(id='e', schedule_revision=stamp, status='processed'))
+            save_undo(db, token, original, edited, datetime.now().astimezone().isoformat())
         self.assertIsNone(self.records.claim_due_reminder(datetime.fromisoformat('2026-11-25T10:01:00+08:00')))
         restored = self.records.undo_auto(token)
         self.assertEqual((restored['revision'], restored['reminder_revision']), (1, stamp))

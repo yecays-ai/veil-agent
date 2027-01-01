@@ -37,7 +37,7 @@ class DependencyLockTests(unittest.TestCase):
         self.assertIn("-m playwright install chromium", setup)
         self.assertIn("requirements.lock.txt", workflow)
         update = (ROOT / "update.bat").read_text(encoding="utf-8")
-        self.assertIn("-m playwright install chromium", update)
+        self.assertIn("call setup.bat --update", update)
         self.assertIn("(3, 11) <= sys.version_info[:2] < (3, 13)", setup)
 
 if __name__ == "__main__":

@@ -1,7 +1,61 @@
+import { useEffect, useRef, useState } from "react";
+import { api } from "../liveChat";
+import { errorMessage } from "./uiPrimitives";
 import type { ChatMessage } from "../types/veil";
 import { dayDifference, today } from "./CalendarMonth";
 
 export { dayDifference, today };
+
+export function useLifeCalendar({ revision, epoch, scope = "" }: Pick<Props, "revision" | "epoch"> & { scope?: string }) {
+  const widget = !scope;
+  const [clock, setClock] = useState(Date.now);
+  const [data, setData] = useState<Life | null>(null);
+  const [day, setDay] = useState(today);
+  const [loadError, setLoadError] = useState("");
+  const view = useRef({ epoch, scope });
+  const latest = useRef(0);
+
+  async function reload(failure?: string) {
+    const version = ++latest.current;
+    const query = view.current.scope;
+    const requestedDay = today();
+    try {
+      const incoming = await api<Life>(query ? `/api/life?${query}` : "/api/life");
+      if (version !== latest.current) return;
+      setData(incoming);
+      setDay(requestedDay);
+      if (widget) setClock(Date.now());
+      setLoadError("");
+    } catch (e) {
+      if (version === latest.current) setLoadError(failure ?? (query ? errorMessage(e) : "待办未同步"));
+    }
+  }
+
+  useEffect(() => {
+    const switched = view.current.epoch !== epoch || view.current.scope !== scope;
+    view.current = { epoch, scope };
+    // Home revisions are local refresh signals, not server life_revision values.
+    if (widget || switched || !data || data.life_revision !== revision) void reload();
+  }, [revision, epoch, scope]);
+
+  useEffect(() => {
+    let previous = today();
+    const checkDay = () => {
+      const next = today();
+      if (next !== previous) { previous = next; void reload(); }
+      if (widget) setClock(Date.now());
+    };
+    const timer = window.setInterval(checkDay, 15000);
+    document.addEventListener("visibilitychange", checkDay);
+    return () => {
+      ++latest.current;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", checkDay);
+    };
+  }, [widget]);
+  return { data, day, clock, reload, loadError, setLoadError };
+}
+
 export type Kind = "event" | "note" | "plan" | "deadline" | "sticky";
 export type OwnerFilter = "all" | "user" | "character";
 export type Row = {

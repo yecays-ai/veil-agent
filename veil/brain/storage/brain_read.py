@@ -17,7 +17,7 @@ import sqlite3
 
 from veil.brain.content_safety import contains_secret, redact_event_evidence_text
 from veil.brain.storage.brain_events import (
-    CHAT_STAGES, STAGE_EVIDENCE, chat_revisions, event_columns, read_event, read_ledger, stage_summary,
+    CHAT_STAGES, STAGE_EVIDENCE, chat_revisions, read_event, read_ledger, stage_summary,
 )
 from veil.brain.storage.primitives import (
     ACTIVE_MEMORY_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time,
@@ -67,25 +67,20 @@ def raw_markdown(row):
     return stored.decode('utf-8') + body
 
 
-def event_choice_sql(db, fields, condition, *, cols=None, include_retired=False):
-    event = event_columns(cols)
-    has_payload = cols is None or 'payload_json' in cols
-    reason = "json_extract(payload_json,'$.closed_reason')" if has_payload else 'NULL'
-    active = current_event_sql(event('status'), reason)
-    if has_payload:
-        active = f"CASE WHEN json_valid(payload_json) THEN ({active}) ELSE 0 END"
+def event_choice_sql(fields, condition, *, include_retired=False):
+    active = current_event_sql('status', "json_extract(payload_json,'$.closed_reason')")
+    active = f"CASE WHEN json_valid(payload_json) THEN ({active}) ELSE 0 END"
     order = f"({active}) DESC," if include_retired else ''
-    return (f"SELECT {','.join(event(k) for k in fields)} FROM events WHERE {condition}"
+    return (f"SELECT {','.join(fields)} FROM events WHERE {condition}"
             + ('' if include_retired else f" AND ({active})")
-            + f" ORDER BY {order}julianday({event('last_at')}) DESC,event_id")
+            + f" ORDER BY {order}julianday(last_at) DESC,event_id")
 
 
-def linked_events(db, ids=None, *fields, cols=None, include_retired=False):
+def linked_events(db, ids=None, *fields, include_retired=False):
     condition, args = ('memory_id IS NOT NULL', ()) if ids is None else (
         'memory_id IN (SELECT value FROM json_each(?))', (json.dumps(list(ids)),))
     result = {}
-    sql = event_choice_sql(db, ('memory_id', 'event_id', *fields), condition,
-                           cols=cols, include_retired=include_retired)
+    sql = event_choice_sql(('memory_id', 'event_id', *fields), condition, include_retired=include_retired)
     for row in db.execute(sql, args):
         result.setdefault(row[0], row[1:])
     return result
@@ -96,12 +91,7 @@ def resolved_event_body(body, story, *, archived=False):
 
 
 def memory_story(connection, memory_id):
-    try:
-        return linked_events(connection, (memory_id,), 'story').get(memory_id)
-    except sqlite3.OperationalError as exc:
-        if not str(exc).startswith(('no such column:', 'no such table:')):
-            raise
-        return None
+    return linked_events(connection, (memory_id,), 'story').get(memory_id)
 
 
 def standalone_origin(db, mid, body):
@@ -117,7 +107,7 @@ def standalone_origin(db, mid, body):
 
 
 def event_bodies(db, ids):
-    return linked_events(db, ids, 'story') if ids and {'story'} <= {r[1] for r in db.execute("PRAGMA table_info(events)")} else {}
+    return linked_events(db, ids, 'story') if ids else {}
 
 
 def effective_memory_body(connection, memory_id, body, *, archived=False):
@@ -130,18 +120,14 @@ def effective_memory_body(connection, memory_id, body, *, archived=False):
 def stage_reasons(connection, event_ids):
     if not event_ids:
         return {}
-    why = stage_reason_sql(connection, 'p.value')
+    why = stage_reason_sql('p.value')
     return {eid: val for eid, val in connection.execute(f'SELECT p.value,{why} FROM json_each(?) p', (json.dumps(list(event_ids)),)) if val}
 
 
-def stage_reason_sql(connection, event_id):
-    if not {'state', 'ord', 'payload_json'} <= {r[1] for r in connection.execute('PRAGMA table_info(event_stages)')}:
-        return 'NULL'
-
+def stage_reason_sql(event_id):
     why = "stage_why(payload_json)"
     cleared = ("AND NOT EXISTS (SELECT 1 FROM events e WHERE e.event_id=event_stages.event_id "
-               "AND json_valid(e.payload_json) AND json_extract(e.payload_json,'$.why_cleared')) "
-               if any(r[1] == 'payload_json' for r in connection.execute('PRAGMA table_info(events)')) else '')
+               "AND json_valid(e.payload_json) AND json_extract(e.payload_json,'$.why_cleared')) ")
     return (f"(SELECT {why} FROM event_stages WHERE event_id={event_id} AND state='committed' {cleared}"
             f"AND ({why}) NOT IN ('','经历整理','经历整理：按后来的变化重写') ORDER BY ord,stage_id LIMIT 1)")
 
@@ -298,8 +284,7 @@ class BrainRead:
             fields = 'm.id,m.is_deleted,m.is_tombstone,m.bucket,m.type,m.title,m.name,m.created,m.is_hidden,m.dont_surface'
         else:
             fields = 'm.*,coalesce((SELECT locked FROM sidecar_state WHERE memory_id=m.id),0) AS locked'
-        has_del = self.connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delete_requests'").fetchone()
-        pending = "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')" if has_del else '0'
+        pending = "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')"
         rows = self.connection.execute(f'SELECT {fields}, {pending} AS delete_pending FROM memories m '
                                        'WHERE m.id IN (SELECT value FROM json_each(?))', (json.dumps(ids),))
         return {r['id']: dict(r) for r in rows}
@@ -307,12 +292,8 @@ class BrainRead:
     def recent_active_memories(self, since, limit=24):
         """Return active memories created or updated since `since`, newest first, from the single authoritative body."""
         self.connection.execute('BEGIN')
-        tables = {r[0] for r in self.connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        has_ver = 'versions' in tables
-        has_ev = 'events' in tables
-        latest_ver = "(SELECT MAX(time) FROM versions v WHERE v.memory_id=m.id)" if has_ver else "''"
-        latest_ev = (f"(SELECT MAX(COALESCE(updated_at,last_at,'')) FROM events e WHERE e.memory_id=m.id AND {current_event_sql('e.status')})"
-                     if has_ev else "''")
+        latest_ver = "SELECT MAX(time) FROM versions v WHERE v.memory_id=m.id"
+        latest_ev = f"SELECT MAX(COALESCE(updated_at,last_at,'')) FROM events e WHERE e.memory_id=m.id AND {current_event_sql('e.status')}"
         def epoch(value):
             stamp = aware_record_time(value)
             return stamp.timestamp() if stamp else 0
@@ -320,7 +301,7 @@ class BrainRead:
         self.connection.create_function('epoch', 1, epoch, deterministic=True)
         selected = self.connection.execute(f"""
             WITH recent AS (
-              SELECT m.id, max(epoch(m.created),epoch({latest_ver}),epoch({latest_ev})) AS stamp
+              SELECT m.id, max(epoch(m.created),epoch(({latest_ver})),epoch(({latest_ev}))) AS stamp
               FROM memories m WHERE {ACTIVE_MEMORY_SQL} AND NOT m.is_hidden
               ORDER BY stamp DESC, m.id DESC LIMIT ?
             )
@@ -547,8 +528,6 @@ class BrainRead:
         ][:3]
 
     def event(self, event_id):
-        if not self.connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
-            return None
         return read_event(self.connection, event_id)
 
 
@@ -570,7 +549,7 @@ def memory_revision(db_path, memory_id, *, full=False):
 _LIBRARY_TITLE = "coalesce(nullif(m.title,''),nullif(m.name,''),m.id)"
 
 
-def _library_filters(conn, tables, event_schema, params, status, kind, q_norm):
+def _library_filters(conn, tables, params, status, kind, q_norm):
     terms = [c for c in (
         {'active': "m.bucket IS NOT 'archive'", 'archived': "m.bucket='archive'", 'locked': 's.locked',
          'pending_vector': "coalesce(nullif(m.vector_state,''),'ready')!='ready'"}.get(status),
@@ -579,9 +558,7 @@ def _library_filters(conn, tables, event_schema, params, status, kind, q_norm):
     ) if c]
     if q_norm or kind in ('event_link', 'fragment'):
         def selected(field):
-            if 'events' not in tables:
-                return 'NULL'
-            sql = event_choice_sql(conn, (field,), 'memory_id=m.id', **event_schema)
+            sql = event_choice_sql((field,), 'memory_id=m.id')
             return f'({sql} LIMIT 1)'
 
         eid = selected('event_id')
@@ -599,7 +576,7 @@ def _library_filters(conn, tables, event_schema, params, status, kind, q_norm):
 
             conn.create_function('trimmed', 1, lambda v: (v or '').strip(), deterministic=True)
             conn.create_function('matches', 7, matches, deterministic=True)
-            why = f"coalesce(nullif(trimmed(m.why_remembered),''),{stage_reason_sql(conn, eid)})"
+            why = f"coalesce(nullif(trimmed(m.why_remembered),''),{stage_reason_sql(eid)})"
             terms.append(f"matches({_LIBRARY_TITLE},{why},m.body,m.id,{selected('story')},{eid},m.bucket)")
             if (anchor := re.search(r'[bcdegmopqruvxz0-9\u3400-\u4dbf\u4e00-\u9fff]{3}', q_norm)) and 'library_memories' in tables:
                 params['anchor'] = '"' + anchor[0] + '"'
@@ -609,7 +586,7 @@ def _library_filters(conn, tables, event_schema, params, status, kind, q_norm):
     return ''.join(' AND ' + t for t in terms)
 
 
-def _fetch_library_links(conn, tables, arg, by_id):
+def _fetch_library_links(conn, arg, by_id):
     links, back = {}, {}
     edges = nearby_continuations()
     query = (
@@ -694,22 +671,16 @@ def query_library(
         live = ' FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id WHERE m.is_tombstone=0 AND m.is_deleted=0'
         total = conn.execute('SELECT COUNT(*) FROM memories WHERE is_tombstone=0 AND is_deleted=0').fetchone()[0]
         params = {'limit': limit, 'offset': offset, 'source': source}
-        latest = "(SELECT MAX(time) FROM versions WHERE memory_id=m.id)" if 'versions' in tables else 'NULL'
-        versions = "(SELECT COUNT(*) FROM versions WHERE memory_id=m.id)" if 'versions' in tables else '0'
-        pending = "EXISTS(SELECT 1 FROM delete_requests WHERE memory_id=m.id AND status='pending')" if 'delete_requests' in tables else '0'
-        confirmed = (
-            "EXISTS(SELECT 1 FROM delete_requests WHERE request_id='confirmed:'||m.id AND status='pending')"
-            if 'delete_requests' in tables else '0'
-        )
+        latest = "(SELECT MAX(time) FROM versions WHERE memory_id=m.id)"
+        versions = "(SELECT COUNT(*) FROM versions WHERE memory_id=m.id)"
+        pending = "EXISTS(SELECT 1 FROM delete_requests WHERE memory_id=m.id AND status='pending')"
+        confirmed = "EXISTS(SELECT 1 FROM delete_requests WHERE request_id='confirmed:'||m.id AND status='pending')"
         updated = (
             f"max(coalesce(m.created,''),coalesce({latest},''),"
             "coalesce(CASE WHEN json_valid(s.sources_json) THEN CAST(json_extract(s.sources_json,'$[#-1].time') AS TEXT) END,''))"
         )
         conn.create_function('recalled', 1, lambda mid: recalled[mid], deterministic=True)
         conn.create_function('importance_value', 1, _as_number, deterministic=True)
-        event_schema = {
-            'cols': {r[1] for r in conn.execute('PRAGMA table_info(events)')} if 'events' in tables else set(),
-        }
 
         sources_by_id = None
 
@@ -731,7 +702,7 @@ def query_library(
         if exact_id:
             ids, filtered = [exact_id], 1
         else:
-            matched = live + _library_filters(conn, tables, event_schema, params, status, kind, q_norm)
+            matched = live + _library_filters(conn, tables, params, status, kind, q_norm)
             order = {
                 'created': "coalesce(m.created,'') DESC",
                 'importance': f'importance_value(m.importance) DESC,{updated} DESC',
@@ -755,12 +726,11 @@ def query_library(
             (arg,),
         ).fetchall()
         by_id = {r['id']: r for r in rows}
-        ev_fields = ('title', 'story', 'payload_json') if 'payload_json' in event_schema['cols'] else ('title', 'story')
-        events = linked_events(conn, ids, *ev_fields, **event_schema) if 'events' in tables else {}
+        events = linked_events(conn, ids, 'title', 'story', 'payload_json')
         if sources_by_id is None:
             sources_by_id = _experience_sources(conn, tables, ids)
         reasons = stage_reasons(conn, [ev[0] for ev in events.values()])
-        links, back = _fetch_library_links(conn, tables, arg, by_id) if rows else ({}, {})
+        links, back = _fetch_library_links(conn, arg, by_id) if rows else ({}, {})
         items = [
             _build_library_item(
                 by_id[mid], events.get(mid),
@@ -781,12 +751,8 @@ def query_library(
 
 def version_snapshots(conn, *, since):
     """Pre-edit snapshots, newest first. Sequence breaks ties within one second."""
-    cols = {row[1] for row in conn.execute('PRAGMA table_info(versions)')}
-    key = 'version_id' if 'version_id' in cols else 'seq'
-    text = 'content' if 'content' in cols else 'old_content'
-    fields = 'fields_json' if 'fields_json' in cols else 'NULL'
     for row in conn.execute(
-        f'SELECT {key} AS version_id,memory_id,time,operation_reason,{text} AS raw,{fields} AS tags '
+        'SELECT seq AS version_id,memory_id,time,operation_reason,old_content AS raw,fields_json AS tags '
         'FROM versions WHERE substr(time,1,10)>=? ORDER BY rowid DESC',
         (since,),
     ):
@@ -803,24 +769,20 @@ def version_snapshots(conn, *, since):
         }
 
 
-def query_recent_activity(conn, tables):
-    journal, events = [], []
-    if 'write_journal' in tables:
-        fields, join = 'NULL AS title, NULL AS why_remembered', ''
-        if 'memories' in tables:
-            fields, join = 'm.title, m.why_remembered', 'LEFT JOIN memories m ON m.id=j.memory_id'
-        journal = conn.execute(
-            f'SELECT j.time, j.operation, j.memory_id, j.detail_json, j.status, {fields} '
-            f'FROM write_journal j {join} '
-            "WHERE lower(trim(j.operation)) NOT IN ('noop','heartbeat','index_sync') "
-            'ORDER BY j.seq DESC LIMIT 6',
-        ).fetchall()
-    if 'event_ledger' in tables:
-        events = conn.execute(
-            'SELECT at, kind, event_id, payload_json FROM event_ledger '
-            "WHERE kind IN ('event-op','event-dream-report','event-update') "
-            'ORDER BY id DESC LIMIT 6',
-        ).fetchall()
+def query_recent_activity(conn):
+    if conn is None:
+        return [], []
+    journal = conn.execute(
+        'SELECT j.time,j.operation,j.memory_id,j.detail_json,j.status,m.title,m.why_remembered '
+        'FROM write_journal j LEFT JOIN memories m ON m.id=j.memory_id '
+        "WHERE lower(trim(j.operation)) NOT IN ('noop','heartbeat','index_sync') "
+        'ORDER BY j.seq DESC LIMIT 6',
+    ).fetchall()
+    events = conn.execute(
+        'SELECT at,kind,event_id,payload_json FROM event_ledger '
+        "WHERE kind IN ('event-op','event-dream-report','event-update') "
+        'ORDER BY id DESC LIMIT 6',
+    ).fetchall()
     return journal, events
 
 

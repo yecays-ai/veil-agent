@@ -49,7 +49,7 @@ class PausedTasks:
         now_dt = self.router._now()
         earliest = None
         for item in self.router._candidates_for_role(chat.cfg, role):
-            health = self.router.candidate_health(item['id'], item['provider'], state)
+            health = self.router.candidate_health(item['provider'], state)
             until = _parse_iso(health.get('cooldown_until'))
             if until and until > now_dt:
                 if earliest is None or until < earliest:
@@ -249,7 +249,7 @@ class PausedTasks:
                 task['updated_at'] = now_dt.isoformat()
                 save_routing_state(self.path, state)
                 return None
-            ready = [c for c in eligible_any if not self.router.candidate_health(c['id'], c['provider'], state)['in_cooldown']]
+            ready = [c for c in eligible_any if not self.router.candidate_health(c['provider'], state)['in_cooldown']]
             if not ready:
                 task['resume_after'] = self._earliest_resume_after(chat, role, state)
                 task['updated_at'] = now_dt.isoformat()

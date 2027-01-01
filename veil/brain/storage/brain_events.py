@@ -21,33 +21,6 @@ RETIRED_EVENT_FILES = frozenset({
     'event-review.jsonl', 'event-ops.jsonl', 'event-projections.jsonl', 'event-revisions.jsonl',
     'event-dream-report.jsonl', 'event-dream.json',
 })
-EVENT_LEDGER_SCHEMA = """
-CREATE TABLE IF NOT EXISTS event_ledger(
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ledger_seq INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    source_file TEXT NOT NULL,
-    source_seq INTEGER,
-    at TEXT, event_id TEXT, stage_id TEXT, memory_id TEXT,
-    payload_json TEXT NOT NULL);
-CREATE UNIQUE INDEX IF NOT EXISTS event_ledger_source
-    ON event_ledger(source_file, source_seq) WHERE source_seq IS NOT NULL;
-CREATE INDEX IF NOT EXISTS event_ledger_kind
-    ON event_ledger(kind, ledger_seq, id);
-CREATE INDEX IF NOT EXISTS event_ledger_event ON event_ledger(event_id);
-CREATE INDEX IF NOT EXISTS event_ledger_stage ON event_ledger(stage_id) WHERE kind='stage-evidence';
-CREATE TABLE IF NOT EXISTS event_state(
-    key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at TEXT);
-"""
-
-EVENT_COLUMNS = {
-    'story': 'TEXT', 'title': 'TEXT', 'status': 'TEXT', 'first_at': 'TEXT',
-    'last_at': 'TEXT', 'story_source': 'TEXT', 'confidence': 'REAL', 'approved': 'INTEGER',
-    'created_at': 'TEXT', 'updated_at': 'TEXT', 'related_events_json': 'TEXT',
-    'previous_events_json': 'TEXT', 'source_parts_json': 'TEXT', 'sources_json': 'TEXT',
-    'payload_json': 'TEXT', 'import_baseline': 'INTEGER', 'import_signature': 'TEXT',
-}
-STAGE_COLUMNS = {'text': 'TEXT', 'facts_json': 'TEXT', 'ord': 'INTEGER', 'payload_json': 'TEXT'}
 
 
 # Stage citations follow the stage, even when the event printed in an imported receipt is stale.
@@ -61,39 +34,16 @@ STAGE_EVIDENCE = """(
     WHERE l.kind='stage-evidence' AND NOT EXISTS (SELECT 1 FROM event_stages s WHERE s.stage_id=l.stage_id)
 )"""
 
-EVENT_FIELDS = ('event_id', 'memory_id', *(k for k in EVENT_COLUMNS if k != 'payload_json'))
+EVENT_FIELDS = (
+    'event_id', 'memory_id', 'story', 'title', 'status', 'first_at', 'last_at', 'story_source',
+    'confidence', 'approved', 'created_at', 'updated_at', 'related_events_json', 'previous_events_json',
+    'source_parts_json', 'sources_json', 'import_baseline', 'import_signature',
+)
 _EVENT_KEYS = tuple(k.removesuffix('_json') for k in EVENT_FIELDS)
 STAGE_FIELDS = ('stage_id', 'event_id', 'at', 'state', 'text', 'facts_json')
 _ARRAY_KEYS = {'related_events', 'previous_events', 'source_parts', 'sources', 'facts'}
 _STAGE_KEYS = tuple(k.removesuffix('_json') for k in STAGE_FIELDS)
 _BOOL_KEYS = {'approved', 'import_baseline'}
-
-
-NATIVE_EVENT_FIELDS_KEY = 'event_native_fields_v1'
-
-
-def event_columns(cols=None):
-    return lambda column, alias='': f'{alias}{column}' if cols is None or column in cols else 'NULL'
-
-
-def _columns(connection, table):
-    return {row[1] for row in connection.execute('PRAGMA table_info(%s)' % table)}
-
-
-def ensure_schema(connection, *, commit=True):
-    """Upgrade existing event tables on open."""
-    for table, columns in (('events', EVENT_COLUMNS), ('event_stages', STAGE_COLUMNS)):
-        existing = _columns(connection, table)
-        for name, kind in columns.items():
-            if name not in existing:
-                connection.execute('ALTER TABLE %s ADD COLUMN %s %s' % (table, name, kind))
-    for statement in EVENT_LEDGER_SCHEMA.split(';'):
-        if statement.strip():
-            connection.execute(statement)
-    connection.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
-                       (str(SCHEMA_VERSION),))
-    if commit:
-        connection.commit()
 
 
 def _as_json(value):
@@ -119,21 +69,19 @@ def append_ledger(connection, kind, row):
         (kind, kind, row.get('at') or row.get('time'), row.get('event_id'), stage_id, row.get('memory_id'), _as_json(payload)))
 
 
-def chat_revisions(connection, event_ids, *, cards=(), event_payload=True):
+def chat_revisions(connection, event_ids, *, cards=()):
     """A rephrasing retains the chat evidence boundary; rolling back to earlier prose removes later boundaries."""
-    boundary = """
+    rows = connection.execute("""
+        SELECT r.event_id,r.id,r.payload_json FROM json_each(?) e
+        JOIN events ev ON ev.event_id=e.value JOIN event_ledger r ON r.id=(
+            SELECT id FROM event_ledger WHERE event_id=e.value AND kind='event-revision'
+            AND json_valid(payload_json) AND json_extract(payload_json,'$.state') IN ('done','superseded')
+            AND json_array_length(payload_json,'$.source.message_ids')>0
             AND (json_extract(ev.payload_json,'$.revision_id') IS NOT NULL
                 OR (ev.story_source='tidy' AND json_extract(payload_json,'$.state')='done'))
             AND id<=COALESCE((SELECT max(active.id) FROM event_ledger active WHERE active.event_id=e.value
                 AND active.kind='event-revision' AND json_extract(active.payload_json,'$.revision_id')=
                     json_extract(ev.payload_json,'$.revision_id')),id)
-    """ if event_payload else ''
-    rows = connection.execute(f"""
-        SELECT r.event_id,r.id,r.payload_json FROM json_each(?) e
-        JOIN events ev ON ev.event_id=e.value JOIN event_ledger r ON r.id=(
-            SELECT id FROM event_ledger WHERE event_id=e.value AND kind='event-revision'
-            AND json_valid(payload_json) AND json_extract(payload_json,'$.state') IN ('done','superseded')
-            AND json_array_length(payload_json,'$.source.message_ids')>0{boundary}
             ORDER BY json_extract(payload_json,'$.state')='done' DESC,id DESC LIMIT 1)
     """, (_as_json(list(event_ids)),))
     revisions = {eid: dict(json.loads(raw), ledger_id=seq) for eid, seq, raw in rows}
@@ -346,9 +294,7 @@ def use_current_body(event):
     event['story'] = None
 
 
-def upsert_event(connection, row, *, commit=True, ensure=True):
-    if ensure:
-        ensure_schema(connection)
+def upsert_event(connection, row):
     event_id = str(row.get('event_id') or '').strip()
     if not event_id:
         return
@@ -360,14 +306,10 @@ def upsert_event(connection, row, *, commit=True, ensure=True):
     write = connection.execute(f"INSERT INTO events({columns}) VALUES({','.join('?' for _ in values)}) "
                        "ON CONFLICT(event_id) DO UPDATE SET "
                        + ','.join(f'{k}=excluded.{k}' for k in columns.split(',')[1:]), values)
-    if commit:
-        connection.commit()
     return write.rowcount == 1
 
 
-def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
-    if ensure:
-        ensure_schema(connection)
+def upsert_stage(connection, row, index=None):
     stage_id = str(row.get('stage_id') or '').strip()
     event_id = str(row.get('event_id') or '').strip()
     if not stage_id or not event_id:
@@ -390,8 +332,6 @@ def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
         (stage_id, event_id, row.get('at'), row.get('state'), row.get('text'),
          _as_json(row.get('facts')), index, stage_id,
          _as_json({k: v for k, v in row.items() if k not in keys})))
-    if commit:
-        connection.commit()
     return write.rowcount == 1
 
 
@@ -407,13 +347,6 @@ def relocate_stages(connection, source, target, stage_ids=None):
 
 
 _UNFINISHED_STAGES = "state IS NOT 'committed' AND state IS NOT 'superseded'"
-_RUNNABLE_STAGES = f"""{_UNFINISHED_STAGES} AND NOT EXISTS (
-    SELECT 1 FROM memories m WHERE m.bucket='archive' AND m.id=COALESCE(
-        (SELECT NULLIF(e.memory_id,'') FROM events e WHERE e.event_id=event_stages.event_id),
-        json_extract(event_stages.payload_json,'$.event_row.memory_id'))
-)"""
-
-
 def has_unfinished_stages(db, event_ids):
     return db.execute(f"SELECT 1 FROM event_stages WHERE {_UNFINISHED_STAGES} "
                       "AND event_id IN (SELECT value FROM json_each(?)) LIMIT 1", (_as_json(list(event_ids)),)).fetchone() is not None
@@ -435,8 +368,6 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=
             terms, args = ['memory_id=?', active], (memory_id,)
         elif event_ids is not None:
             terms, args = ['event_id IN (SELECT value FROM json_each(?))'], (_as_json(event_ids),)
-        elif event_scope == 'duplicates':
-            terms, args = [active, f"memory_id IN ({_duplicate_memories('status')})"], ()
         keys, required, order = _EVENT_KEYS, ('first_at', 'last_at'), 'event_id'
         fields = ('NULL' if headers and col == 'story' else col for col in EVENT_FIELDS)
     elif table == 'event-stages':
@@ -445,8 +376,6 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=
         required, headers, export = keys, False, False
         if stage_scope in ('committed', 'unfinished'):
             terms.append("state='committed'" if stage_scope == 'committed' else _UNFINISHED_STAGES)
-        elif stage_scope == 'runnable':
-            terms.append(_RUNNABLE_STAGES)
         if event_ids is not None:
             terms.append("event_id IN (SELECT value FROM json_each(?))")
             args += (_as_json(event_ids),)
@@ -472,16 +401,6 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=
         rows.append({**{key: item.get(key) for key in keys}, 'source_count': values[-1],
                      'payload': item if raw is not None else None} if export else item)
     return rows
-
-
-def retire_pending(connection, stage_ids):
-    # A pending stage was never part of a saved story.
-    connection.execute(
-        "UPDATE event_stages SET state='superseded', "
-        "payload_json=json_set(json_remove(payload_json, '$.event_row', '$.state', '$.related_memory_id'), "
-        "'$.superseded_at',json_extract(payload_json,'$.saved_at')) "
-        "WHERE stage_id IN (SELECT value FROM json_each(?)) AND " + _UNFINISHED_STAGES,
-        (_as_json(list(stage_ids)),))
 
 
 def event_snapshot(connection, event_id):
@@ -542,6 +461,6 @@ def recorded_revision(connection, source_key, *, memory_id=None, event_id=None):
     """, dict(source=source_key, event=event_id, mid=memory_id)).fetchone()
 
 
-def has_pending_recovery(connection):
-    return connection.execute(f"SELECT 1 FROM event_stages WHERE {_RUNNABLE_STAGES} LIMIT 1").fetchone() is not None or (
+def has_legacy_event_state(connection):
+    return connection.execute(f"SELECT 1 FROM event_stages WHERE {_UNFINISHED_STAGES} LIMIT 1").fetchone() is not None or (
         connection.execute(_duplicate_memories('status')).fetchone() is not None)

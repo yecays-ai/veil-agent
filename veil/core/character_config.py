@@ -123,50 +123,32 @@ def _startup_models(root, character_id, cfg):
     if not isinstance(providers, dict):
         providers = {}
     default_name = cfg.get('provider')
-    provider = None
     selected = providers.get(default_name)
-    if isinstance(selected, dict) and selected.get('kind') != 'claude_agent':
-        # A normal default must stay explicit: a broken one is a real config error, not a cue
-        # to silently switch Peter to another paid provider.
-        provider = toml_provider(selected)
-    elif isinstance(selected, dict) or not providers:
-        # A saved default can refer to a removed provider.
-        for name, raw in providers.items():
-            if not isinstance(raw, dict) or raw.get('kind') == 'claude_agent':
-                continue
-            try:
-                candidate = toml_provider(raw)
-            except (KeyError, ValueError, TypeError, ArithmeticError):
-                continue
-            default_name, provider = name, candidate
-            break
-    else:
+    if providers and not isinstance(selected, dict):
         raise ValueError(f'provider {default_name!r} does not exist')
-    if provider is None:
-        # No API provider exists at all. Start with an explicit non-callable placeholder so Lan can
-        # still open settings and add one; it is never listed or used as an available model.
-        default_name = '__missing__'
-        provider = dict(MISSING_PROVIDER)
-        builtins = {}
-    else:
-        builtins = {default_name: provider}
-        for name, raw in providers.items():
-            if not isinstance(raw, dict) or name in builtins or raw.get('kind') == 'claude_agent':
-                continue
-            try:
-                builtins[name] = toml_provider(raw)
-            except (KeyError, ValueError, TypeError, ArithmeticError):
-                continue  # an unused, broken profile must not stop Peter
+
+    # Keep the configured default first in the model picker. Only a retired
+    # default may fall back to the first usable API profile.
+    builtins = {}
+    for name, raw in {default_name: selected, **providers}.items():
+        if not isinstance(raw, dict) or raw.get('kind') == 'claude_agent':
+            continue
+        try:
+            builtins[name] = toml_provider(raw)
+        except (KeyError, ValueError, TypeError, ArithmeticError):
+            if name == default_name:
+                raise  # Never silently switch a broken default to another paid provider.
+    default_name = next(iter(builtins), '__missing__')
     models = ModelSettings(root, character_id, builtins, default_name)
     default_output = positive_int(cfg.get('max_output_tokens', 1024))
     raw_tools = cfg.get('tools') or {}
     models.output_defaults = {'chat': default_output,
                               'tools': positive_int(raw_tools.get('max_output_tokens', default_output))}
-    peter_choice = models.startup_choice('peter')
-    if peter_choice is None:
+    chat_choice = models.startup_choice('peter')
+    if chat_choice is None:
         provider_name, provider = '', dict(MISSING_PROVIDER)
     else:
-        _, provider_name, provider = peter_choice
+        _, provider_name, provider = chat_choice
     chat_output_limit, tools_output_limit = models.output_for(provider)
     return models, provider_name, provider, chat_output_limit, tools_output_limit
 

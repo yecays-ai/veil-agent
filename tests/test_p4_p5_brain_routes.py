@@ -18,7 +18,7 @@ from veil.system import request_snapshots
 from veil.server import web_agent
 
 
-def create_legacy_schema(conn):
+def create_report_fixture_schema(conn):
     conn.executescript("""
     CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE memories(
@@ -41,7 +41,7 @@ def create_legacy_schema(conn):
     CREATE TABLE tombstones(memory_id TEXT PRIMARY KEY, deleted_at TEXT, reason_hash TEXT);
     CREATE TABLE delete_requests(request_id TEXT PRIMARY KEY, memory_id TEXT, reason TEXT, status TEXT, created_at TEXT, raw_json TEXT);
     CREATE TABLE write_journal(seq INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT, operation TEXT, memory_id TEXT, detail_json TEXT, status TEXT);
-    CREATE TABLE events(event_id TEXT PRIMARY KEY, story TEXT, title TEXT, status TEXT, first_at TEXT, last_at TEXT, story_source TEXT, memory_id TEXT, payload_json TEXT);
+    CREATE TABLE events(event_id TEXT PRIMARY KEY, story TEXT, title TEXT, status TEXT, first_at TEXT, last_at TEXT, created_at TEXT, updated_at TEXT, story_source TEXT, memory_id TEXT, payload_json TEXT);
     CREATE TABLE event_stages(stage_id TEXT PRIMARY KEY, event_id TEXT, at TEXT, state TEXT, text TEXT, facts_json TEXT, ord INTEGER, payload_json TEXT);
     CREATE TABLE event_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, ledger_seq INTEGER, kind TEXT, source_file TEXT, source_seq INTEGER, at TEXT, event_id TEXT, stage_id TEXT, memory_id TEXT, payload_json TEXT);
     """)
@@ -49,7 +49,7 @@ def create_legacy_schema(conn):
 
 def _build_fixture_db(db_path: Path):
     conn = sqlite3.connect(db_path)
-    create_legacy_schema(conn)
+    create_report_fixture_schema(conn)
     b1 = '雨天一起去旧书店看手绘地图，在二楼窗边待了一下午。'
     s1 = hashlib.sha256(b1.encode('utf-8')).hexdigest()
     conn.execute(
@@ -178,16 +178,12 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual({k: v for k, v in standalone['summary'].items() if k != 'last_updated_at'},
                          {k: v for k, v in overview['growth']['summary'].items() if k != 'last_updated_at'})
 
-    def test_overview_reads_unmigrated_memory_and_event_columns_without_writing(self):
+    def test_overview_rejects_missing_current_columns_without_writing(self):
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute('ALTER TABLE memories DROP COLUMN vector_state')
             db.execute('ALTER TABLE events DROP COLUMN payload_json')
         before = self.db_path.read_bytes()
-        overview = self.get('/api/brain/overview')
-        self.assertEqual(1, overview['counts']['pinned'])
-        self.assertEqual(0, overview['counts']['pending_vector'])
-        self.assertEqual(1, overview['counts']['events_total'])
-        self.assertEqual(0, overview['counts']['events_pending_story'])
+        self.assertIn('error', self.get('/api/brain/overview', status=503))
         self.assertEqual(before, self.db_path.read_bytes())
 
     def test_missing_store_profile_and_paused_services_are_not_reported_as_running(self):

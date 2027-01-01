@@ -34,7 +34,7 @@ class BrainStoreTests(unittest.TestCase):
         self.db.parent.mkdir(parents=True)
         connection = sqlite3.connect(self.db)
         connection.executescript(veil_brain.SCHEMA)
-        brain_writer.ensure_schema(connection)
+        brain_writer.refresh_digest(connection)
         connection.close()
         self.base = FakeStore(self.root)
         self.store = self.base

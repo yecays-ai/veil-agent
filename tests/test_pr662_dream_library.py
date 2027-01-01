@@ -1,4 +1,5 @@
 """Regression checks for the #662 Dream and library review."""
+from test_brain_writer import seed_memory
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -33,7 +34,8 @@ class DreamLibraryReviewTest(TestCase):
         return memory
 
     def hold(self, body, **fields):
-        return self.memory.created_id(self.memory.call('hold', {'content': body, **fields}))
+        with closing(brain_writer.connect_write(self.db)) as db:
+            return seed_memory(db, {'body': body, **fields})['memory_id']
 
     def items(self, **params):
         return library(self.hub, {k: [v] for k, v in params.items()})['items']
@@ -47,7 +49,7 @@ class DreamLibraryReviewTest(TestCase):
                 brain_events.upsert_event(db, {
                     'event_id': eid, 'memory_id': mid, 'last_at': last_at, 'status': status,
                     'closed_reason': close_reason, 'title': eid, 'story': eid,
-                }, ensure=False, commit=False)
+                })
 
     def test_dream_scoped_read_matches_all_cards_and_reverse_links(self):
         from veil.brain.storage.brain_authority import Sidecar
@@ -127,11 +129,11 @@ class DreamLibraryReviewTest(TestCase):
             brain_events.upsert_event(db, {
                 'event_id': 'event', 'memory_id': event_card, 'status': 'open',
                 'story': 'intro\x00robocrow 雨夜画廊', 'title': 'Event',
-            }, ensure=False, commit=False)
+            })
             brain_events.upsert_stage(db, {
                 'stage_id': 'stage', 'event_id': 'event', 'state': 'committed',
                 'why': 'because\x00quartzboard 新的回忆',
-            }, ensure=False, commit=False)
+            })
         with closing(sqlite3.connect(self.db)) as db, db:
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='library_memories'").fetchone():
                 self.skipTest('SQLite trigram support is optional')

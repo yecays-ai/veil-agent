@@ -60,8 +60,53 @@ class BackupFixture:
 
 
 class ColdBackupTests(BackupFixture, unittest.TestCase):
+    def test_old_only_calendar_or_invalid_database_cannot_replace_current_data(self):
+        import sqlite3
+        from contextlib import closing
+
+        from veil.life.calendar_db import SCHEMA_VERSION, create_schema
+
+        def database(version, damage=None):
+            with tempfile.TemporaryDirectory(dir=self.base) as folder:
+                path = Path(folder) / "calendar.sqlite3"
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute(f"PRAGMA user_version={version}")
+                    if damage:
+                        create_schema(db)
+                        db.execute(damage)
+                        self.assertEqual(db.execute("PRAGMA quick_check").fetchone(), ("ok",))
+                return path.read_bytes()
+
+        self._write_files(self.target, {"data/fixture/chat.jsonl": b"keep"})
+        role = self.source / "data/second"
+        role.mkdir()
+        cases = (None, b"", b"not a database", database(4), database(SCHEMA_VERSION),
+                 database(SCHEMA_VERSION, "DROP TABLE checks"),
+                 database(SCHEMA_VERSION, "ALTER TABLE reminders DROP COLUMN missed"),
+                 database(SCHEMA_VERSION, "ALTER TABLE records DROP COLUMN repeat"))
+        for case, content in enumerate(cases):
+            with self.subTest(case=case):
+                path = role / "life-records.json" if content is None else role / "calendar.sqlite3"
+                path.write_bytes(b'{"records":[]}' if content is None else content)
+                backup = self._create()
+                with self.assertRaisesRegex(backup_restore.BackupError, "calendar"):
+                    backup_restore.restore_backup(backup, self.target, desktop_dir=None, replace=True, confirm=self.fail)
+                backup_restore.verify_backup(backup)
+                self.assertEqual((self.target / "data/fixture/chat.jsonl").read_bytes(), b"keep")
+                path.unlink()
+
     def test_cold_roundtrip_keeps_local_state_and_qq_receipts_not_runtime_files(self):
+        from veil.life.life_records import LifeRecords
+        from veil.system.ledger_recovery import Store
+
+        records = LifeRecords(Store(self.source / "data"), "fixture")
+        records.write({"kind": "note", "title": "Today"}, "user")
+        with records.transaction() as db:
+            db.execute("CREATE TABLE archived_diary(id TEXT PRIMARY KEY, body TEXT NOT NULL)")
+            db.execute("INSERT INTO archived_diary VALUES ('old', '{}')")
         samples = {
+            "life-records.json": b"obsolete",
+            "tools.jsonl": b'{"name":"retired_tool","status":"ok"}\n',
             "qq-account.json": b'{"account":"1001","owner":"1200","ws_token":"fiction"}',
             "mcp-services.json": b'{"enabled":true,"services":[{"id":"qq","builtin":true,"enabled":false}]}',
             "qq-social.jsonl": b'{"key":"qq-fixture","account":"1001","state":"unknown"}\n',
@@ -85,7 +130,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         paths = {entry["path"] for entry in manifest["files"]}
         self.assertEqual(count, len(paths))
         self.assertFalse(paths & {"payload/data/web_service.json", "payload/data/costs.tmp"})
-        kept = ("chat.jsonl", "memory/fiction.md", "memory/_agent/state.json", "append-grant.json",
+        kept = ("calendar.sqlite3", "life-records.json", "tools.jsonl", "chat.jsonl", "memory/fiction.md", "memory/_agent/state.json", "append-grant.json",
                 "long-tasks.json", "workspace/fiction.txt", "workspace/process.log", "workspace/ordinary.tmp",
                 "memory/_agent/nested/process.log", "qq-account.json", "mcp-services.json", "qq-social.jsonl",
                 "media/postcard.png", "workspace/project/_agent/tmp/process.log")
@@ -153,10 +198,11 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             process.stderr.close()
 
     def test_older_cold_restore_keeps_sqlite_hard_delete(self):
-        from contextlib import closing
         import sqlite3
+        from contextlib import closing
 
         from test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
+
         from veil.brain.recall.brain_retrieval import search_rows
         from veil.brain.storage.brain_migrate import migrate_role
         from veil.brain.storage.brain_read import BrainRead
@@ -385,7 +431,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             backup_restore.verify_backup(backup)
 
     def test_current_and_null_task_snapshots_remain_restorable(self):
-        files = {"data/fixture/long-task.json": b'{"task_id":"new"}',
+        files = {"data/fixture/long-task.json": b'{"tasks":[{"task_id":"new"}]}',
                  "data/fixture/long-task-history.jsonl": b'{"task_id":"old","pending_action":null}\n'}
         self._write_files(self.source, files)
         backup = self._create()
@@ -411,14 +457,6 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         with self.assertRaisesRegex(backup_restore.BackupError, "322d299c"):
             backup_restore.restore_backup(backup, self.target, desktop_dir=None)
 
-    def test_anonymous_pending_task_record_still_requires_recovery(self):
-        raw = b'{"pending_action":{"tool":"append_file"}}'
-        self._write_files(self.source, {"data/fixture/long-task.json": raw})
-        backup = self._create()
-        self.assertIsNotNone(backup_restore.verify_backup(backup))
-        with self.assertRaisesRegex(backup_restore.BackupError, "322d299c"):
-            backup_restore.restore_backup(backup, self.target, desktop_dir=None)
-
     def test_superseded_pending_task_history_is_restorable(self):
         old = b'{"task_id":"old","pending_action":{"tool":"append_file"}}\n{"task_id":"old","pending_action":null}\n'
         self._write_files(self.source, {"data/fixture/long-task-history.jsonl": old})
@@ -428,7 +466,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         self.assertEqual((self.target / "data/fixture/long-task-history.jsonl").read_bytes(), old)
 
     def test_legacy_task_receipts_remain_valid_backup_but_require_conversion_before_restore(self):
-        raw = b'{"task_id":"completed","tool_events":[{"tool":"append_file"}]}'
+        raw = b'{"tasks":[{"task_id":"completed","tool_events":[{"tool":"append_file"}]}]}'
         self._write_files(self.source, {"data/fixture/long-task.json": raw})
         backup = self._create()
         self.assertIsNotNone(backup_restore.verify_backup(backup))

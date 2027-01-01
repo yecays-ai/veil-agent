@@ -15,14 +15,14 @@ database without a fresh bundle.
 """
 import argparse
 import json
-import sqlite3
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from veil.brain.storage import brain_writer
+from veil.brain.storage import brain_read, brain_writer
+from veil.brain.storage.brain_migrate import require_current
 
 
 def _state(connection):
@@ -32,12 +32,8 @@ def _state(connection):
     pending = connection.execute(
         "SELECT COUNT(*) FROM memories WHERE is_deleted=0 AND is_tombstone=0 "
         "AND vector_state='pending'").fetchone()[0]
-    try:
-        row = connection.execute(
-            "SELECT value FROM meta WHERE key=?", (brain_writer.EMBEDDING_MODEL_META,)).fetchone()
-        stored = str((row[0] if row else '') or '')
-    except sqlite3.OperationalError:
-        stored = ''
+    row = connection.execute("SELECT value FROM meta WHERE key=?", (brain_writer.EMBEDDING_MODEL_META,)).fetchone()
+    stored = str((row[0] if row else '') or '')
     return {'memories': int(live), 'vectors': int(vectors), 'pending': int(pending),
             'stored_embedding_model': stored}
 
@@ -58,9 +54,9 @@ def main(argv=None):
         raise SystemExit('--model must not be empty')
     if not db.is_file():
         raise SystemExit('no such brain.db: %s' % db)
-    connection = sqlite3.connect(str(db), timeout=30)
+    connection = brain_read.connect_readonly(db, row_factory=None)
     try:
-        brain_writer.ensure_schema(connection)
+        require_current(connection, db.parent)
         before = _state(connection)
     finally:
         connection.close()
@@ -75,8 +71,9 @@ def main(argv=None):
         report['note'] = 'dry run only; add --apply to clear vectors and mark every memory pending'
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
-    connection = sqlite3.connect(str(db), timeout=30)
+    connection = brain_writer.connect_write(db)
     try:
+        require_current(connection, db.parent)
         report['result'] = brain_writer.prepare_embedding_reindex(connection, model)
         report['after'] = _state(connection)
     finally:

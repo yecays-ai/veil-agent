@@ -181,8 +181,6 @@ class MemoryLookup:
 
     def timeline(self, args, events):
         event_id = args.get('event_id')
-        if events is None:
-            return 'The event timeline is not available for this role.', '被拒绝', 'memory_timeline'
         if not isinstance(event_id, str) or not event_id.strip():
             return 'event_id is required.', '被拒绝', 'memory_timeline'
         offset = args.get('offset') or 0

@@ -669,21 +669,6 @@ class FormationFlowTests(unittest.TestCase):
         edit_message(self.chat, 'tea', 'Coffee tasted good.')
         self.assertIn('Stickers arrived.', self.native.invoke('recall', {'query': 'Stickers'})[0])
 
-    def test_startup_repairs_ownership_without_rewriting_the_current_body(self):
-        self.env(None)
-        reply = self.native.invoke('hold', {'title': 'Letter', 'content': 'Posted.'})[0]
-        key = re.search(r'memory ([\w-]+)', reply)[1]
-        self.native.invoke('trace_mem', {'bucket_id': key, 'content': 'Posted. I am proud.'})
-        with closing(brain_writer.connect_write(self.memory.brain_authority.db_path)) as db, brain_writer._write_tx(db):
-            brain_events.upsert_event(db, {'event_id': 'other', 'memory_id': key, 'status': 'open', 'stage_count': 2},
-                                      commit=False, ensure=False)
-            brain_events.upsert_stage(db, {'event_id': 'other', 'stage_id': 'extra', 'state': 'committed', 'text': 'Extra.'},
-                                      commit=False, ensure=False)
-        with Memory(self.chat.cfg, self.store, self.chat.budget) as reopened:
-            tool = NativeMemoryTools(reopened)
-            current = json.loads(tool.invoke('read_memory', {'memory_id': key})[0])
-            self.assertIn('I am proud.', current['text'])
-            self.assertIn('Extra.', tool.invoke('memory_timeline', {'event_id': current['event_id']})[0])
 
     def test_append_does_not_create_an_unrestorable_version(self):
         self.env(None)
@@ -1046,7 +1031,7 @@ class Stage1AcceptanceTests(unittest.TestCase):
         finally:
             verify_memory.__exit__(None, None, None)
 
-    def test_legacy_db_story_pending_archived_divergence_locks_and_interruption(self):
+    def test_legacy_story_archived_divergence_and_locks(self):
         db_path = self.memory.brain_authority.db_path
         # 4a. Seed the normalized legacy story and both original stages.
         r1, _, _ = self.native.invoke('hold', {'title': '旧库事件', 'content': '旧阶段一：出发。'})
@@ -1061,11 +1046,11 @@ class Stage1AcceptanceTests(unittest.TestCase):
                     'at': self.now.isoformat(), 'saved_at': self.now.isoformat(), 'at_known': True,
                     'text': '旧阶段二：未合并的新进展。',
                 }
-                brain_events.upsert_stage(db, s2, commit=False, ensure=False)
+                brain_events.upsert_stage(db, s2)
                 brain_events.upsert_event(db, {
                     **ev, 'story': '旧阶段一：出发。\n\n旧阶段二：未合并的新进展。',
                     'story_coverage': [s1['stage_id']], 'stage_count': 2,
-                }, commit=False, ensure=False)
+                })
 
         # Legacy unconsolidated stage MUST be immediately readable everywhere (zero LLM rebuild)!
         self.assertIn('旧阶段二：未合并的新进展', self.memory.content_for(mid_legacy))
@@ -1131,24 +1116,6 @@ class Stage1AcceptanceTests(unittest.TestCase):
         self.assertTrue(ok_rest)
         self.assertEqual(self.memory.content_for(mid_lan), '初稿')
 
-        # 4e. Interrupted legacy pending stage recovery on restart: deterministic, zero duplicates, 0 LLM calls!
-        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(db_path)) as db:
-            with brain_writer._write_tx(db):
-                draft = {
-                    'stage_id': 's-interrupted-1', 'event_id': 'e-20261229-inter1', 'state': 'pending',
-                    'at': self.now.isoformat(), 'saved_at': self.now.isoformat(), 'at_known': True,
-                    'text': '中断前已落盘的阶段。',
-                    'event_row': {'event_id': 'e-20261229-inter1', 'title': '中断恢复事件', 'status': 'open'},
-                }
-                brain_events.upsert_stage(db, draft, commit=False, ensure=False)
-        recovered = self.events.recover_interrupted()
-        self.assertGreaterEqual(recovered, 1)
-        # Running recovery again on restart creates ZERO duplicates!
-        self.assertEqual(self.events.recover_interrupted(), 0)
-        ev_rec = self.events.event('e-20261229-inter1')
-        self.assertIsNotNone(ev_rec)
-        self.assertIn('中断前已落盘的阶段', self.memory.content_for(ev_rec['memory_id']))
-        self.assertFalse(self.store.read('costs.jsonl'))
 
 
 if __name__ == '__main__':

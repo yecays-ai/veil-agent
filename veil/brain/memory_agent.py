@@ -12,7 +12,6 @@ from contextlib import closing
 from pathlib import Path
 
 from veil.brain.experience_memory import chat_source_guard, erase_experience_drafts
-from veil.brain.memory_tool_protocol import MemoryToolResult
 from veil.brain.recall.recall_lifecycle import RecallLifecycle
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_authority import ProjectionLocked, Sidecar, attach_authority, prepare_write_receipts
@@ -34,25 +33,33 @@ def memory_dir(root, character):
     return directory
 
 
-def record_memory(memory, fields, *, events, via, source=None, source_key=''):
+def record_memory(memory, fields, *, events, source=None, source_key=''):
     """Write a new experience or append new progress directly onto an existing memory."""
-    link, settings = fields.get('link_to'), (memory.cfg.memory or {}).get('events')
-    if not events or not isinstance(settings, dict) or not settings.get('enabled', True):
-        return {'memory_id': memory.created_id(memory.call('hold', fields, via=via))}
-
+    link = fields.get('link_to')
+    fingerprint = memory.write_fingerprint(fields)
+    legacy = memory.write_fingerprint({k: v for k, v in fields.items() if k not in ('link_to', 'meaning')})
+    with BrainRead(memory.brain_authority.db_path) as reader:
+        receipt = memory.brain_authority._find_pending_claim(reader.connection, 'hold', fingerprint, legacy)
+    if receipt:
+        memory.brain_authority.acknowledge(receipt.seq, receipt.operation_id)
+        return {'memory_id': receipt.memory_id, 'duplicate': True, 'changed': False}
     locked = False
     if link:
         with BrainRead(memory.brain_authority.db_path) as reader:
             locked = reader.state(link)['locked']
         if locked and not (fields.get('title') or '').strip():
             raise ProjectionLocked('This memory is locked; provide a title to save a separate linked memory.')
-    return events.record(
-        fields['content'], fields.get('title', ''), memory_id=None if locked else link,
-        related_memory_id=link if locked else None,
-        why=fields.get('why_remembered', ''), importance=fields.get('importance'),
-        pinned=fields.get('pinned'), interpretation=fields.get('meaning', ''),
-        at=(source or {}).get('to'), source=source, source_key=source_key,
-    ) | {'separate_linked': locked}
+    try:
+        return events.record(
+            fields['content'], fields.get('title', ''), memory_id=None if locked else link,
+            related_memory_id=link if locked else None,
+            why=fields.get('why_remembered', ''), importance=fields.get('importance'),
+            pinned=fields.get('pinned'), interpretation=fields.get('meaning', ''),
+            at=(source or {}).get('to'), source=source, source_key=source_key,
+        ) | {'separate_linked': locked}
+    except Exception as exc:
+        memory.tool_failure('hold', exc)
+        raise
 
 
 class Memory(RecallLifecycle):
@@ -71,16 +78,13 @@ class Memory(RecallLifecycle):
         self.reverify_relationship_evidence = None
         self.recovered_chat_changes = False
         if budget is not None:
-            budget.reconcile_unsettled({'ombre-model-estimate', 'embedding-estimate', 'memory-extraction'})
+            budget.reconcile_unsettled({'embedding-estimate'})
         super().__init__(cfg, store, budget, authority)
         self._fingerprint_key = prepare_write_receipts(self)
 
     def event_memory(self):
         config = self.cfg.memory or {}
         settings = config.get('events')
-        explicit = isinstance(settings, dict)
-        if not explicit and config.get('experience') is None:
-            return None
         with self.mutex:
             if not hasattr(self, '_event_memory'):
                 from veil.brain.event_memory import EventMemory
@@ -115,20 +119,18 @@ class Memory(RecallLifecycle):
             raise
 
     def call(self, name, args, *, via=None):
-        authority, op_id = self.brain_authority, uuid.uuid4().hex if name in ('hold', 'trace_mem') else None
+        if name != 'trace_mem':
+            raise ValueError(f'unsupported authority tool: {name}')
+        authority, op_id = self.brain_authority, uuid.uuid4().hex
         try:
-            embedder = self.embedder() if name in {'hold', 'trace_mem'} else None
+            embedder = self.embedder()
         except (AttributeError, RequestNotSent):
             embedder = None
         try:
-            if not op_id:
-                return authority.call(name, args, embedder=embedder)
             fingerprint_args = ({k: v for k, v in args.items() if k != 'expected_sha256'}
-                                if name == 'trace_mem' and args.get('_panel_edit') is False else args)
-            legacy = (self.write_fingerprint({k: v for k, v in args.items() if k not in ('link_to', 'meaning')})
-                      if name == 'hold' and ('link_to' in args or 'meaning' in args)
-                      else self.write_fingerprint({k: v for k, v in fingerprint_args.items() if k != '_panel_edit'})
-                      if name == 'trace_mem' and args.get('_panel_edit') is False else None)
+                                if args.get('_panel_edit') is False else args)
+            legacy = (self.write_fingerprint({k: v for k, v in fingerprint_args.items() if k != '_panel_edit'})
+                      if args.get('_panel_edit') is False else None)
             receipt = authority.call(name, args, embedder=embedder, via=via,
                                      if_current=chat_source_guard(self, args.get('_source_versions')),
                                      claim=(op_id, self.write_fingerprint(fingerprint_args), legacy))
@@ -137,7 +139,7 @@ class Memory(RecallLifecycle):
         except Exception as exc:
             self.tool_failure(name, exc, getattr(exc, 'operation_id', op_id))
             raise
-        return MemoryToolResult(receipt.reply, receipt.memory_id) if name == 'hold' else receipt.reply
+        return receipt.reply
 
     def title_for(self, memory_id):
         return self._brain_read(lambda r: r.title(memory_id))
@@ -180,10 +182,6 @@ class Memory(RecallLifecycle):
             elif isinstance(operation_id, str) and len(operation_id) == 32 and all(c in '0123456789abcdef' for c in operation_id):
                 fields['operation_id'] = operation_id
         return self._log_failure('memory_tool_failed', exc, tool=tool, **fields)[0]
-
-    @staticmethod
-    def created_id(reply):
-        return reply.memory_receipt[0]
 
     # ---------- Erasure & slash commands ----------
 

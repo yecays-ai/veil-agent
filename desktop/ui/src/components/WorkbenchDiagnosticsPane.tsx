@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Copy } from "lucide-react";
 import type { WorkbenchPaneStatus } from "./WorkbenchInstructionsPane";
 import { api, copyText } from "../liveChat";
-import { VEIL_BUTTON, formatShortTime, useAsyncTask } from "./uiPrimitives";
+import { VEIL_BUTTON, formatShortTime, useLiveRead } from "./uiPrimitives";
 
 type Issue = {
   id: string;
@@ -51,19 +51,13 @@ export function WorkbenchDiagnosticsPane({
   const issues = overview?.issues || [];
   const [hours, setHours] = useState("72");
   const [trace, setTrace] = useState<{ id: string; data: unknown } | null>(null);
-  const task = useAsyncTask();
-  const loadVersion = useRef(0);
   const traceVersion = useRef(0);
 
-  useEffect(() => {
-    if (!active) return;
-    void task.runLatest(
-      loadVersion,
-      () => api<Overview>('/api/diagnostics/overview?failures=1&hours=' + encodeURIComponent(hours)),
-      setOverview,
-    );
-    return () => { ++loadVersion.current; };
-  }, [active, hours, refreshTick]);
+  const task = useLiveRead(
+    () => api<Overview>('/api/diagnostics/overview?failures=1&hours=' + encodeURIComponent(hours)),
+    setOverview,
+    [hours, refreshTick], active,
+  );
 
   useEffect(() => {
     ++traceVersion.current;

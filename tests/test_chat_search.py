@@ -38,6 +38,19 @@ class ChatSearchTests(unittest.TestCase):
         self.assertIn('[*]', first)
         self.assertIn('Did they give a date?', first)
 
+    def test_clues_split_across_adjacent_messages_rank_before_unrelated_newer_hits(self):
+        phrases = ['I wrapped it in ribbon', 'The metal clasp scratched the picture', 'Keep the paper safe']
+        phrases += ['Unrelated diary entry'] * 10 + ['I saw a ribbon at the shop']
+        phrases += ['Nothing special'] * 8 + ['The clasp on a handbag was broken']
+        log = [row('user' if i % 2 == 0 else 'assistant', text, f'2026-12-01T12:{i:02d}:00+00:00',
+                   message_id=f'm{i}') for i, text in enumerate(phrases)]
+        result, found = search_chat(log, ['ribbon', 'clasp'])
+        self.assertTrue(found)
+        first = result.split('#1')[1].split('#2')[0]
+        self.assertIn('all clue words near each other', first)
+        self.assertIn('[chat:m0] I wrapped it in ribbon', first)
+        self.assertIn('[chat:m1] The metal clasp scratched the picture', first)
+
     def test_saved_chat_refs_identify_both_speakers(self):
         log = [
             row('user', 'A shared habit with a badge.', '2026-10-01T12:00:00+00:00', message_id='source_1'),

@@ -107,9 +107,60 @@ def save_undo(db, token, before, after, at, *, check=None):
                 json.dumps(before, ensure_ascii=False), json.dumps(check, ensure_ascii=False)))
 
 
+LEGACY_FILES = (
+    'life-records.json', 'life-moods.json', 'life-daily-checks.jsonl',
+    'calendar-reminders.jsonl', 'calendar-daily-reminders.jsonl', 'calendar-daily-hints.jsonl',
+    'calendar-agreements.jsonl', 'life-records-deleted.jsonl', 'calendar-settings.json',
+)
+
+
+class LegacyCalendarError(ValueError):
+    """Safe to display without exposing a role path or record content."""
+
+
+def _calendar_exists(path):
+    if path.exists() and path.stat().st_size:
+        return True
+    if any((path.parent / name).exists() for name in LEGACY_FILES):
+        raise LegacyCalendarError('检测到旧日历，原件已保留。请先用 865e063b 在隔离副本上转换为 SQLite v5。')
+    return False
+
+
+def _has_schema(db, existing):
+    version = db.execute('PRAGMA user_version').fetchone()[0]
+    if version == SCHEMA_VERSION:
+        return True
+    if version:
+        raise ValueError('Unsupported calendar database version')
+    if existing:
+        # Some SQLite builds accept a truncated file as an empty database.
+        raise OSError('Unrecognized calendar database; original retained')
+    return False
+
+
+def _calendar_columns(db):
+    # table_xinfo includes stored generated columns used by calendar queries.
+    return set(db.execute(
+        "SELECT t.name, c.name FROM sqlite_schema AS t "
+        "JOIN pragma_table_xinfo(t.name) AS c WHERE t.type = 'table'"))
+
+
+def check_calendar_restore(path):
+    if not _calendar_exists(path) and not path.exists():
+        return
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        _has_schema(db, existing=True)
+        if db.execute('PRAGMA quick_check').fetchone() != ('ok',):
+            raise ValueError('Calendar database integrity check failed')
+        with closing(sqlite3.connect(':memory:')) as expected:
+            create_schema(expected)
+            if not _calendar_columns(expected) <= _calendar_columns(db):
+                raise ValueError('Calendar database is missing required tables or columns')
+
+
 class CalendarDB:
-    def __init__(self, store, character_id, migrate):
-        self.store, self.migrate = store, migrate
+    def __init__(self, store, character_id):
+        self.store = store
         self.path = Path(store.root) / character_id / 'calendar.sqlite3'
         self.revision = 0
         self._active = None
@@ -122,21 +173,13 @@ class CalendarDB:
                 return
             self.path.parent.mkdir(parents=True, exist_ok=True)
             try:
-                existing = self.path.exists() and self.path.stat().st_size > 0
+                existing = _calendar_exists(self.path)
                 with closing(sqlite3.connect(self.path)) as db, db:
                     db.execute('PRAGMA foreign_keys=ON')
                     db.create_function('effective_state', 3, effective_state, deterministic=True)
-                    ready = read and db.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION
-                    db.execute('BEGIN' if ready else 'BEGIN IMMEDIATE')
-                    version = db.execute('PRAGMA user_version').fetchone()[0]
-                    if version not in (0, SCHEMA_VERSION):
-                        raise ValueError('Unsupported calendar database version')
-                    if not version:
-                        # Some SQLite builds accept a truncated file as an empty database.
-                        if existing:
-                            raise OSError('Unrecognized calendar database; original retained')
+                    db.execute('BEGIN' if read and existing else 'BEGIN IMMEDIATE')
+                    if not _has_schema(db, existing):
                         create_schema(db)
-                        self.migrate(self.path.parent, db)
                         db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
                     self._active = db
                     try:

@@ -218,20 +218,6 @@ class ToolRowTests(unittest.TestCase):
             with self.assertRaises(UserError):
                 tools.save('../find-item', 'Invalid')
 
-    def test_retired_tool_description_is_not_imported(self):
-        from veil.prompts.tools import ToolText
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'tool.read_the_notes.md').write_text('Lan’s original wording.', encoding='utf-8')
-            tools = ToolText(root)
-            self.assertNotIn('read_notes', tools.all())
-            tools.save('read_notes', 'Current wording.')
-            self.assertEqual(tools.all()['read_notes'], 'Current wording.')
-            tools.reset('read_notes')
-            self.assertNotIn('read_notes', tools.all())
-            self.assertEqual(len(list(root.glob('*.before-reset-*'))), 1)
-            self.assertTrue((root / 'tool.read_the_notes.md').is_file())
-
     def test_tool_rows_come_from_the_tool_list_and_are_editable(self):
         import json
         from urllib.request import Request, urlopen

@@ -12,9 +12,7 @@ class RegenerationTests(unittest.TestCase):
     """Ticket 137: regeneration finds the original user turn and never borrows another one."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cfg = write_character(root, character='history_rounds = 20')
         self.store = Store(root / 'data')
 

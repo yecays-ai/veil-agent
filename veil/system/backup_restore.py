@@ -668,11 +668,18 @@ def _stage_restore(backup, stage, manifest):
     _verify_restored_files(stage, manifest["files"], "备份在校验后发生变化，恢复已取消。")
 
 
-def _check_brain_restore(stage):
+def _check_database_restore(stage):
     from contextlib import closing
 
     from veil.brain.storage.brain_migrate import UPGRADE_REQUIRED, require_current
     from veil.brain.storage.brain_read import connect_readonly
+    from veil.life.calendar_db import check_calendar_restore
+
+    for role in (stage / "data").glob("*/"):
+        try:
+            check_calendar_restore(role / "calendar.sqlite3")
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            raise BackupError(f"{role.name}/calendar.sqlite3: {exc}") from exc
 
     for path in (stage / "data").glob("*/brain.db"):
         try:
@@ -744,7 +751,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
     try:
         with cold_lock(target, create_session=True) as lock:
             _stage_restore(backup, stage, manifest)
-            _check_brain_restore(stage)
+            _check_database_restore(stage)
             tombstone_sources = [target]
             if original_safety is not None:
                 tombstone_sources.append(original_safety)
