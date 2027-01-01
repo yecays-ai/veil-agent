@@ -553,6 +553,8 @@ class ToolFirstDreamTests(unittest.TestCase):
                 schemas = {t['function']['name']: t['function']['parameters']['properties'] for t in tools}
                 self.assertIn('pending_only', schemas['mem_shelf'])
                 self.assertIn('pending_only', schemas['my_log'])
+                self.assertIn('pending_only', schemas['dig_back'])
+                self.assertIn('pending_only=true', schemas['dig_back']['after']['description'])
                 self.assertNotIn('capabilities', schemas['my_log']['view']['enum'])
                 return _tool_msg([
                     ('pending-memory', 'mem_shelf', {'pending_only': True}),

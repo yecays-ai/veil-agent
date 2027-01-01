@@ -2,6 +2,7 @@
 import base64
 import json
 import re
+from copy import deepcopy
 from datetime import datetime
 from hashlib import sha256
 
@@ -19,6 +20,7 @@ from veil.core.agent_types import (
     character_can_read_chat,
     character_chat_text,
     is_shared_chat_message,
+    message_id_for,
     user_name,
     whisper_payload,
 )
@@ -64,6 +66,15 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
         'until': {'type': 'string', 'maxLength': 32},
     }, 'additionalProperties': False},
 }}
+
+
+def tool_schema(*, dream=False):
+    schema = deepcopy(TOOL_SCHEMA) if dream else TOOL_SCHEMA
+    if dream:
+        props = schema['function']['parameters']['properties']
+        props['pending_only'] = {'type': 'boolean', 'description': 'Only items pending when this Dream began. Omit to browse all visible history.'}
+        props['after']['description'] = 'With tool or pending_only=true: reuse next_after from the previous page.'
+    return schema
 
 
 def saved_web_searches(tool_rows):
@@ -495,8 +506,10 @@ def query_chat_history(chat, args, wrap_untrusted_tool_data, *, tool_call_id='')
     states = interaction.project_message_states(chat, targets=targets) if target or fav else {}
 
     def included(row):
+        if row.get('print_receipt') or chat.turn.regeneration_parent_message_id:
+            row = processing.chat_event(row)
         return (character_can_read_chat(row) and not processing.is_replaced_reply(chat, row)
-                and (not fav or states.get(row['message_id'], {}).get('character_favorite')))
+                and (not fav or states.get(message_id_for(row), {}).get('character_favorite')))
 
     if target:
         if not included(target):
@@ -507,9 +520,18 @@ def query_chat_history(chat, args, wrap_untrusted_tool_data, *, tool_call_id='')
         if state != '成功':
             return result, state
     else:
-        rows = [r for r in processing.chat_rows(chat) if included(r)]
+        rows = [r for r in chat.store.read_incremental(chat.path) if included(r)]
+        selected = range(len(rows))
+        if first or last:
+            selected = {i for i, row in enumerate(rows) if _in_period(_local(row.get('time')), first, last)}
+            if kw and not fav:
+                selected = {j for i in selected for j in range(max(0, i - CONTEXT_EACH_SIDE), min(len(rows), i + CONTEXT_EACH_SIDE + 1))}
+        # Keep positions: removing gaps would change neighbour ranking and excerpt context.
+        rows = [processing.chat_event(row) if i in selected else None for i, row in enumerate(rows)]
         source_rows = set()
         for row in rows:
+            if not row:
+                continue
             original = row['content']
             row['content'] = character_chat_text(original, row['message_id'])
             if fav and (note := states[row['message_id']].get('character_favorite_note')):

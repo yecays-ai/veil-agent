@@ -266,6 +266,8 @@ class FormationFlowTests(unittest.TestCase):
             if messages[-1]['role'] == 'user':
                 edit_message(self.chat, 'A', 'corrected delivery')
                 delete_messages(self.chat, ['B'])
+                schema = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'dig_back')
+                self.assertIn('pending_only', schema['parameters']['properties'])
                 return dream._tool_msg([('browse', 'dig_back', {'pending_only': True})]), 100, 10, 0, 'tool_calls'
             self.assertIn('Delivery C', messages[-1]['content'])
             self.assertNotIn('Delivery A', messages[-1]['content'])

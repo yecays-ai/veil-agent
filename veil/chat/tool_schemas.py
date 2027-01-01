@@ -167,7 +167,7 @@ def task_access(chat, autonomy):
 def _available_schemas(chat, configurable):
     from veil.autonomy.thoughts import THOUGHT_TOOL
     from veil.chat.chat_appearance import TOOL as CHAT_APPEARANCE
-    from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
+    from veil.chat.chat_search import tool_schema as chat_search_schema
     from veil.life.bookkeeping import BOOKKEEPING_TOOL
     from veil.life.life_metrics import paired
     from veil.life.life_records import LIFE_TOOL
@@ -183,11 +183,12 @@ def _available_schemas(chat, configurable):
     glance = not configurable and chat.bg and chat.bg.is_glance
     access = (dict(jobs=chat.user_notices, owner=True, task_control=True) if configurable
               else task_access(chat, chat.turn.autonomy))
+    chat_search = chat_search_schema(dream=chat.turn.dream and not configurable)
     schemas = permitted_tools(chat.tools.tools if chat.tools else [],
                               host_execution=host_on and (access['task_control'] or autonomous and not glance),
                               host_paths=access['task_control'])
     if chat.turn.dream and not configurable:
-        schemas.extend([AUTONOMY_HISTORY, CHAT_SEARCH, THOUGHT_TOOL])
+        schemas.extend([AUTONOMY_HISTORY, chat_search, THOUGHT_TOOL])
         if chat.profile:
             schemas.extend([PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL])
         return [s for s in schemas if s['function']['name'] in DREAM_TOOLS]
@@ -222,7 +223,7 @@ def _available_schemas(chat, configurable):
             fn['description'] += ' Current reads this wake’s receipts.'
         views.append('capabilities')
         fn['description'] += ' Capabilities lists dated changes.'
-        schemas.extend([history, CHAT_SEARCH])
+        schemas.extend([history, chat_search])
         if chat.profile:
             schemas.extend([PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL])
         schemas.append(THOUGHT_TOOL)
@@ -276,13 +277,11 @@ def tool_schemas(chat, *, full=False, remaining=float('inf')):
         return schemas
     if chat.turn.dream:
         for i, schema in enumerate(schemas):
-            if schema['function']['name'] in ('mem_shelf', 'my_log', 'dig_back'):
+            if schema['function']['name'] in ('mem_shelf', 'my_log'):
                 schema = deepcopy(schema)
                 props = schema['function']['parameters']['properties']
                 props['pending_only'] = _p(
                     'boolean', description='Only items pending when this Dream began. Omit to browse all visible history.')
-                if schema['function']['name'] == 'dig_back':
-                    props['after'] = _p('string', description='With tool or pending_only=true: reuse next_after from the previous page.')
                 schemas[i] = schema
     elif chat.tool_groups:
         groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
