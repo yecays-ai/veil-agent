@@ -797,7 +797,7 @@ apps_file = "windows-apps.toml"
 idle_seconds = 3
 ''')
             self.assertEqual(cfg.windows_interaction, {
-                'enabled': True, 'idle_seconds': 3, 'apps_path': role / 'windows-apps.toml',
+                'enabled': True, 'idle_seconds': 3, 'apps_path': role.resolve() / 'windows-apps.toml',
             })
             self.assertEqual(cfg.tools['max_steps'], 6)
             store = Store(root / 'data')
