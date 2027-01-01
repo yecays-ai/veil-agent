@@ -449,18 +449,15 @@ class WaitWhileLanTypesTests(ChatTestCase):
         self.assertEqual([row['content'] for row in batch.user_events], ['first', 'voice-note'])
         self.assertFalse(hub.is_user_composing())
 
-    def test_send_gap_expires_without_a_client_timer_and_real_input_takes_over(self):
+    def test_composer_releases_immediately_and_ignores_stale_state(self):
         from veil.server.input_coordinator import InputCoordinator
         coord = InputCoordinator(clock=lambda: clock)
         clock = 10
         coord.set_composing(True, 'phone', 1)
-        coord.set_composing(False, 'phone', 2, sent=True, activity=False)
-        clock += 1
-        self.assertTrue(coord.is_composing())
-        clock += .3
+        coord.set_composing(False, 'phone', 2, activity=False)
         self.assertFalse(coord.is_composing())
         coord.set_composing(True, 'phone', 4)
-        coord.set_composing(False, 'phone', 3, sent=True)
+        coord.set_composing(False, 'phone', 3)
         clock += 2
         self.assertTrue(coord.is_composing())
         coord.set_composing(False, 'phone', 5)

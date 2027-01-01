@@ -82,21 +82,17 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
   const seq = useRef(0);
   const composing = useRef<boolean | undefined>(false);
 
-  const ime = useRef(false);
-  const composerPresence = () => {
-    const field = document.activeElement;
-    const editing = field instanceof HTMLTextAreaElement && field.matches("[data-chat-draft]") &&
-      (isEditingMobileDraft?.() ?? document.hasFocus()) && (ime.current || !!field.value.trim());
-    const keyboard = mobile && document.documentElement.classList.contains("phone-keyboard-open");
-    return lock.current || delivery.stickerPending() || (!document.hidden && (keyboard || tray.current || editing));
-  };
+  const composerPresence = () =>
+    lock.current || delivery.stickerPending() || (!document.hidden && (tray.current ||
+      (mobile && document.documentElement.classList.contains("phone-keyboard-open")) ||
+      (isEditingMobileDraft?.() ?? (document.hasFocus() && !!document.activeElement?.matches("[data-chat-draft]")))));
 
-  function syncComposing(active = composerPresence(), reason?: "input" | "sent" | "renew") {
+  function syncComposing(active = composerPresence(), reason?: "input" | "renew") {
     if (!chatScope || (active === composing.current && !reason)) return;
     composing.current = active;
     const revision = ++seq.current;
     void api("/api/composing", {
-      composing: active, client_id: client.current, seq: revision, activity: reason === "input", sent: reason === "sent",
+      composing: active, client_id: client.current, seq: revision, activity: reason === "input",
     }).catch(() => {
       if (seq.current === revision) composing.current = undefined;
     });
@@ -149,19 +145,13 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
 
   useEffect(() => {
     const update = () => syncComposing();
-    const activity = (event: Event) => {
-      if (!(event.target instanceof HTMLElement && event.target.matches("[data-chat-draft]"))) return update();
-      if (event.type === "compositionstart") ime.current = true;
-      if (event.type === "compositionend" || event.type === "focusout") ime.current = false;
-      const active = composerPresence();
-      if (!active && composing.current === false && (event.type === "pointerdown" || event.type === "focusin")) return;
-      syncComposing(active, "input");
-    };
+    const activity = (event: Event) => syncComposing(undefined,
+      event.target instanceof HTMLElement && event.target.matches("[data-chat-draft]") ? "input" : undefined);
     const timer = setInterval(() => {
       if (composing.current || composerPresence()) syncComposing(undefined, "renew");
     }, 23000);
     const sub = new AbortController();
-    for (const ev of ["focusin", "focusout", "input", "compositionstart", "compositionend", "pointerdown"])
+    for (const ev of ["focusin", "focusout", "input", "pointerdown"])
       document.addEventListener(ev, activity, { signal: sub.signal });
     document.addEventListener("visibilitychange", update, { signal: sub.signal });
     for (const ev of ["blur", "focus", "veil:composer-visibility"]) window.addEventListener(ev, update, { signal: sub.signal });

@@ -214,7 +214,7 @@ export function ChatComposer(props: ChatComposerProps) {
   };
 
   const keepDraftFocus = (e: React.PointerEvent | React.MouseEvent) => {
-    if (compactMobile && e.button === 0 && document.activeElement === textareaRef.current) e.preventDefault();
+    if (e.button === 0 && document.activeElement === textareaRef.current) e.preventDefault();
   };
   const focusGuard = { onPointerDown: keepDraftFocus, onMouseDown: keepDraftFocus };
 
