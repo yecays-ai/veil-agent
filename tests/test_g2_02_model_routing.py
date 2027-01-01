@@ -11,6 +11,7 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
+from tests.chat_fixture import save_role_options, save_fallbacks
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import reply_cadence
 from veil.chat import tool_schemas as chat_tools
@@ -247,7 +248,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def _make_chat(self, harness, *, authorized=('builtin:backup',), daily=Decimal('10'), tools=None, plain=False, real_files=False, data_dir='data'):
         cfg = load_character(self.root, 'test')
         if authorized is not None:
-            cfg.models.save({'authorized_models': list(authorized)})
+            save_fallbacks(cfg.models, authorized)
         store = Store(self.root / data_dir)
         budget = Budget(store, daily=daily, monthly=Decimal('300'), clock=lambda: self.now_dt.isoformat())
         budget.bind_model_settings(cfg.models)
@@ -313,7 +314,8 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         hub, ids, calls = self._priced_chat(respond, cap='3')
         hub.use_model('peter', ids['large'])
-        hub.save_models({'authorized_models': [ids['large']]})
+        for mid in [ids['large']]:
+            hub.save_models({'fallback': {'id': mid, 'enabled': True}})
         self.assertEqual(hub.chat.send('Write a note'), 'Done.')
         self.assertEqual([r['model'] for r in calls], ['large', 'standard'])
         self.assertEqual(hub.chat.budget.totals(), (3, 3, 0))
@@ -335,7 +337,8 @@ class G202ModelRoutingTests(unittest.TestCase):
             models.append({'endpoint': plan['id'], 'model': 'fake-plan', 'billing': 'subscription'})
             saved = hub.save_models({'endpoints': [catalog['endpoints'][0], plan], 'models': models})
             plan_id = next(m['id'] for m in saved['models'] if m['model'] == 'fake-plan')
-            hub.save_models({'authorized_models': [plan_id, ids['quota']]})
+            for mid in [plan_id, ids['quota']]:
+                hub.save_models({'fallback': {'id': mid, 'enabled': True}})
         with patch('veil.core.chatgpt_plan.connected', return_value=False):
             self.assertEqual(hub.chat.send('Write a note'), 'Done.')
         self.assertEqual(len(hub.chat.tools.invocations), 1)
@@ -401,7 +404,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 _tool_call(str(len(calls)), 'swap_brain', args)]))
 
         hub, ids, calls = self._priced_chat(respond, cap='6')
-        hub.save_models({'authorized_models': [ids['large']]})
+        for mid in [ids['large']]:
+            hub.save_models({'fallback': {'id': mid, 'enabled': True}})
         hub.activity.set_budget_limits({'autonomy': '10'})
         with hub.chat.background_turn('wake', run_budget=Decimal(6)):
             self.assertEqual(hub.chat.send('Inspect and switch', autonomy=True), 'Done.')
@@ -433,7 +437,8 @@ class G202ModelRoutingTests(unittest.TestCase):
             return httpx.Response(200, json=_completion_json(req['model'], tool_calls=batch))
 
         hub, ids, calls = self._priced_chat(respond, cap=cap)
-        hub.save_models({'authorized_models': [ids[model]]})
+        for mid in [ids[model]]:
+            hub.save_models({'fallback': {'id': mid, 'enabled': True}})
         self.assertEqual(hub.chat.send('Check and switch'), 'Done.')
         self.assertEqual([r['model'] for r in calls], ['standard', 'standard', model])
         self.assertEqual(hub.chat.budget.totals(), (Decimal(cap), Decimal(cap), 0))
@@ -507,7 +512,9 @@ class G202ModelRoutingTests(unittest.TestCase):
         view = hub.chat.cfg.models.public()
         models = [m for m in view['models'] if not m['builtin']]
         next(m for m in models if m['id'] == ids['alias'])['reasoning_field'] = 'reasoning'
-        hub.save_models({'endpoints': view['endpoints'], 'models': models, 'authorized_models': [ids['alias']]})
+        hub.save_models({'endpoints': view['endpoints'], 'models': models})
+        for mid in [ids['alias']]:
+            hub.save_models({'fallback': {'id': mid, 'enabled': True}})
         with hub.chat.background_turn('wake', run_budget=Decimal(2)), self.assertRaises(RequestFailed):
             hub.chat.send('Try once', autonomy=True)
         self.assertEqual(len(calls), 1)
@@ -519,7 +526,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub, ids, calls = self._priced_chat(lambda _: httpx.Response(503, json={'error': {'message': 'down'}}), alias=True)
         hub.use_model('peter', ids['quota'])
         hub.use_model('autonomy', ids['standard'])
-        hub.save_models({'authorized_models': [ids['alias'], ids['large']]})
+        for mid in [ids['alias'], ids['large']]:
+            hub.save_models({'fallback': {'id': mid, 'enabled': True}})
         hub.activity.set(True)
         controller = AutonomyController(hub.chat, hub)
         hub.activity.set_budget_limits({'autonomy': '12', 'daily_max_runs': 3})
@@ -545,7 +553,8 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub, ids, calls = self._priced_chat(respond, alias=True)
         hub.use_model('peter', ids['quota'])
         hub.use_model('autonomy', ids['alias'])
-        hub.save_models({'authorized_models': [ids['standard'], ids['large']]})
+        for mid in [ids['standard'], ids['large']]:
+            hub.save_models({'fallback': {'id': mid, 'enabled': True}})
         # Pre-upgrade routing files stored cooldown by editable candidate ID.
         hub.chat.model_router.record_failure(ids['standard'], 'rate_limit', ProviderHTTPError(429, 'legacy'), retry_after=120)
         harness = FakeProviderHarness(dict.fromkeys(('standard', 'large', 'quota'), respond))
@@ -1087,7 +1096,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             dict(common, protocol='gemini_native', cny_per_call='0.20')]})
         ids = {m['protocol']: m['id'] for m in view['models'] if not m['builtin']}
         cfg.models.use('peter', ids['openai'])
-        cfg.models.save({'authorized_models': [ids['gemini_native']]})
+        save_fallbacks(cfg.models, [ids['gemini_native']])
         chat.model_router.record_failure(ids['openai'], 'rate_limit', ProviderHTTPError(429, 'limit'), retry_after=60)
         with patch('veil.core.model_client.connection_pool') as pool, budget.autonomous(cfg.id, wake_id='test-wake'):
             pool.return_value.post.return_value = httpx.Response(200, json={
@@ -1114,11 +1123,9 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
         cfg, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
         cfg.models.use('peter', 'builtin:backup')
-        cfg.models.save({'request_options': {'peter': {
-            'reasoning_effort': 'medium', 'extra_body': {'seed': 19},
-        }}})
+        save_role_options(cfg.models, 'peter', {'reasoning_effort': 'medium', 'extra_body': {'seed': 19}})
         cfg.models.use('peter', 'builtin:primary')
-        cfg.models.save({'request_options': {'peter': {'reasoning_effort': 'high'}}})
+        save_role_options(cfg.models, 'peter', {'reasoning_effort': 'high'})
 
         reply = chat.send('Need continuity', autonomy=True)
 
@@ -1209,7 +1216,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, state_sel, _ = chat.model_router.invoke_tool(
             chat.cfg, chat.budget, chat.model, {'action': 'select', 'model_id': 'builtin:backup'}, tools=chat_tools.tool_schemas(chat))
         self.assertEqual(state_sel, '成功')
-        cfg.models.save({'authorized_models': []})  # revoked!
+        save_fallbacks(cfg.models, [])  # revoked!
         harness.calls.clear()
         with self.assertRaises(RequestFailed):
             chat.send('After revocation')
@@ -2429,7 +2436,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 harness = FakeProviderHarness({'deepseek-flash': lambda _: httpx.Response(
                     200, json=_completion_json('deepseek-flash', 'Done.'))})
                 cfg, _, _, chat, _ = self._make_chat(harness, authorized=[])
-                cfg.models.save({'request_options': {'peter': {'max_tokens': 8192}} if source == 'role' else {}})
+                if source == 'role':
+                    save_role_options(cfg.models, 'peter', {'max_tokens': 8192})
                 chat.user_notices.subagents = SimpleNamespace(active_count=lambda: 1, active_context=lambda: 'Active job.')
                 self.assertEqual(chat.send('Check progress.'), 'Done.')
                 self.assertEqual(harness.calls[0]['max_tokens'], 8192)
@@ -2469,9 +2477,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         harness = FakeProviderHarness({'custom-think': primary})
         cfg, _, _, chat, _ = self._make_chat(harness, authorized=[])
-        cfg.models.save({'request_options': {'autonomy': {
-            'extra_body': {'thinking': {'type': 'enabled'}},
-        }}})
+        save_role_options(cfg.models, 'autonomy', {'extra_body': {'thinking': {'type': 'enabled'}}})
         self.assertEqual(chat.send('Check relay work.', autonomy=True), '')
         self.assertEqual(len(harness.calls), 1)
         # System notice after assistant also gets user wake boundary because thinking=enabled
@@ -2498,7 +2504,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                     return _fixture_reply('other-model', 'Finished the wake.')
                 harness = FakeProviderHarness({'other-model': relay})
                 cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[], data_dir=expected or 'default')
-                cfg.models.save({'output_limits': {'tools': 4096}, 'request_options': {'autonomy': settings}})
+                cfg.models.save({'output_limits': {'tools': 4096}})
+                save_role_options(cfg.models, 'autonomy', settings)
                 with patch('openai.OpenAI', side_effect=harness.openai_factory):
                     self.assertEqual(chat.send('Check recent activity.', autonomy=True), 'Finished the wake.')
                 self.assertEqual(len(harness.calls), 2)

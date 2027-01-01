@@ -16,7 +16,7 @@ from starlette.responses import Response
 from veil import phone_activity
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VIDEO_UPLOAD_BYTES
 from veil.core.agent_types import MESSAGE_ID_RE
-from veil.core.model_settings import OPTIONAL_ROLES, ROLES, basic_request_update
+from veil.core.model_settings import OPTIONAL_ROLES, ROLES
 from veil.server.chat_timeline import valid_message_action
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.http_transport import (
@@ -297,8 +297,6 @@ class MobileGateway(MobileAssets, HTTPTransport):
             action = payload.get('action')
             if not isinstance(action, str) or action not in PROFILE_ACTIONS:
                 raise ValueError('This profile action is desktop-only')
-        elif path == '/api/models' and 'request_parameters' in payload:
-            basic_request_update(payload)
         elif path == '/api/models/use':
             role, mid = payload.get('role'), payload.get('model')
             allow_empty = role in OPTIONAL_ROLES and mid == ''

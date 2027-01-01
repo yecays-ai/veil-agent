@@ -9,6 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests.chat_fixture import save_role_options, save_fallbacks
 from veil.core.model_settings import FOLLOW_CHAT, ModelSettings, SettingsConflict, SettingsError
 from veil.core.veil_agent import Budget, Chat, Store, load_character, make_model
 from veil.core.agent_types import BudgetExceeded, UserError
@@ -105,10 +106,11 @@ class ModelSettingsTests(unittest.TestCase):
                                      'model': 'gpt-6.3-astra', 'label': 'Subscription Astra',
                                      'billing': 'subscription', 'max_input_tokens': 100000}]})
             mid = next(m['id'] for m in view['models'] if not m['builtin'])
-            cfg.models.save({'authorized_models': ['builtin:fake'], 'request_options': {'peter': {'max_tokens': 73}}})
+            save_fallbacks(cfg.models, ['builtin:fake'])
+            save_role_options(cfg.models, 'peter', {'max_tokens': 73})
             cfg.models.use('peter', mid)
             cfg.models.use('glance', FOLLOW_CHAT)
-            cfg.models.save({'request_options': {'peter': {'reasoning_effort': 'high'}}})
+            save_role_options(cfg.models, 'peter', {'reasoning_effort': 'high'})
             cfg = load_character(self.root, 'test')
             self.assertEqual(cfg.models.public()['request_options']['peter'], {'reasoning_effort': 'high'})
             self.assertEqual([c['id'] for c in cfg.models.authorized_candidates()], [mid])
@@ -169,7 +171,7 @@ class ModelSettingsTests(unittest.TestCase):
 
         self.assertIn('chatgpt_plan login', cfg.models.public()['migration_notice'])
         with self.assertRaisesRegex(SettingsError, '输出上限'):
-            cfg.models.save({'request_options': {'peter': {'max_tokens': 100}}})
+            save_role_options(cfg.models, 'peter', {'max_tokens': 100})
         cfg.models.use('peter', 'builtin:fake')
         self.assertEqual(cfg.models.public()['request_options']['peter']['max_tokens'], 73)
 
@@ -180,7 +182,7 @@ class ModelSettingsTests(unittest.TestCase):
         view = cfg.models.save({'endpoints': [endpoint], 'models': [{'endpoint': endpoint['id'],
                             'model': 'quota-model', 'billing': 'subscription', 'max_input_tokens': 6000}]})
         mid = next(m['id'] for m in view['models'] if not m['builtin'])
-        cfg.models.save({'authorized_models': ['builtin:fake']})
+        save_fallbacks(cfg.models, ['builtin:fake'])
         cfg.models.use('autonomy', mid)
         cfg.models.use('glance', mid)
         _, _, p = cfg.models.chosen('autonomy')
@@ -432,12 +434,12 @@ class ModelSettingsTests(unittest.TestCase):
         from veil.core.model_settings import request_config
         cfg, relay = self.add_relay()
         settings = cfg.models
-        settings.save({'request_options': {'peter': {'reasoning_effort': 'high', 'max_tokens': 80}}})
+        save_role_options(settings, 'peter', {'reasoning_effort': 'high', 'max_tokens': 80})
         def dream():
             return request_config(cfg, 'dream', None, chat_limit=False).provider
         self.assertEqual(dream()['_request_options'], {'reasoning_effort': 'high'})
         settings.use('dream', relay)
-        settings.save({'request_parameters': {'role': 'dream', 'values': {'reasoning_effort': 'low'}}})
+        save_role_options(settings, 'dream', {'reasoning_effort': 'low'})
         cfg = load_character(self.root, 'test')
         self.assertEqual(dream()['model'], '[k]fake-sonnet')
         self.assertEqual(dream()['_request_options']['reasoning_effort'], 'low')
@@ -455,37 +457,39 @@ class ModelSettingsTests(unittest.TestCase):
         previous = settings.public()['use']['peter']
         patch = {'role_options': {'role': 'peter', 'model': previous,
                                   'previous': {}, 'values': {'temperature': 0.4}}}
-        settings.save({'request_parameters': {'role': 'glance', 'values': {'top_p': 0.7}}})
+        save_role_options(settings, 'glance', {'top_p': 0.7})
         settings.save(patch)
         expected = {'peter': {'temperature': 0.4}, 'glance': {'top_p': 0.7}}
         with self.assertRaises(SettingsConflict):
             settings.save(patch)
         self.assertEqual(load_character(self.root, 'test').models.public()['request_options'], expected)
-        settings.save({'use': {'peter': model}})
+        settings.use('peter', model)
         with self.assertRaises(SettingsConflict):
             settings.save(patch)
 
-    def test_phone_parameters_save_and_reset_keep_desktop_only_values(self):
+    def test_role_parameters_preserve_route_options_from_quick_selector(self):
         cfg, _ = self.add_relay()
         desktop = {'extra_body': {'seed': 17}, 'extra_headers': {'X-Name': 'local'}}
-        cfg.models.save({'request_options': {
-            'peter': {**desktop, 'temperature': 0.4},
-            'glance': {'top_p': 0.7},
-        }})
+        save_role_options(cfg.models, 'peter', {**desktop, 'temperature': 0.4})
+        save_role_options(cfg.models, 'glance', {'top_p': 0.7})
         values = {'temperature': 0, 'top_p': 0.75, 'max_tokens': 12, 'reasoning_effort': 'high'}
-        patch = {'request_parameters': {'role': 'peter', 'values': values}}
         expected = {'peter': {**desktop, **values}, 'glance': {'top_p': 0.7}}
-        self.assertEqual(cfg.models.save(patch)['request_options'], expected)
+        self.assertEqual(save_role_options(cfg.models, 'peter', expected['peter'])['request_options'], expected)
         self.assertEqual(load_character(self.root, 'test').models.public()['request_options'], expected)
-        with self.assertRaises(SettingsError):
-            cfg.models.save({'request_parameters': {'role': 'peter', 'values': {'extra_body': {}}}})
-        self.assertEqual(cfg.models.save({'request_parameters': {'role': 'peter', 'values': {}}})['request_options'],
+        persisted = cfg.models.path.read_bytes()
+        for retired in ({'request_parameters': {'role': 'peter', 'values': {}}}, {'request_options': {}},
+                        {'use': {'peter': 'builtin:fake'}}, {'authorized_models': ['builtin:fake']}):
+            with self.assertRaises(SettingsError):
+                cfg.models.save(retired)
+        self.assertEqual(cfg.models.path.read_bytes(), persisted)
+        self.assertEqual(cfg.models.public()['request_options'], expected)
+        self.assertEqual(save_role_options(cfg.models, 'peter', desktop)['request_options'],
                          {'peter': desktop, 'glance': {'top_p': 0.7}})
 
     def test_settings_edit_preserves_hidden_modalities_only_for_the_same_model(self):
         cfg, model_id = self.add_relay()
         self.assertNotIn('reasoning_field', cfg.models.chosen('peter')[2])
-        payload = json.loads(json.dumps(cfg.models.data))
+        payload = {key: json.loads(json.dumps(cfg.models.data[key])) for key in ('endpoints', 'models')}
         payload['models'][0]['input_modalities'] = ['text', 'image']
         cfg.models.save(payload)
         cfg.models.use('peter', model_id)
@@ -524,7 +528,8 @@ class ModelSettingsTests(unittest.TestCase):
                 return chat_dispatch._invoke_subagent_tool(chat, {'task': 'Fictional routing check'}, False)[0]
             with patch.object(chat.user_notices, 'subagents', runner):
                 models = chat_cfg.models
-                models.save({'request_options': {'peter': {'reasoning_effort': 'high'}, 'delegate': {'reasoning_effort': 'low'}}})
+                save_role_options(models, 'peter', {'reasoning_effort': 'high'})
+                save_role_options(models, 'delegate', {'reasoning_effort': 'low'})
                 self.assertEqual(pick(), ('fake-model', 'low', models.revision))
                 main_model = models.chosen('peter')[0]
                 models.use('delegate', main_model)
@@ -901,7 +906,7 @@ output_cny_per_million = "2"
         from veil.core.veil_agent import memory_available, prepare_chat
         cfg, model_id = self.add_relay()
         cfg.models.use('peter', model_id)
-        cfg.models.save({'request_parameters': {'role': 'peter', 'values': {'reasoning_effort': 'high'}}})
+        save_role_options(cfg.models, 'peter', {'reasoning_effort': 'high'})
         path = cfg.models.path
         data = json.loads(path.read_bytes())
         expected = cfg.models.public()
@@ -1020,7 +1025,8 @@ output_cny_per_million = "2"
         vendor = {'extra_body': {'reasoning_effort': 'low', 'relay_mode': 'fixture'},
                   'extra_headers': {'X-Route': 'fixture'}}
         desktop = {'reasoning_effort': 'high', 'max_tokens': 42, 'temperature': 0.4, 'top_p': 0.7, **vendor}
-        settings.save({'request_options': {'peter': desktop}, 'authorized_models': ['builtin:fake']})
+        save_fallbacks(settings, ['builtin:fake'])
+        save_role_options(settings, 'peter', desktop)
         self.assertEqual(settings.authorized_candidates()[1]['provider']['_request_options'], {'max_tokens': 42})
 
         requests = []
@@ -1032,8 +1038,7 @@ output_cny_per_million = "2"
                 chat.send('fixture A')
                 settings.use('peter', 'builtin:fake')
                 chat.send('fixture B')
-                settings.save({'request_parameters': {'role': 'peter', 'values': {
-                    'max_tokens': 42, 'reasoning_effort': 'medium'}}})
+                save_role_options(settings, 'peter', {'max_tokens': 42, 'reasoning_effort': 'medium'})
                 chat.send('fixture C')
                 settings.use('peter', relay)
                 settings.reload()
@@ -1061,7 +1066,7 @@ output_cny_per_million = "2"
         cfg, relay = self.add_relay()
         settings = cfg.models
         settings.use('peter', relay)
-        settings.save({'request_parameters': {'role': 'peter', 'values': {'reasoning_effort': 'high'}}})
+        save_role_options(settings, 'peter', {'reasoning_effort': 'high'})
         raw = json.loads(settings.path.read_text(encoding='utf8'))
         route, options = next(iter(raw['route_request_options']['peter'].items()))
         old_key = json.dumps(json.loads(route)[:3], separators=(',', ':'))
@@ -1082,21 +1087,21 @@ output_cny_per_million = "2"
         cfg, relay = self.add_relay()
         settings = cfg.models
         settings.use('peter', relay)
-        settings.save({'request_parameters': {'role': 'peter', 'values': {
-            'reasoning_effort': 'high', 'temperature': 0.4, 'max_tokens': 42}}})
+        save_role_options(settings, 'peter', {'reasoning_effort': 'high', 'temperature': 0.4, 'max_tokens': 42})
         raw = json.loads(settings.path.read_text(encoding='utf8'))
         settings.reload()
         before = settings.public()
         original_model = raw['models'][0]['model']
         raw['models'][0]['model'] = 'new-gemini'
-        payload = {**raw, 'request_options': before['request_options']}
-        with self.assertRaises(SettingsError):
-            settings.save({**payload, 'request_options': {'peter': {'reasoning_effort': 'max'}}})
+        payload = {'endpoints': raw['endpoints'], 'models': raw['models']}
+        stale = {'role_options': {'role': 'peter', 'model': relay, 'previous': before['request_options']['peter'],
+                                  'values': {'reasoning_effort': 'max'}}}
         self.assertEqual(settings.save(payload)['request_options']['peter'], {'max_tokens': 42})
+        with self.assertRaises(SettingsConflict):
+            settings.save(stale)
         self.assertEqual(load_character(self.root, 'test').models.public()['request_options']['peter'],
                          {'max_tokens': 42})
         payload['models'][0]['model'] = original_model
-        payload['request_options'] = settings.public()['request_options']
         self.assertEqual(settings.save(payload)['request_options']['peter'],
                          {'temperature': 0.4, 'reasoning_effort': 'high', 'max_tokens': 42})
 
@@ -1121,7 +1126,8 @@ output_cny_per_million = "2"
         cfg = load_character(self.root, 'test')
         options = {'temperature': 0.4, 'top_p': 0.8, 'max_tokens': 30,
                    'extra_body': {'vendor_mode': 'fast', 'thinking': {'budget_tokens': 500}}, 'extra_headers': {'X-Route': 'test'}}
-        view = cfg.models.save({'request_options': {'peter': options}, 'presets': {'日常': options}})
+        cfg.models.save({'presets': {'日常': options}})
+        view = save_role_options(cfg.models, 'peter', options)
         self.assertEqual(view['request_options']['peter'], options)
         self.assertEqual(load_character(self.root, 'test').models.public()['presets']['日常'], options)
         for invalid in ({'max_tokens': 2000001}, {'temperature': 3}, {'reasoning_effort': 'made-up'},
@@ -1130,8 +1136,8 @@ output_cny_per_million = "2"
                         {'extra_body': {'thinking': {'budget_tokens': 'not an int'}}},
                         {'extra_headers': {'Authorization': 'Bearer secret'}}):
             with self.subTest(invalid=invalid), self.assertRaises(SettingsError):
-                cfg.models.save({'request_options': {'peter': invalid}})
-        cfg.models.save({'request_options': {}})
+                save_role_options(cfg.models, 'peter', invalid)
+        save_role_options(cfg.models, 'peter', {})
         self.assertEqual(load_character(self.root, 'test').models.public()['request_options'], {})
 
     def test_legacy_tool_mark_does_not_break_model_settings(self):
@@ -1227,9 +1233,10 @@ output_cny_per_million = "2"
 
     def test_advanced_options_reach_the_selected_purpose_request(self):
         cfg = load_character(self.root, 'test')
-        cfg.models.save({'request_options': {'peter': {'temperature': 0.3, 'top_p': 0.9,
+        save_role_options(cfg.models, 'peter', {'temperature': 0.3, 'top_p': 0.9,
             'max_tokens': 25, 'reasoning_effort': 'xhigh', 'extra_body': {'vendor_mode': 'fast'},
-            'extra_headers': {'X-Route': 'local'}}, 'autonomy': {'temperature': 0.7}}})
+            'extra_headers': {'X-Route': 'local'}})
+        save_role_options(cfg.models, 'autonomy', {'temperature': 0.7})
         seen = []
 
         with _capture_model_requests(seen):
@@ -1382,8 +1389,9 @@ output_cny_per_million = "2"
                 'fake': {'max_output_tokens': 12000},
                 'other': {'max_output_tokens': 2400},
             },
-            'use': {'peter': 'builtin:fake', 'autonomy': 'builtin:other'},
         })
+        cfg.models.use('peter', 'builtin:fake')
+        cfg.models.use('autonomy', 'builtin:other')
         cfg = load_character(self.root, 'test')
         store = Store(self.root / 'data')
         requests = []
@@ -1406,9 +1414,7 @@ output_cny_per_million = "2"
         result = hub.save_models({
             'endpoints': [{'name': 'relay', 'base_url': 'https://relay.invalid/v1', 'key': 'sk-relay-999'}],
             'models': [],
-            'use': view['use'],
             'limits': view['limits'],
-            'request_options': view['request_options'],
             'presets': view['presets'],
             'builtin_overrides': view['builtin_overrides'],
             'output_limits': view['output_limits'],
