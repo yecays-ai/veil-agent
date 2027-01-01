@@ -15,7 +15,6 @@ def vector(value=0.1):
 
 
 def seed_memory(db, record, *, vector=None, embedder=None):
-    brain_writer.ensure_schema(db)
     vector, state = brain_writer._vector(record['body'], vector, embedder)
     with brain_writer._write_tx(db):
         return brain_writer.apply_create_memory(
@@ -23,7 +22,6 @@ def seed_memory(db, record, *, vector=None, embedder=None):
 
 
 def edit_seed(db, key, changes, *, vector=None, embedder=None, expected_sha256='', **kwargs):
-    brain_writer.ensure_schema(db)
     vector, state = brain_writer._vector(changes['body'], vector, embedder) if 'body' in changes else (None, None)
     with brain_writer._write_tx(db):
         brain_writer._check_expected_sha(db, key, expected_sha256)
@@ -103,14 +101,15 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(row[0], created['memory_id'])
             self.assertNotIn('secret', json.dumps(row, ensure_ascii=False))
 
-    def test_hard_delete_old_schema_without_event_tables(self):
+    def test_hard_delete_refuses_incomplete_current_schema(self):
         with closing(self.connect()) as connection:
-            created = seed_memory(connection, {'body': 'old schema'}, embedder=None)
-            for table in ('sidecar_events', 'event_sources', 'event_stages', 'events'):
-                connection.execute('DROP TABLE IF EXISTS %s' % table)
+            created = seed_memory(connection, {'body': 'kept on failure'}, embedder=None)
+            connection.execute('DROP TABLE event_stages')
             connection.commit()
-            brain_writer.hard_delete(connection, created['memory_id'], 'old schema')
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM memories').fetchone()[0], 0)
+            with self.assertRaises(sqlite3.DatabaseError):
+                brain_writer.hard_delete(connection, created['memory_id'], 'damaged schema')
+            self.assertEqual(connection.execute('SELECT body FROM memories').fetchone()[0], 'kept on failure')
+            self.assertEqual(connection.execute('SELECT COUNT(*) FROM tombstones').fetchone()[0], 0)
 
     def test_hard_delete_keeps_shared_event_and_counts_real_sources(self):
         with closing(self.connect()) as connection:

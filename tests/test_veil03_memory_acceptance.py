@@ -121,43 +121,27 @@ class Veil03AcceptanceTests(unittest.TestCase):
 
     def test_isolated_process_db_query_events_sorting_and_visibility(self):
         """Fresh process with NO Chat/Hub/model/network opens a DB with native continuation table."""
-        legacy_db = self.root / 'legacy_brain.db'
-        with closing(sqlite3.connect(str(legacy_db))) as db:
-            db.executescript("""
-                CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
-                CREATE TABLE memories(
-                    id TEXT PRIMARY KEY, title TEXT, name TEXT, created TEXT, last_active TEXT,
-                    type TEXT, bucket TEXT, importance REAL, pinned INTEGER,
-                    why_remembered TEXT, body TEXT, body_sha256 TEXT, raw_markdown TEXT,
-                    vector_state TEXT DEFAULT 'ready', is_tombstone INTEGER DEFAULT 0, is_deleted INTEGER DEFAULT 0
-                );
-                CREATE TABLE relations(memory_id TEXT, ord INTEGER, target_id TEXT, type TEXT);
-                CREATE TABLE sidecar_state(
-                    memory_id TEXT PRIMARY KEY, locked INTEGER DEFAULT 0, links_json TEXT DEFAULT '[]',
-                    sources_json TEXT DEFAULT '[]', merged_into TEXT DEFAULT '', lan_edited TEXT DEFAULT '',
-                    peter_after_lan TEXT DEFAULT ''
-                );
-                CREATE TABLE versions(
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, memory_id TEXT, time TEXT,
-                    operation_reason TEXT, old_content TEXT, old_sha256 TEXT
-                );
-            """)
-            db.execute(
-                "INSERT INTO memories(id,title,name,created,last_active,type,bucket,importance,pinned,"
-                "why_remembered,body,body_sha256,raw_markdown) VALUES "
-                "('m_tz_late','Late TZ','Late TZ','2026-11-05T10:00:00+00:00','2026-11-05T10:00:00+00:00',"
-                "'memory','dynamic',7,0,'why','body late','s1','raw1'),"
-                "('m_tz_early','Early TZ','Early TZ','2026-11-05T17:00:00+08:00','2026-11-05T17:00:00+08:00',"
-                "'memory','dynamic',7,0,'why','body early','s2','raw2'),"
-                "('m_bad_date','Invalid Date','Invalid Date','not-a-date','not-a-date',"
-                "'memory','dynamic',5,0,'','body invalid','s3','raw3'),"
-                "('m_arch','Archived Item','Archived Item','2026-11-06','2026-11-06',"
-                "'archived','archive',9,1,'admin only note','archived body','s4','raw4')"
-            )
-            db.execute("INSERT INTO sidecar_state(memory_id, locked, lan_edited) VALUES ('m_tz_late', 1, '2026-11-05T11:00:00')")
-            db.commit()
+        from veil.brain.storage.brain_authority import initialize
 
-        before_hash = hashlib.sha256(legacy_db.read_bytes()).hexdigest()
+        db_path = self.root / 'current_brain.db'
+        initialize(db_path)
+        with closing(sqlite3.connect(str(db_path))) as db, db:
+            rows = [
+                ('m_tz_late', 'Late TZ', '2026-11-05T10:00:00+00:00', 'dynamic', 7, 0, 'why', 'body late'),
+                ('m_tz_early', 'Early TZ', '2026-11-05T17:00:00+08:00', 'dynamic', 7, 0, 'why', 'body early'),
+                ('m_bad_date', 'Invalid Date', 'not-a-date', 'dynamic', 5, 0, '', 'body invalid'),
+                ('m_arch', 'Archived Item', '2026-11-06', 'archive', 9, 1, 'admin only note', 'archived body'),
+            ]
+            for mid, title, created, bucket, importance, pinned, why, body in rows:
+                brain_writer.apply_create_memory(db, {'id': mid, 'title': title, 'created': created,
+                                                      'importance': importance, 'body': body, 'why_remembered': why})
+                db.execute('UPDATE memories SET bucket=?,pinned=?,created=? WHERE id=?', (bucket, pinned, created, mid))
+            db.execute("INSERT INTO sidecar_state(memory_id,locked,lan_edited,links_json,sources_json) "
+                       "VALUES ('m_tz_late',1,'2026-11-05T11:00:00','[]','[]') "
+                       "ON CONFLICT(memory_id) DO UPDATE SET locked=1,lan_edited=excluded.lan_edited")
+            brain_writer.refresh_digest(db)
+
+        before_hash = hashlib.sha256(db_path.read_bytes()).hexdigest()
         script = f"""
 import json, sys
 from pathlib import Path
@@ -167,7 +151,7 @@ from veil.brain.storage.primitives import created_key, recall_visible, public_me
 assert 'veil.core.veil_agent' not in sys.modules
 assert 'veil.server.web_agent' not in sys.modules
 
-db = Path({str(legacy_db)!r})
+db = Path({str(db_path)!r})
 active = query_library(db, status='active', sort='created', limit=20)
 all_res = query_library(db, status='all', sort='created', limit=20)
 with BrainRead(db) as reader:
@@ -195,7 +179,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         self.assertEqual(res.returncode, 0, res.stderr)
         data = json.loads(res.stdout.strip().splitlines()[-1])
         self.assertEqual(data, {'active': 3, 'all': 4})
-        self.assertEqual(hashlib.sha256(legacy_db.read_bytes()).hexdigest(), before_hash)
+        self.assertEqual(hashlib.sha256(db_path.read_bytes()).hexdigest(), before_hash)
 
     def test_scenario_1_save_recall_and_admin_page_point_to_same_record(self):
         mem = _offline_memory(self.store, self.cfg)

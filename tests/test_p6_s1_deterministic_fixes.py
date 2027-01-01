@@ -43,7 +43,6 @@ class BrainFixture(unittest.TestCase):
     def create(self, body, title='', created='', embedder=None):
         connection = sqlite3.connect(str(self.db))
         try:
-            brain_writer.ensure_schema(connection)
             provider = embedder or self.memory._embedder
             callable_embed = getattr(provider, 'embed', None) or provider
             result = seed_memory(

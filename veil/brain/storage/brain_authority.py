@@ -117,8 +117,6 @@ def initialize(path):
     conn = sqlite3.connect(str(path), timeout=30)
     try:
         conn.executescript(SCHEMA)
-        for ddl in brain_writer.TABLE_DDLS:
-            conn.execute(ddl)
         conn.execute("INSERT INTO meta(key,value) VALUES('schema_version', ?)", (str(brain_events.SCHEMA_VERSION),))
         from veil.brain.storage.brain_migrate import MIGRATIONS
         conn.executemany("INSERT INTO meta(key,value) VALUES(?,'1')", ((key,) for key in MIGRATIONS))
@@ -491,8 +489,7 @@ class BrainAuthority:
         keys = [target, *sources]
         if not all(recall_visible(cards.get(k)) for k in keys):
             raise ProjectionLocked('Merge needs active memories. Nothing changed. Search again.')
-        cols = {row[1] for row in conn.execute('PRAGMA table_info(events)')}
-        events = linked_events(conn, keys, 'status', cols=cols, include_retired=True)
+        events = linked_events(conn, keys, 'status', include_retired=True)
         if (any(cards[k]['locked'] or cards[k]['lan_edited'] for k in keys)
                 or any(status in ('closed', 'merged') for _, status in events.values())):
             raise ProjectionLocked('Cannot merge a locked, user-edited, closed or merged memory.')

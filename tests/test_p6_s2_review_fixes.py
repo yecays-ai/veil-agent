@@ -150,39 +150,17 @@ class TestRetryPendingRecovery(BrainMemoryFixture):
 
 
 class TestSchemaDigest(unittest.TestCase):
-    def test_new_empty_table_does_not_look_like_corruption(self):
-        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
-        db_path = root / 'test-role' / 'brain.db'
-        db_path.parent.mkdir(parents=True)
-        connection = _init_db(db_path)
-        _seed_memory(connection, 'mem-digest-001', 'a kept memory')
-        connection.execute('DROP TABLE delete_requests')
-        connection.commit()
-        connection.close()
-        self.assertFalse(veil_brain.check_db(db_path)['digest_ok'],
-                         'precondition: the stored digest still covers the dropped table')
-
-        connection = sqlite3.connect(str(db_path), timeout=30)
-        brain_writer.ensure_schema(connection)
-        connection.execute('BEGIN IMMEDIATE')
-        connection.execute("INSERT INTO events(event_id, story) VALUES('evt-rollback','x')")
-        connection.rollback()
-        connection.close()
-        result = veil_brain.check_db(db_path)
-        self.assertTrue(result['digest_ok'], 'creating an empty table must not fake corruption')
-
-        with closing(sqlite3.connect(db_path)) as connection:
-            connection.execute("UPDATE memories SET body='unexpected content' WHERE id='mem-digest-001'")
-            connection.execute('DROP TABLE delete_requests')
-            connection.commit()
-            with self.assertRaisesRegex(sqlite3.DatabaseError, 'trusted fingerprint'):
-                brain_writer.ensure_schema(connection)
-            self.assertEqual(connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()[0],
-                             result['digest'])
-            self.assertIsNone(connection.execute(
-                "SELECT name FROM sqlite_master WHERE name='delete_requests'").fetchone())
+    def test_missing_current_table_cannot_be_silently_recreated(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+            path = Path(temp) / 'brain.db'
+            conn = _init_db(path)
+            _seed_memory(conn, 'mem-digest-001', 'a kept memory')
+            conn.execute('DROP TABLE delete_requests')
+            conn.commit()
+            conn.close()
+            before = path.read_bytes()
+            self.assertFalse(veil_brain.check_db(path)['digest_ok'])
+            self.assertEqual(path.read_bytes(), before)
 
 
 class TestVectorRetryGuards(BrainMemoryFixture):

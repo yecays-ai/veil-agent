@@ -14,19 +14,16 @@ class Pr460EvidenceTests(unittest.TestCase):
         self.lc = LearnedContext(Path(tmp.name), 'fake', {'file': 'learned-context.json'})
         self.lc.root.mkdir()
         self.chat_path = self.lc.root / 'chat.jsonl'
-        self.db = sqlite3.connect(self.lc.root / 'brain.db')
+        from veil.brain.storage.brain_authority import initialize
+        from veil.brain.storage import brain_events, brain_writer
+
+        path = self.lc.root / 'brain.db'
+        initialize(path)
+        self.db = sqlite3.connect(path)
         self.addCleanup(self.db.close)
-        self.db.executescript("""
-            CREATE TABLE memories (id TEXT, is_tombstone INTEGER, is_deleted INTEGER);
-            CREATE TABLE events (event_id TEXT, memory_id TEXT);
-            CREATE TABLE event_stages (stage_id TEXT PRIMARY KEY, event_id TEXT, state TEXT);
-            CREATE TABLE event_ledger (id INTEGER PRIMARY KEY, ledger_seq INTEGER, kind TEXT,
-                                       event_id TEXT, payload_json TEXT,stage_id TEXT,memory_id TEXT);
-            CREATE TABLE quotes (memory_id TEXT, ord INTEGER, speaker TEXT, text TEXT);
-            CREATE TABLE sources (memory_id TEXT, ord INTEGER, kind TEXT, ref TEXT, status TEXT);
-            INSERT INTO memories VALUES ('m1', 0, 0);
-            INSERT INTO events VALUES ('e1', 'm1');
-        """)
+        brain_writer.apply_create_memory(self.db, {'id': 'm1', 'body': 'Fictional memory'})
+        brain_events.upsert_event(self.db, {'event_id': 'e1', 'memory_id': 'm1', 'status': 'active'})
+        self.db.commit()
 
     def chat(self, *entries):
         self.chat_path.write_text(''.join(
@@ -35,7 +32,8 @@ class Pr460EvidenceTests(unittest.TestCase):
         ), encoding='utf-8')
 
     def ledger(self, mid, text):
-        self.db.execute("INSERT INTO event_ledger VALUES (NULL, 1, 'stage-evidence', 'e1', ?,NULL,NULL)",
+        self.db.execute("INSERT INTO event_ledger(ledger_seq,kind,source_file,event_id,payload_json) "
+                        "VALUES (1,'stage-evidence','test','e1',?)",
                         (json.dumps({'kind': 'chat', 'role': 'user', 'message_id': mid,
                                      'text': text}),))
         self.db.commit()
@@ -83,7 +81,7 @@ class Pr460EvidenceTests(unittest.TestCase):
         claim = '周末不要发长消息'
         self.chat(('u1', 'user', claim))
         self.quote(claim)
-        self.db.execute("INSERT INTO sources VALUES ('m1', 1, 'chat', 'u1', NULL)")
+        self.db.execute("INSERT INTO sources(memory_id,ord,kind,ref,status) VALUES ('m1', 1, 'chat', 'u1', NULL)")
         self.db.commit()
         self.assertEqual(1, self.origins(claim, 'memory:m1', 'chat:u1'))
         self.chat(('u2', 'user', claim))
@@ -98,3 +96,11 @@ class Pr460EvidenceTests(unittest.TestCase):
         self.db.commit()
         self.assertEqual(0, self.origins(claim, 'event:e1', 'memory:m1'))
         self.assertEqual(1, self.origins(claim, 'chat:u1'))
+
+    def test_incomplete_current_schema_never_confirms_missing_delete_state(self):
+        claim = 'Fictional promise'
+        self.chat(('u1', 'user', claim))
+        self.ledger('u1', claim)
+        self.db.execute('DROP TABLE delete_requests')
+        self.db.commit()
+        self.assertEqual(0, self.origins(claim, 'event:e1', 'memory:m1'))

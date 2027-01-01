@@ -26,7 +26,6 @@ def seed_brain_rows(db_path, rows, vectors=None):
     if not db_path.is_file():
         brain_authority.initialize(db_path)
     with closing(sqlite3.connect(db_path, timeout=30)) as conn:
-        brain_writer.ensure_schema(conn)
         for key, row in rows.items():
             title = row.get('title', 'Fictional ' + key)
             body = row['content']

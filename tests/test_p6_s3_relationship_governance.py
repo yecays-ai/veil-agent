@@ -196,7 +196,7 @@ class StrictEvidenceChainTests(ProfileFixture):
         # Event e1 has user stage-evidence pointing to u1
         conn.execute(
             "INSERT INTO memories(id, file_rel, title, body, raw_markdown, body_sha256, raw_sha256, frontmatter_raw, frontmatter_json, bucket, type, importance, created, is_tombstone, is_deleted) "
-            "VALUES('m1', 'm1.md', '沟通约定', '以后别猜心情直接问', '以后别猜心情直接问', 'sha1', 'rsha1', '', '{}', 'core', 'event', 8, '2026-11-26', 0, 0)"
+            "VALUES('m1', 'm1.md', '沟通约定', '以后别猜心情直接问', '以后别猜心情直接问', 'sha1', 'rsha1', '', '{}', 'permanent', 'event', 8, '2026-11-26', 0, 0)"
         )
         conn.execute("INSERT INTO events(event_id, memory_id, title, story) VALUES('e1', 'm1', '沟通约定', '聊天约定')")
         conn.execute(
@@ -207,7 +207,7 @@ class StrictEvidenceChainTests(ProfileFixture):
         # Event e_tool has ONLY tool evidence (no user chat evidence, no user quotes)
         conn.execute(
             "INSERT INTO memories(id, file_rel, title, body, raw_markdown, body_sha256, raw_sha256, frontmatter_raw, frontmatter_json, bucket, type, importance, created, is_tombstone, is_deleted) "
-            "VALUES('m_tool', 'm_tool.md', '自猜总结', '她可能不喜欢下雨天', '她可能不喜欢下雨天', 'sha2', 'rsha2', '', '{}', 'core', 'event', 6, '2026-11-26', 0, 0)"
+            "VALUES('m_tool', 'm_tool.md', '自猜总结', '她可能不喜欢下雨天', '她可能不喜欢下雨天', 'sha2', 'rsha2', '', '{}', 'permanent', 'event', 6, '2026-11-26', 0, 0)"
         )
         conn.execute("INSERT INTO events(event_id, memory_id, title, story) VALUES('e_tool', 'm_tool', '自猜', '自主反思')")
         conn.execute(

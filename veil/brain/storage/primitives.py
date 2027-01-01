@@ -323,6 +323,9 @@ CREATE INDEX event_ledger_event ON event_ledger(event_id);
 CREATE INDEX event_ledger_stage ON event_ledger(stage_id) WHERE kind='stage-evidence';
 CREATE TABLE event_state(
     key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at TEXT);
+CREATE TABLE tombstones(memory_id TEXT PRIMARY KEY, deleted_at TEXT, reason_hash TEXT);
+CREATE TABLE delete_requests(request_id TEXT PRIMARY KEY, memory_id TEXT, reason TEXT, status TEXT, created_at TEXT, raw_json TEXT);
+CREATE TABLE write_journal(seq INTEGER PRIMARY KEY, time TEXT, operation TEXT, memory_id TEXT, detail_json TEXT, status TEXT);
 """
 
 DIGEST_TABLES = (

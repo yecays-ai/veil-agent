@@ -23,7 +23,7 @@ class AuthorityTests(unittest.TestCase):
         os.makedirs(self.root + '/fake')
         connection = sqlite3.connect(self.db)
         connection.executescript(veil_brain.SCHEMA)
-        brain_writer.ensure_schema(connection)
+        brain_writer.refresh_digest(connection)
         connection.close()
         self.cfg = SimpleNamespace(id='fake', memory={'brain': {'write_authority': True, 'shadow': False}})
         self.store = SimpleNamespace(root=self.root)

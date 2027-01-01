@@ -18,7 +18,7 @@ class VeilBrainTests(unittest.TestCase):
         self.db = self.root / 'brain.db'
         with closing(sqlite3.connect(str(self.db))) as conn:
             conn.executescript(veil_brain.SCHEMA)
-            brain_writer.ensure_schema(conn)
+            brain_writer.refresh_digest(conn)
             conn.execute("INSERT INTO meta(key, value) VALUES('schema', ?)", (str(veil_brain.SCHEMA_VERSION),))
             conn.execute(
                 "INSERT INTO memories(id,bucket,file_rel,title,name,body,body_sha256,"
@@ -26,6 +26,47 @@ class VeilBrainTests(unittest.TestCase):
                 "VALUES('m1','dynamic','dynamic/m1.md','First','First','Alpha body.',?,'raw',?,'','{}','2026-10-19',7,'{}')",
                 (brain_writer._sha('Alpha body.'), brain_writer._sha('raw')))
             brain_writer.refresh_digest(conn)
+
+    def test_reindex_preview_is_read_only_and_refuses_missing_current_tables(self):
+        from io import StringIO
+        from contextlib import redirect_stdout
+        from scripts.embedding_reindex import main
+        from veil.brain.storage.brain_authority import initialize
+
+        db = self.root / 'reindex.db'
+        initialize(db)
+        before = db.read_bytes()
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(['--db', str(db), '--model', 'fictional']), 0)
+        self.assertEqual(db.read_bytes(), before)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(['--db', str(db), '--model', 'fictional', '--apply']), 0)
+        self.assertTrue(veil_brain.check_db(db)['digest_ok'])
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute('DROP TABLE delete_requests')
+        before = db.read_bytes()
+        with self.assertRaises(ValueError):
+            main(['--db', str(db), '--model', 'fictional'])
+        self.assertEqual(db.read_bytes(), before)
+
+    def test_current_schema_gate_rejects_missing_columns_and_tables_without_editing(self):
+        from types import SimpleNamespace
+        from veil.brain.storage.brain_authority import initialize
+        from veil.brain.storage.brain_migrate import migrate_role
+
+        for i, ddl in enumerate(('ALTER TABLE versions DROP COLUMN why_remembered',
+                                 'ALTER TABLE sources DROP COLUMN ranges_json',
+                                 'DROP TABLE versions')):
+            with self.subTest(ddl=ddl):
+                role = f'schema-{i}'
+                path = self.root / role / 'brain.db'
+                initialize(path)
+                with closing(sqlite3.connect(path)) as conn, conn:
+                    conn.execute(ddl)
+                before = path.read_bytes()
+                with self.assertRaises(ValueError):
+                    migrate_role(SimpleNamespace(root=self.root), role)
+                self.assertEqual(path.read_bytes(), before)
 
     def test_check_db_and_portable_copy(self):
         res = veil_brain.check_db(self.db)

@@ -46,10 +46,6 @@ _STAGE_KEYS = tuple(k.removesuffix('_json') for k in STAGE_FIELDS)
 _BOOL_KEYS = {'approved', 'import_baseline'}
 
 
-def event_columns(cols=None):
-    return lambda column, alias='': f'{alias}{column}' if cols is None or column in cols else 'NULL'
-
-
 def _as_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True) if value is not None else None
 
@@ -73,21 +69,19 @@ def append_ledger(connection, kind, row):
         (kind, kind, row.get('at') or row.get('time'), row.get('event_id'), stage_id, row.get('memory_id'), _as_json(payload)))
 
 
-def chat_revisions(connection, event_ids, *, cards=(), event_payload=True):
+def chat_revisions(connection, event_ids, *, cards=()):
     """A rephrasing retains the chat evidence boundary; rolling back to earlier prose removes later boundaries."""
-    boundary = """
+    rows = connection.execute("""
+        SELECT r.event_id,r.id,r.payload_json FROM json_each(?) e
+        JOIN events ev ON ev.event_id=e.value JOIN event_ledger r ON r.id=(
+            SELECT id FROM event_ledger WHERE event_id=e.value AND kind='event-revision'
+            AND json_valid(payload_json) AND json_extract(payload_json,'$.state') IN ('done','superseded')
+            AND json_array_length(payload_json,'$.source.message_ids')>0
             AND (json_extract(ev.payload_json,'$.revision_id') IS NOT NULL
                 OR (ev.story_source='tidy' AND json_extract(payload_json,'$.state')='done'))
             AND id<=COALESCE((SELECT max(active.id) FROM event_ledger active WHERE active.event_id=e.value
                 AND active.kind='event-revision' AND json_extract(active.payload_json,'$.revision_id')=
                     json_extract(ev.payload_json,'$.revision_id')),id)
-    """ if event_payload else ''
-    rows = connection.execute(f"""
-        SELECT r.event_id,r.id,r.payload_json FROM json_each(?) e
-        JOIN events ev ON ev.event_id=e.value JOIN event_ledger r ON r.id=(
-            SELECT id FROM event_ledger WHERE event_id=e.value AND kind='event-revision'
-            AND json_valid(payload_json) AND json_extract(payload_json,'$.state') IN ('done','superseded')
-            AND json_array_length(payload_json,'$.source.message_ids')>0{boundary}
             ORDER BY json_extract(payload_json,'$.state')='done' DESC,id DESC LIMIT 1)
     """, (_as_json(list(event_ids)),))
     revisions = {eid: dict(json.loads(raw), ledger_id=seq) for eid, seq, raw in rows}

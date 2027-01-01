@@ -18,7 +18,6 @@ def _init_db(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA journal_mode=DELETE')
-    brain_writer.ensure_schema(conn)
     brain_writer.refresh_digest(conn)
     return conn
 
