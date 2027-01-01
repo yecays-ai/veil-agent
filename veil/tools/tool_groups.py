@@ -11,7 +11,7 @@ ALWAYS_ON = frozenset({
     'launch_game', 'test_drive',
     # memory he uses in most conversations
     'hold', 'recall', 'read_memory', 'dig_back', 'thought', 'life_record',
-    'profile_sheet', 'jot_about_lan', 'my_log',
+    'profile_sheet', 'profile_edit', 'my_log',
     # Keep ongoing work visible before group expansion.
     'ongoing',
     # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
@@ -19,7 +19,7 @@ ALWAYS_ON = frozenset({
     'eye_window', 'check_phone', 'peek_phone_screen',
     'scout_desktop', 'tidy_icons',
     # wakes and long tasks: a running long task must always be able to report progress
-    'set_my_alarm', 'quest_check', 'quest_update', 'beg_lan',
+    'set_my_alarm', 'quest_check', 'quest_update', 'request_approval',
     # plumbing
     'expand_capability', 'mcp_status',
 })

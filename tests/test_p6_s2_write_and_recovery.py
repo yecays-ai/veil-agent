@@ -1,15 +1,13 @@
 """P6-S2 atomic event bundle write regressions (and shared SQLite test helpers)."""
 
-from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from veil.brain.storage import brain_authority
-from veil.brain.storage import brain_events
-from veil.brain.storage import brain_writer
+from veil.brain.storage import brain_authority, brain_events, brain_writer
 
 
 def _init_db(db_path: Path) -> sqlite3.Connection:
@@ -79,6 +77,7 @@ class SqliteFixture(unittest.TestCase):
 class TestCommitEventBundle(SqliteFixture):
     def setUp(self):
         from types import SimpleNamespace
+
         from veil.brain.storage.brain_authority import BrainAuthority
         from veil.core.veil_agent import Store
 

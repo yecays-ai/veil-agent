@@ -1,14 +1,14 @@
 """Read GitHub Actions history and recent PR activity for the maintenance site."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
 import json
 import os
 import subprocess
-from statistics import median
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from statistics import median
 
 
 def _error(raw):

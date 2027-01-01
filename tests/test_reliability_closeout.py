@@ -1,20 +1,28 @@
 """Isolated reliability closeout checks using fictional roles and local services."""
-from veil.chat import tool_schemas as chat_tools
 import json
 import os
-from datetime import datetime, timedelta
-from pathlib import Path
 import secrets
 import subprocess
 import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.autonomy.autonomy import AutonomyController
-from veil.core.veil_agent import AUTONOMY_WAKE, ActivityState, Budget, Chat, Store, load_character, run_chat
+from veil.chat import tool_schemas as chat_tools
+from veil.core.veil_agent import (
+    AUTONOMY_WAKE,
+    ActivityState,
+    Budget,
+    Chat,
+    Store,
+    load_character,
+    run_chat,
+)
 from veil.server.web_agent import Hub, serve_chat, start_server
 
 REPO = Path(__file__).resolve().parents[1]

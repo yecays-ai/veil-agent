@@ -1,14 +1,25 @@
 """The previously authorized Windows user folders, without a separate tool surface."""
 import json
 import os
-from pathlib import Path
 import re
 import stat
+from pathlib import Path
 
 from veil.core.facts import wrap_untrusted_tool_data
-from veil.paths import atomic_write_bytes, check_unchanged, file_identity, is_reparse_or_link, lab_name_problem
+from veil.paths import (
+    atomic_write_bytes,
+    check_unchanged,
+    file_identity,
+    is_reparse_or_link,
+    lab_name_problem,
+)
 from veil.tools.host_files import (
-    GIFT_PREFIXES, GIFT_SUFFIXES, READ_FOLDERS, HostImageResult, invoke_host_file_tool, keep_previous_version,
+    GIFT_PREFIXES,
+    GIFT_SUFFIXES,
+    READ_FOLDERS,
+    HostImageResult,
+    invoke_host_file_tool,
+    keep_previous_version,
 )
 from veil.windows.desktop_access import known_user_folder
 

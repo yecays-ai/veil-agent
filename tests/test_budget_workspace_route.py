@@ -1,5 +1,6 @@
 import json
 from urllib.parse import urlparse
+
 """Budget summary uses the running budget and does not write the ledger."""
 from decimal import Decimal
 from pathlib import Path

@@ -6,9 +6,9 @@ from io import BytesIO
 
 from starlette.responses import FileResponse
 
+from veil.paths import PROJECT_ROOT as ROOT
+from veil.paths import atomic_write_bytes
 from veil.server.http_transport import SECURITY_HEADERS, http_response
-from veil.paths import PROJECT_ROOT as ROOT, atomic_write_bytes
-
 
 UI_DIST = ROOT / 'desktop/ui/dist'
 mobile_image_lock = threading.Lock()

@@ -5,24 +5,43 @@ Depends only on storage/primitives, storage/brain_events, and content_safety.
 """
 from __future__ import annotations
 
-from collections import Counter
-from contextlib import nullcontext
-import json
 import hashlib
-import uuid
-from datetime import datetime
-from pathlib import Path
+import json
 import re
 import sqlite3
+import uuid
+from collections import Counter
+from contextlib import nullcontext
+from datetime import datetime
+from pathlib import Path
 
 from veil.brain.content_safety import contains_secret, redact_event_evidence_text
 from veil.brain.storage.brain_events import (
-    CHAT_STAGES, STAGE_EVIDENCE, chat_revisions, read_event, read_ledger, stage_summary,
+    CHAT_STAGES,
+    STAGE_EVIDENCE,
+    chat_revisions,
+    read_event,
+    read_ledger,
+    stage_summary,
 )
 from veil.brain.storage.primitives import (
-    ACTIVE_MEMORY_SQL, LOOKUP_TYPES, SOURCE_REF, aware_record_time,
-    current_event_sql, event_edit_state, event_title, json_fingerprint, json_load as _json, memory_edit_revision, parse_frontmatter,
-    public_memory_visible, record_time, sha256_hex, table_fingerprints,
+    ACTIVE_MEMORY_SQL,
+    LOOKUP_TYPES,
+    SOURCE_REF,
+    aware_record_time,
+    current_event_sql,
+    event_edit_state,
+    event_title,
+    json_fingerprint,
+    memory_edit_revision,
+    parse_frontmatter,
+    public_memory_visible,
+    record_time,
+    sha256_hex,
+    table_fingerprints,
+)
+from veil.brain.storage.primitives import (
+    json_load as _json,
 )
 
 RAW_MARKDOWN_SQL = "CAST(raw_markdown AS TEXT) || body"

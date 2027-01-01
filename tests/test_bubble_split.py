@@ -1,7 +1,3 @@
-from tests.chat_fixture import write_character
-from veil.chat import bubbles
-from veil.chat.turn import BackgroundContext
-from veil.chat import delivery as chat_delivery
 import json
 import tempfile
 import threading
@@ -9,6 +5,10 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
+from tests.chat_fixture import write_character
+from veil.chat import bubbles
+from veil.chat import delivery as chat_delivery
+from veil.chat.turn import BackgroundContext
 from veil.core.veil_agent import Budget, Chat, Store
 
 

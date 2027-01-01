@@ -364,14 +364,14 @@ class FormationFlowTests(unittest.TestCase):
                 if len(refs) == 1:
                     return dream._text_msg('I see.'), 100, 10, 0, 'stop'
                 calls = [('save', 'hold', {'title': 'Plants', 'content': 'Orchids arrived.', 'sources': refs[:1]}),
-                         ('facts', 'jot_about_lan', {'section': 'facts', 'ops': [
+                         ('facts', 'profile_edit', {'section': 'facts', 'ops': [
                              {'op': 'add', 'text': 'Her orchid preference.', 'sources': refs[:1]},
                              {'op': 'add', 'text': 'Blue pots.', 'sources': refs[1:]},
                              {'op': 'add', 'text': 'Mixed old inference.', 'sources': refs}]})]
             elif messages[-1]['tool_call_id'] == 'facts':
                 self.assertIn('Saved', messages[-1]['content'])
                 mid = re.search(r'memory ([\w-]+)', messages[-2]['content'])[1]
-                calls = [('grow', 'jot_about_lan', {'section': 'growth', 'ops': [
+                calls = [('grow', 'profile_edit', {'section': 'growth', 'ops': [
                     {'op': 'add', 'text': 'Our orchid tradition.', 'sources': ['memory:' + mid]},
                     {'op': 'add', 'text': 'I still love orchids.'}]})]
             else:
@@ -405,7 +405,7 @@ class FormationFlowTests(unittest.TestCase):
                 old, = json.loads(last)['sections']['facts']['entries']
                 tail = json.loads(next(m['content'] for m in reversed(messages[:-1]) if m['role'] == 'tool'))
                 source = 'chat:' + tail['message_id'].removeprefix('chat:')
-                return dream._tool_msg([('revision', 'jot_about_lan', {'section': 'facts', 'ops': [
+                return dream._tool_msg([('revision', 'profile_edit', {'section': 'facts', 'ops': [
                     {'op': 'replace', 'id': old['id'], 'text': 'She prefers roses.', 'sources': [source]}]})]), 100, 10, 0, 'tool_calls'
             if messages[-1].get('tool_call_id') == 'revision':
                 receipts.append(last)
@@ -427,7 +427,7 @@ class FormationFlowTests(unittest.TestCase):
             return dream._tool_msg([(str(len(messages)), 'dig_back', args)]), 100, 10, 0, 'tool_calls'
 
         self.env(model)
-        self.chat.profile.invoke('jot_about_lan', {'section': 'facts', 'ops': [{'op': 'add', 'text': 'She prefers orchids.'}]})
+        self.chat.profile.invoke('profile_edit', {'section': 'facts', 'ops': [{'op': 'add', 'text': 'She prefers orchids.'}]})
         self.store.append(self.chat.path, _msg_row('long', 'user', 'long message ' * 1400 + 'TAIL: for a friend. I prefer roses.',
                                                    datetime.fromisoformat('2026-12-28T10:00:00+08:00')))
         result = self.cons.run_once()
@@ -587,7 +587,7 @@ class FormationFlowTests(unittest.TestCase):
         eid = re.search(r'event ([\w-]+)', saved)[1]
         self.assertIn('nearby clue', self.native.invoke('memory_timeline', {'event_id': eid})[0])
         self.chat.profile.invoke('profile_sheet', {'section': 'relationship'})
-        self.chat.profile.invoke('jot_about_lan', {'section': 'relationship', 'ops': [
+        self.chat.profile.invoke('profile_edit', {'section': 'relationship', 'ops': [
             {'op': 'add', 'status': 'confirmed', 'text': 'We agreed to paint every Sunday.', 'sources': ['event:' + eid]}]})
         self.assertFalse(any(r['status'] == 'confirmed' for r in self.chat.profile.read()['relationship']['items']))
 
@@ -870,8 +870,8 @@ class FormationFlowTests(unittest.TestCase):
                     seen.append(context)
                     return dream._text_msg('Thinking.'), 100, 10, 0, 'stop'
                 ref = re.search(r'Current activity reference: (autonomy:\S+)', context)[1]
-                self.assertIn('jot_about_lan', {t['function']['name'] for t in tools})
-                return dream._tool_msg([('growth', 'jot_about_lan', {'section': 'growth', 'ops': [
+                self.assertIn('profile_edit', {t['function']['name'] for t in tools})
+                return dream._tool_msg([('growth', 'profile_edit', {'section': 'growth', 'ops': [
                     {'op': 'add', 'text': 'I liked experimenting even though it failed.', 'sources': [ref]}]})]), 100, 10, 0, 'tool_calls'
             seen.append(messages[-1]['content'])
             return dream._text_msg('Done.'), 100, 10, 0, 'stop'

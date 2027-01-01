@@ -6,9 +6,9 @@ production keys next to the code. ``Character.root`` carries the config root for
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from veil.paths import PROJECT_ROOT as ROOT
@@ -32,6 +32,7 @@ def lock_file(handle, *, timeout=0):
     deadline = None if timeout is None else time.monotonic() + max(0, float(timeout))
     if os.name == 'nt':
         import msvcrt
+
         import pywintypes
         import win32con
         import win32file
@@ -80,6 +81,7 @@ def exclusive_file_lock(path):
         finally:
             if os.name == 'nt':
                 import msvcrt
+
                 import pywintypes
                 import win32file
                 win32file.UnlockFileEx(msvcrt.get_osfhandle(handle.fileno()), 1, 0, pywintypes.OVERLAPPED())

@@ -1,6 +1,5 @@
 """Character-scoped Lab game pages and bounded, durable score receipts."""
 from __future__ import annotations
-from veil.core.agent_types import identity_text
 
 import ctypes
 import json
@@ -14,8 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
+from veil.core.agent_types import identity_text
 from veil.life.lab_preview import _safe_lab_file
-
 
 MAX_SCORE_BODY = 2048
 MAX_SCORE_FILE = 2 * 1024 * 1024

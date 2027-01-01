@@ -1,7 +1,7 @@
 """Fit recalled memories into the shared request budget."""
-from bisect import bisect_right
 import math
 import re
+from bisect import bisect_right
 
 from veil.brain.recall.recall_rotation import bookends, sentence_parts
 from veil.core.facts import estimate_message_tokens, message_request_bytes

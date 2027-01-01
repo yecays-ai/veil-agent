@@ -1,14 +1,14 @@
 """Windows desktop icon layout observation, safe visual arrangement, and snapshot recovery."""
 from __future__ import annotations
 
-from contextlib import contextmanager, suppress
 import ctypes
-from dataclasses import asdict, dataclass
-from datetime import datetime
 import hashlib
 import os
 import re
 import time
+from contextlib import contextmanager, suppress
+from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from veil.core.agent_types import identity_text

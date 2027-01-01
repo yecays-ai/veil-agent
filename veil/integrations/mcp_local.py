@@ -1,14 +1,13 @@
 """Local self-written stdio service lifecycle on the existing MCP connection layer."""
-from pathlib import Path
 import hashlib
 import json
 import os
 import re
 import shutil
 import sys
+from pathlib import Path
 
 from veil.paths import PROJECT_ROOT as ROOT
-
 
 NAME = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
 TOOL_PREFIX = 'mcp__'
@@ -53,6 +52,7 @@ def _github_command():
 def default_services(cfg=None):
     """Offer installed native integrations using only this instance's pairing or GitHub identity."""
     from dotenv import dotenv_values
+
     from veil.core.runtime_env import env_file
     try:
         values = dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')

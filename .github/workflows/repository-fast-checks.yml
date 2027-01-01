@@ -43,7 +43,7 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$archive" -o "$RUNNER_TEMP/$archive"
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/$archive" | sha256sum --check --status
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
-      - name: Check history, private paths and new Python errors
+      - name: Check history, private paths and Python sources
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
@@ -64,4 +64,4 @@ jobs:
             42) echo "Potential sensitive content detected; details withheld."; exit 1 ;;
             *) echo "Secret scan failed; output withheld."; exit 2 ;;
           esac
-          python scripts/check_ruff_increment.py "$(git merge-base "$BASE" "$HEAD")" "$HEAD"
+          python -m ruff check .

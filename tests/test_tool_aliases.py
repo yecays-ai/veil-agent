@@ -11,6 +11,22 @@ from veil.tools.tool_access import LOCAL_TOOL_POLICIES, tool_policy
 
 
 class ToolNameTests(unittest.TestCase):
+    def test_renamed_tool_descriptions_load_edit_and_reset_old_files(self):
+        import tempfile
+        from pathlib import Path
+
+        from veil.prompts.tools import ToolText
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'tool.beg_lan.md').write_text('Owner instructions', encoding='utf-8')
+            text = ToolText(root)
+            self.assertEqual(text.all()['request_approval'], 'Owner instructions')
+            text.save('request_approval', 'Updated instructions')
+            self.assertEqual(text.all()['request_approval'], 'Updated instructions')
+            text.reset('request_approval')
+            self.assertNotIn('request_approval', text.all())
+
     def test_retired_media_tool_is_not_offered_or_authorized(self):
         self.assertNotIn('windows_now_playing', LOCAL_TOOL_POLICIES)
         self.assertEqual(tool_policy('windows_now_playing'), 'deny')

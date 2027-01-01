@@ -1,19 +1,19 @@
 """Per-character model catalog, protocol/capability declarations, role routing, and .env key storage."""
 import base64
-from dataclasses import replace
-from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import re
 import secrets
 import shutil
 import stat
 import threading
+from dataclasses import replace
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
-from veil.core.agent_types import RequestNotSent, format_cny
+from veil.core.agent_types import CHAT_MODEL_SLOT, RequestNotSent, format_cny
 from veil.core.chatgpt_plan import PLAN_LOGIN, PLAN_PROTOCOL, PLAN_URL
 from veil.core.facts import native_token_limits
 from veil.core.runtime_env import env_file, exclusive_file_lock
@@ -21,14 +21,14 @@ from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 BUILTIN_PREFIX = 'builtin:'
 OPTIONAL_ROLES = ('delegate', 'image_gen', 'translation')
-ROLES = ('peter', 'autonomy', 'dream', 'glance', *OPTIONAL_ROLES)
+ROLES = (CHAT_MODEL_SLOT, 'autonomy', 'dream', 'glance', *OPTIONAL_ROLES)
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
 PROTOCOLS = ('openai', 'chat_completions', 'gemini_native')
 INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
 PROTOCOL_FIELDS = ('requires_user_wake',)
 MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', *PROTOCOL_FIELDS)
 FOLLOW_CHAT = 'follow-chat'
-ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'dream': 'Dream',
+ROLE_LABELS = {CHAT_MODEL_SLOT: '聊天', 'autonomy': '自主活动', 'dream': 'Dream',
                'glance': '瞄一眼', 'delegate': '委派任务', 'image_gen': '生图模型', 'translation': '翻译'}
 DEFAULT_DAILY, DEFAULT_MONTHLY, MAX_DAILY_CAP = Decimal('10'), Decimal('300'), Decimal(1000)
 DEFAULT_MAX_INPUT, MAX_OUTPUT_TOKENS = 32768, 2_000_000
@@ -217,7 +217,7 @@ def request_config(cfg, role, default, *, ceiling=False, chat_limit=True):
     if not (p := models._provider(data, mid)):
         raise SettingsError('请先在模型设置里选择可用的模型。')
     follow = role == 'dream' and models._selected(data, role) == FOLLOW_CHAT
-    options = request_options_for(p, data, 'peter' if follow else role)
+    options = request_options_for(p, data, CHAT_MODEL_SLOT if follow else role)
     if role == 'dream':
         options.pop('max_tokens', None)
         extra = dict(options.get('extra_body', {}))
@@ -394,7 +394,7 @@ class ModelSettings:
             raise SettingsError('输出上限必须在 1 到 2000000 tokens 之间。')
         return dict(raw)
 
-    def output_for(self, provider, role='peter'):
+    def output_for(self, provider, role=CHAT_MODEL_SLOT):
         defaults = self.effective_output_limits()
         return (output_capacity(provider, self.data, role, False)[0] or defaults['chat'],
                 output_capacity(provider, self.data, role, True)[0] or defaults['tools'])
@@ -436,7 +436,7 @@ class ModelSettings:
     def _effective_id(self, data, role):
         sel = self._selected(data, role)
         if sel == FOLLOW_CHAT or (role == 'delegate' and sel is None):
-            sel = self._selected(data, 'peter')
+            sel = self._selected(data, CHAT_MODEL_SLOT)
         return sel if self._choice_ok(data, role, sel) else None
 
     def _active_provider(self, data, role):
@@ -659,11 +659,11 @@ class ModelSettings:
                 p = self._provider(self.data, mid)
                 return mid, _provider_name(mid, p), p
 
-    def primary_id(self, role='peter'):
+    def primary_id(self, role=CHAT_MODEL_SLOT):
         with self.lock:
             return self._effective_id(self.data, role)
 
-    def is_authorized(self, model_id, *, role='peter'):
+    def is_authorized(self, model_id, *, role=CHAT_MODEL_SLOT):
         with self.lock:
             primary = self._effective_id(self.data, role)
             if self.blocked or not primary:
@@ -675,7 +675,7 @@ class ModelSettings:
             return (self._provider(self.data, primary).get('billing') != 'subscription'
                     or self._provider(self.data, model_id).get('billing') == 'subscription')
 
-    def authorized_candidates(self, role='peter'):
+    def authorized_candidates(self, role=CHAT_MODEL_SLOT):
         with _ENV_LOCK, self.lock:
             if self.blocked:
                 raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
@@ -733,9 +733,9 @@ class ModelSettings:
             models.extend({**m, 'builtin': False, 'protocol': m.get('protocol', 'openai'),
                            'endpoint_name': ep_map.get(m['endpoint'], {}).get('name', ''),
                            'key_set': ep_map.get(m['endpoint'], {}).get('key_set', False)} for m in self.data['models'])
-            choice = self.startup_choice('peter')
+            choice = self.startup_choice(CHAT_MODEL_SLOT)
             use = {r: self._selected(self.data, r) for r in ROLES}
-            use['peter'] = choice[0] if choice else None
+            use[CHAT_MODEL_SLOT] = choice[0] if choice else None
             notice = ''
             if choice is None:
                 notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'

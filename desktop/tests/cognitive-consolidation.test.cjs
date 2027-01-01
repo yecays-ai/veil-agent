@@ -1,7 +1,6 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { allowedChatRequest } = require("../api-allowlist.cjs");
 const { fixture } = require("./model-fallback-settings.test.cjs");
 const overview = (consolidation) => ({
   counts: { active: 12, archived: 3 },
@@ -139,33 +138,6 @@ test("Brain Recall shows selected turn, model and actual report", async () => {
   assert.ok(f.text(f.tree).includes("fixture diagnostic report"));
   assert.ok(paths.some((p) => p.startsWith("/api/brain/recall-report")));
 });
-test("Electron api-allowlist allows active consolidation routes and rejects retired weights/experience routes", () => {
-  const allowed = allowedChatRequest;
-  assert.equal(allowed("/api/brain/consolidation", "GET"), false);
-  assert.equal(allowed("/api/peter-page", "GET", "peter"), true);
-  assert.equal(
-    allowed("/api/peter-page?view=cognition", "GET", "peter"),
-    false,
-  );
-  assert.equal(
-    allowed("/api/peter-page?view=cognition", "GET", "brain-cognition"),
-    true,
-  );
-  assert.equal(
-    allowed("/api/peter-page?view=cognition&view=cognition", "GET"),
-    false,
-  );
-  assert.equal(allowed("/api/brain/consolidation/settings", "POST"), true);
-  assert.equal(allowed("/api/brain/consolidation/run", "POST"), true);
-  assert.equal(allowed("/api/brain/experience-injection", "POST"), false);
-  assert.equal(allowed("/api/brain/consolidation/experience", "POST"), false);
-  assert.equal(allowed("/api/brain/consolidation/cognition", "POST"), false);
-  assert.equal(allowed("/api/brain/memory-weights", "GET"), false);
-  assert.equal(allowed("/api/brain/memory-weights", "POST"), false);
-  assert.equal(allowed("/api/config/inventory", "GET"), false);
-});
-
-// Ledger default-off, frequency, cost and revision-bound save are exercised in react-smoke.cjs (real Electron iframe).
 test("cognition evidence, tool-driven Dream changes, and full historical experience list retained", async () => {
   const requests=[];
   const f=fixture("MemoryCognitionPanel",async p=>{
@@ -185,7 +157,7 @@ test("cognition evidence, tool-driven Dream changes, and full historical experie
   assert.match(out,/relationship evidence/);assert.match(out,/prior evidence/);assert.match(out,/first experience/);
   assert.match(out,/整理了两条重复经历/);assert.match(out,/trace_mem/);assert.match(out,/伞（已结案）/);
   assert.doesNotMatch(out,/second experience/);
-  await f.act(f.button("加载更多经验"));assert.match(f.text(f.tree),/first experience/);assert.match(f.text(f.tree),/second experience/);assert.match(f.text(f.tree),/second source/);assert.deepEqual(requests, ["/api/peter-page?view=cognition"]);
+  await f.act(f.button("加载更多经验"));assert.match(f.text(f.tree),/first experience/);assert.match(f.text(f.tree),/second experience/);assert.match(f.text(f.tree),/second source/);assert.deepEqual(requests, ["/api/character-page?view=cognition"]);
 });
 // The legacy brain-cognition window reads and renders the real API response in react-smoke.cjs.
 test("facts and growth post revision-bound text and keep a rejected draft", async () => {
@@ -246,11 +218,4 @@ test("one complete snapshot is unknown, not verified zero change",async()=>{cons
 
 test("health range scan sends actual selected dates and exposes returned evidence",async()=>{const requests=[];const f=await engine("health",async(p,b)=>{requests.push([p,b]);return {report:{checks:[{severity:"warn",title:"fixture issue",source:"evidence-file",evidences:[{label:"fixture label",note:"proof"}]}]},settings:{enabled:false,schedule:"manual_only"}}});const field=label=>f.find(n=>n.props["aria-label"]===label);await f.act(field("巡检开始日期"),"onChange",{target:{value:"2026-12-20"}});await f.act(field("巡检结束日期"),"onChange",{target:{value:"2026-12-22"}});await f.act(f.button("检查日期范围"));assert.equal(requests.at(-1)[0],"/api/brain/health/scan");assert.equal(requests.at(-1)[1].from,"2026-12-20");assert.equal(requests.at(-1)[1].to,"2026-12-22");assert.match(f.text(f.tree),/evidence-file/);assert.match(f.text(f.tree),/proof/);});
 test("recall hit and miss filters use authoritative query", async()=>{const paths=[];const f=await engine("recall",async p=>{paths.push(p);return {items:[],total:0}});await f.act(f.find(n=>n.props["aria-label"]==="召回状态"),"onChange",{target:{value:"miss"}});await f.act(f.find(n=>n.type==="form"),"onSubmit",{preventDefault(){}});assert.ok(paths.some(p=>p.includes("status=miss")));});
-test("detached memory window only uses the library and cannot run brain actions", () => {
-  assert.equal(allowedChatRequest("/api/memory/library", "GET", "memory"), true);
-  assert.equal(allowedChatRequest("/api/brain/growth", "GET", "memory"), false);
-  assert.equal(allowedChatRequest("/api/brain/layer-toggle", "POST", "memory"), false);
-  assert.equal(allowedChatRequest("/api/brain/health/scan", "POST", "memory"), false);
-});
-
 test("dirty cognition guard cancels navigation without losing text",async()=>{let approve=false;const f=fixture("MemoryCognitionPanel",async()=>({learned:{sections:{facts:{text:"original",updated_at:"r"}}}}),{}, {window:{confirm:()=>approve}});await f.settle();await f.act(f.find(n=>n.props["aria-label"]==="编辑他记的你"));assert.equal(f.navigate(),true);await f.act(f.find(n=>n.props["aria-label"]==="他记的你"),"onChange",{target:{value:"new facts"}});assert.equal(f.navigate(),false);assert.match(f.text(f.tree),/他记的你/);approve=true;assert.equal(f.navigate(),true);});

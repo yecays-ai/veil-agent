@@ -1,18 +1,24 @@
-from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import json
 import tempfile
 import unittest
-
-import httpx
-from openai import OpenAI
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tests.chat_fixture import save_role_options, save_fallbacks
-from veil.core.model_settings import FOLLOW_CHAT, ModelSettings, SettingsConflict, SettingsError
-from veil.core.veil_agent import Budget, Chat, Store, load_character, make_model
+import httpx
+from openai import OpenAI
+
+from tests.chat_fixture import save_fallbacks, save_role_options
+from veil.chat import tool_dispatch as chat_dispatch
+from veil.chat import tool_schemas as chat_tools
 from veil.core.agent_types import BudgetExceeded, UserError
+from veil.core.model_settings import (
+    FOLLOW_CHAT,
+    ModelSettings,
+    SettingsConflict,
+    SettingsError,
+)
+from veil.core.veil_agent import Budget, Chat, Store, load_character, make_model
 
 TOML = '''name = "Test"
 provider = "fake"
@@ -215,6 +221,7 @@ class ModelSettingsTests(unittest.TestCase):
 
     def test_chatgpt_subscription_translates_function_calls_and_completion(self):
         from types import SimpleNamespace
+
         from veil.core.model_client import _call_responses
 
         final = SimpleNamespace(output_text='Fixture answer',
@@ -671,6 +678,7 @@ output_cny_per_million = "2"
 
     def test_saving_first_endpoint_and_model_works_without_a_chat_model(self):
         from dataclasses import replace
+
         from veil.core.veil_agent import ActivityState, memory_available
         from veil.server.web_agent import Hub
 
@@ -747,10 +755,11 @@ output_cny_per_million = "2"
         self.assertEqual(errors, [])
 
     def test_model_settings_conflict_reloads_output_only_changes_for_the_next_request(self):
-        from veil.core.veil_agent import ActivityState
-        from veil.server.web_agent import Hub
-        from veil.server.local_http import LocalRequestHandler
         from types import SimpleNamespace
+
+        from veil.core.veil_agent import ActivityState
+        from veil.server.local_http import LocalRequestHandler
+        from veil.server.web_agent import Hub
 
         with (self.root / '.env').open('a', encoding='utf-8') as env:
             env.write('OTHER_KEY=fixture-second-provider\n')
@@ -1258,6 +1267,7 @@ output_cny_per_million = "2"
     def test_settings_page_requests_save_switch_and_never_return_the_key(self):
         import urllib.error
         import urllib.request
+
         from veil.core.veil_agent import ActivityState
         from veil.server.web_agent import Hub, start_server
         cfg = load_character(self.root, 'test')

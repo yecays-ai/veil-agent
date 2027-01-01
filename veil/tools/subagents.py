@@ -1,37 +1,78 @@
 """Parallel background subagents running on the same VEIL host tools and budget."""
 from __future__ import annotations
 
-from dataclasses import replace
-from itertools import count
 import json
 import logging
-from pathlib import Path
 import re
 import threading
 import time
+from dataclasses import replace
+from itertools import count
+from pathlib import Path
 from uuid import uuid4
 
 from veil import prompts
-from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool, tool_activity_facts
-from veil.tools.tool_facts import (
-    is_file_overwrite, receipt_hashes, record_tool_activity, replay_receipt, replay_refusal, requires_replay_guard,
-    tool_fact_rows, tool_made_progress,
+from veil.chat.request_context import (
+    assistant_tool_turn,
+    first_exchange_end,
+    model_tool_result,
+    shorten_tool_results,
 )
-from veil.chat.request_context import assistant_tool_turn, first_exchange_end, model_tool_result, shorten_tool_results
-from veil.core.agent_types import RequestNotSent, SubagentResult, TruncatedToolResult, UserError, identity_names, now
-from veil.core.facts import decode_tool_arguments, minimum_output_tokens, request_byte_size
+from veil.core.agent_types import (
+    RequestNotSent,
+    SubagentResult,
+    TruncatedToolResult,
+    UserError,
+    identity_names,
+    now,
+)
+from veil.core.facts import (
+    decode_tool_arguments,
+    minimum_output_tokens,
+    request_byte_size,
+)
 from veil.core.model_routing import settle_model_call
 from veil.core.model_settings import SettingsError
 from veil.tools.host_execution import truncate_utf8_middle
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path, windows_path
 from veil.tools.host_jobs import ACTIVE, JobRecords
 from veil.tools.host_turn import (
-    SUBAGENT_RESULT_BYTES, current_execution_task, current_host_work, execution_task, host_work_scope,
+    SUBAGENT_RESULT_BYTES,
+    current_execution_task,
+    current_host_work,
+    execution_task,
+    host_work_scope,
     subagent_scope,
 )
-from veil.tools.job_control import HOST_OUTPUT_PAGE_BYTES, MAX_LABEL_CHARS, detail_page, job_label, job_status_tool
+from veil.tools.job_control import (
+    HOST_OUTPUT_PAGE_BYTES,
+    MAX_LABEL_CHARS,
+    detail_page,
+    job_label,
+    job_status_tool,
+)
 from veil.tools.tool_access import tools_with, valid_call_ids
-from veil.tools.tool_groups import EXPAND_TOOL_NAME, grouped_schemas, offer_groups, open_groups
+from veil.tools.tool_activity import (
+    PRIVATE_BROWSER_RESULT,
+    private_browser_tool,
+    tool_activity_facts,
+)
+from veil.tools.tool_facts import (
+    is_file_overwrite,
+    receipt_hashes,
+    record_tool_activity,
+    replay_receipt,
+    replay_refusal,
+    requires_replay_guard,
+    tool_fact_rows,
+    tool_made_progress,
+)
+from veil.tools.tool_groups import (
+    EXPAND_TOOL_NAME,
+    grouped_schemas,
+    offer_groups,
+    open_groups,
+)
 from veil.windows.windows_observer import observation_image_message
 
 RESUME_STATES = ('done', 'failed')

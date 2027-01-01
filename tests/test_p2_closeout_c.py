@@ -10,8 +10,8 @@ from unittest.mock import Mock, patch
 
 from tests.timeline_support import without_time
 from veil.autonomy.autonomy import AutonomyController
-from veil.core.veil_agent import ActivityState, Budget, Character, Chat, Store
 from veil.core.agent_types import AUTONOMY_WAKE, GLANCE_WAKE
+from veil.core.veil_agent import ActivityState, Budget, Character, Chat, Store
 from veil.server.web_agent import Hub
 
 

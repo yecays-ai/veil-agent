@@ -9,10 +9,9 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import urlsplit
 
-from veil.paths import atomic_write_bytes
 from veil.core.agent_types import UserError, now
 from veil.core.runtime_env import exclusive_file_lock
-
+from veil.paths import atomic_write_bytes
 
 FAILURE_LOG = 'phone-push-errors.jsonl'
 KINDS = {'chat': ('聊天消息', '给你发了一条新消息'), 'danmaku': ('弹幕', '给你发了一条弹幕'),
@@ -150,7 +149,7 @@ def web_push_settings(root, character, body=None):
 
 def _send_web(state, kind, title, approval=None, body=None):
     from py_vapid import Vapid
-    from pywebpush import webpush, WebPushException
+    from pywebpush import WebPushException, webpush
     from requests import RequestException, Session
 
     class NoRedirect(Session):

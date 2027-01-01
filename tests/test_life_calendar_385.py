@@ -206,8 +206,10 @@ class MoodTests(CalendarFixture):
             self.assertEqual(set(self.records.moods()['2026-11-18']), {'user'})
             self.records.set_mood('2026-11-18', 'Lan', '')
             self.assertEqual(self.records.moods(), {})
-            with self.assertRaises(ValueError): self.records.set_mood('2026-11-19', 'Lan', '🥰')
-            with self.assertRaises(ValueError): self.records.set_mood('2026-11-18', 'Ghost', '🥰')
+            with self.assertRaises(ValueError):
+                self.records.set_mood('2026-11-19', 'Lan', '🥰')
+            with self.assertRaises(ValueError):
+                self.records.set_mood('2026-11-18', 'Ghost', '🥰')
             self.assertEqual(self.records.invoke({'action': 'mood', 'emoji': 'happy'})[1], '被拒绝')
 
     def test_every_emoji_in_the_full_picker_can_be_saved(self):

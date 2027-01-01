@@ -48,7 +48,7 @@ class BookkeepingTests(unittest.TestCase):
         args = dict(action='comment', id=key, comment='How was it?')
         receipt = self.tool('ledger', args, 'write', autonomy=True)
         row = self.api()['transactions'][0]
-        self.assertEqual(json.loads(receipt.result)['transaction'], row)
+        self.assertEqual(json.loads(receipt.result)['transaction'], {**row, 'memberId': 'user'})
         self.assertEqual((row['comment'], row['note']), ('How was it?', 'my note'))
         self.assertEqual(before['accounts'], self.api()['accounts'])
         self.assertEqual(self.tool('ledger', args, 'again').state, '被拒绝')
@@ -165,8 +165,20 @@ class BookkeepingTests(unittest.TestCase):
         self.api('save_prefs', budget('lan', 32150), status=400)
         view = self.tool('ledger', {'action': 'view', 'month': 'current'})
         budgets = json.loads(view.result)['summary']['current_month_budgets']
-        self.assertEqual(budgets['lan']['remaining_cents'], 35000)
-        self.assertEqual(budgets['peter']['remaining_cents'], 12000)
+        self.assertEqual(budgets['user']['remaining_cents'], 35000)
+        self.assertEqual(budgets['character']['remaining_cents'], 12000)
+
+    def test_model_uses_generic_members_with_existing_ledger(self):
+        data = dict(title='Tea', category='daily', type='expense', amount_cents=900,
+                    memberId='character', dateKey='2026-12-24', timeLabel='12:00')
+        added = self.tool('ledger', {'action': 'add_transaction', 'data': data}, 'add')
+        self.assertEqual(json.loads(added.result)['transaction']['memberId'], 'character')
+        self.assertEqual(self.api()['transactions'][0]['memberId'], 'peter')
+        view = self.tool('ledger', {'action': 'view', 'memberId': 'character'}, 'view')
+        receipt = json.loads(view.result)
+        self.assertEqual(receipt['transactions'][0]['memberId'], 'character')
+        self.assertEqual(receipt['summary']['memberId'], 'character')
+        self.assertEqual(list(receipt['summary']['current_month_budgets']), ['character'])
 
     def test_shared_ledger(self):
         initial = self.api()
@@ -492,7 +504,7 @@ class BookkeepingTests(unittest.TestCase):
         from veil.life.bookkeeping import invoke
         self.api('save_prefs', dict(walletPrefs={'lan': {'monthlyBudget_cents': 1000}}), expected={'lan': 0})
         summary=json.loads(invoke(chat,{'action':'view','month':'current','memberId':'lan'},'budget-view')[0])['summary']
-        self.assertEqual(summary['current_month_budgets']['lan']['remaining_cents'],900)
+        self.assertEqual(summary['current_month_budgets']['user']['remaining_cents'],900)
         self.assertEqual(summary['expense_cents'],100) # ordinary reward is not a real-account transfer
         self.assertEqual(self.fixture.call('/api/wallet')[1]['pocket_cents'],300)
         self.api('delete_transaction',id=row['id'],status=400)
@@ -657,8 +669,8 @@ class BookkeepingTests(unittest.TestCase):
             self.assertEqual((summary['month'],summary['current_month'],summary['month_start_day']),('2026-11','2026-11',15))
             self.assertEqual((summary['income_cents'],summary['expense_cents'],summary['net_cents']),(500,2400,-1900))
             self.assertEqual(summary['real_accounts_total_balance_cents'],7985)
-            self.assertEqual(summary['current_month_budgets'],{'lan':{'budget_cents':2000,'remaining_cents':-400}})
-            self.assertEqual(view(memberId='peter',month='current')['summary']['current_month_budgets']['peter'],{'budget_cents':None,'remaining_cents':None})
+            self.assertEqual(summary['current_month_budgets'],{'user':{'budget_cents':2000,'remaining_cents':-400}})
+            self.assertEqual(view(memberId='character',month='current')['summary']['current_month_budgets']['character'],{'budget_cents':None,'remaining_cents':None})
             historical = view(memberId='lan', month='2026-10')['summary']
             self.assertEqual(historical['expense_cents'], 50)
             self.assertEqual(historical['current_month_budgets'], summary['current_month_budgets'])
@@ -666,13 +678,13 @@ class BookkeepingTests(unittest.TestCase):
             self.assertEqual(all_history['summary']['expense_cents'],2515)
             self.assertIsNone(all_history['summary']['month'])
             self.assertEqual(all_history['summary']['current_month_budgets'], first['summary']['current_month_budgets'] | {
-                'peter': {'budget_cents': None, 'remaining_cents': None}})
+                'character': {'budget_cents': None, 'remaining_cents': None}})
             self.assertEqual(view(offset=20)['summary'], all_history['summary'])
             self.assertNotIn('prefs',first)
             self.assertNotIn('wallet',first)
             clock.today.return_value = date(2027,1,14)
             rollover = view(memberId='lan',month='current')['summary']
-            self.assertEqual((rollover['month'],rollover['expense_cents'],rollover['current_month_budgets']['lan']['remaining_cents']),('2026-12',40,1960))
+            self.assertEqual((rollover['month'],rollover['expense_cents'],rollover['current_month_budgets']['user']['remaining_cents']),('2026-12',40,1960))
 
     def test_disabled_tool_and_role_isolation(self):
         from veil.core.agent_types import UserError

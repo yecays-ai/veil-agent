@@ -2,17 +2,16 @@ import json
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.integrations import web_tools
-
-from contextlib import ExitStack
-from veil.tools.tools_agent import FilesystemTools, open_tool_services
 from veil.core.veil_agent import Store
+from veil.integrations import web_tools
 from veil.integrations.web_tools import WebTools, public_http_url
+from veil.tools.tools_agent import FilesystemTools, open_tool_services
 
 
 class PublicUrlTests(unittest.TestCase):

@@ -50,10 +50,10 @@ class IdempotentWriteTests(unittest.TestCase):
                        ensure_ascii=False) + '\n', encoding='utf-8')
         args = {'section': 'relationship', 'ops': [{'op': 'add', 'text': '周末不发消息。',
                 'status': 'confirmed', 'sources': ['chat:u1']}]}
-        first = self.profile.invoke('jot_about_lan', args)
+        first = self.profile.invoke('profile_edit', args)
         self.assertEqual(first[1], '成功', first)
         versions = self.versions_count()
-        second = self.reopen().invoke('jot_about_lan', args)
+        second = self.reopen().invoke('profile_edit', args)
         self.assertEqual(second[1], '被拒绝', second)
         self.assertEqual(versions, self.versions_count())
         self.assertEqual(1, len(self.profile.read()['relationship']['items']))
@@ -136,7 +136,7 @@ class IdempotentWriteTests(unittest.TestCase):
             + json.dumps({'id': 'uB', 'role': 'user', 'content': '周末不发消息。'}, ensure_ascii=False) + '\n',
             encoding='utf-8')
         text = '周末不发消息。'
-        result = self.profile.invoke('jot_about_lan', {'section': 'relationship', 'ops': [
+        result = self.profile.invoke('profile_edit', {'section': 'relationship', 'ops': [
             {'op': 'add', 'text': text, 'status': 'confirmed', 'sources': ['chat:uA']},
         ]})
         self.assertEqual(result[1], '成功', result)
@@ -145,10 +145,10 @@ class IdempotentWriteTests(unittest.TestCase):
         args = {'section': 'relationship', 'ops': [
             {'op': 'replace', 'id': ref, 'text': text, 'status': 'confirmed', 'sources': ['chat:uB']},
         ]}
-        result = self.profile.invoke('jot_about_lan', args)
+        result = self.profile.invoke('profile_edit', args)
         self.assertEqual(result[1], '成功', result)
         versions = self.versions_count()
-        self.assertEqual('被拒绝', self.profile.invoke('jot_about_lan', args)[1])
+        self.assertEqual('被拒绝', self.profile.invoke('profile_edit', args)[1])
         self.assertEqual(versions, self.versions_count())
         active = [row for row in self.profile.read()['relationship']['items'] if row['status'] != 'outdated']
         self.assertEqual(1, len(active))

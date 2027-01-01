@@ -9,7 +9,7 @@ from datetime import date, datetime
 from heapq import nlargest
 from uuid import uuid4
 
-from veil.core.agent_types import ToolRejected, UserError
+from veil.core.agent_types import MEMBER_IDS, MEMBER_ROLES, ToolRejected, UserError
 from veil.core.facts import stable_hash
 from veil.life.wallet import mark_ledger_changed, snapshot
 
@@ -27,8 +27,8 @@ DEFAULT_CATEGORIES = [
         ('side_income','约稿副业','income','pen','#C96F53','#FAF1E9'),
     ]
 ]
-DEFAULT_PREFS = dict(bookName='我们的账本', homeHeadline='柴米油盐，外加一只蜘蛛',
-                     monthStartDay=1, allowComments=True, walletPrefs={m: {'monthlyBudget_cents': 0} for m in ('lan','peter')})
+DEFAULT_PREFS = dict(bookName='我们的账本', homeHeadline='一起记下生活',
+                     monthStartDay=1, allowComments=True, walletPrefs={m: {'monthlyBudget_cents': 0} for m in MEMBER_ROLES})
 TABLES = ('accounts','categories','transactions')
 ACTION_TABLE = {
     'save_account': 'accounts', 'delete_account': 'accounts',
@@ -83,7 +83,7 @@ def get_state(db, wallet):
             rows['transactions'].append({
                 'id': 'wallet-transfer:' + row['id'], 'linkedReceiptId': row['id'],
                 'title': row['reason'] or '零花钱转账', 'category': category,
-                'memberId': 'lan', 'type': TRANSFER_TYPES[category], 'amount_cents': row['amount_cents'],
+                'memberId': MEMBER_IDS['user'], 'type': TRANSFER_TYPES[category], 'amount_cents': row['amount_cents'],
                 'dateKey': stamp.date().isoformat(), 'timeLabel': stamp.strftime('%H:%M'),
                 'note': '聊天转账 · 零花钱', 'accountId': alipay['id'], 'accountName': alipay['name'], 'isShared': False,
             })
@@ -138,7 +138,7 @@ def validate_entity(table, data, state, current, *, importing=False):
             return {k: v for k, v in current.items() if k != 'comment'}
         for key in ('title','category','memberId','type','dateKey','timeLabel','note'):
             item[key] = string(data.get(key, ''))
-        require(item['title'].strip() and item['memberId'] in ('lan','peter') and
+        require(item['title'].strip() and isinstance(item['memberId'], str) and item['memberId'] in MEMBER_ROLES and
                 item['type'] in ('expense','income'))
         try:
             day = date.fromisoformat(item['dateKey'])
@@ -188,7 +188,7 @@ def merge_prefs(existing, data, *, expected):
         require(type(data['monthStartDay']) is int and 1 <= data['monthStartDay'] <= 28)
         result['monthStartDay'] = data['monthStartDay']
     if 'walletPrefs' in data:
-        require(isinstance(data['walletPrefs'], dict) and not set(data['walletPrefs']) - {'lan','peter'})
+        require(isinstance(data['walletPrefs'], dict) and not set(data['walletPrefs']) - MEMBER_ROLES.keys())
         result['walletPrefs'] = {**existing['walletPrefs']}
         for member, fields in data['walletPrefs'].items():
             require(isinstance(fields,dict) and not set(fields) - {'monthlyBudget_cents','background'})
@@ -213,7 +213,7 @@ def merge_prefs(existing, data, *, expected):
 def import_data(data, state):
     require(isinstance(data, dict) and all(isinstance(data.get(k), list) for k in TABLES))
     # Only a pristine ledger has placeholders that a backup may replace.
-    restore = (not state['transactions'] and state['prefs'] == DEFAULT_PREFS
+    restore = (not state['transactions'] and state['prefs'] in (DEFAULT_PREFS, {**DEFAULT_PREFS, 'homeHeadline': '柴米油盐，外加一只蜘蛛'})
                and state['accounts'] == [{**DEFAULT_ACCOUNT, 'balance_cents': 0}]
                and state['categories'] == sorted(DEFAULT_CATEGORIES, key=lambda c: c['id']))
     result = {k: [dict(x) for x in state[k]] for k in TABLES}
@@ -407,15 +407,15 @@ def execute(chat, body=None, *, actor='user', record_id=None):
 
 TRANSACTION_FIELDS = ['title','memberId','type','amount_cents','dateKey','timeLabel','category']
 BOOKKEEPING_TOOL = {'type':'function','function':{
-    'name':'ledger','description':'Shared ledger. View or comment once by id. Filters affect history/totals, not current budgets. Known real amounts only (lan=user, peter=character). No virtual allowance or API fees.',
+    'name':'ledger','description':'Shared ledger. View or comment once by id. Filters affect history/totals, not current budgets. Known real amounts only. No virtual allowance or API fees.',
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction','comment']},
-        'memberId':{'type':'string','enum':['lan','peter']},
+        'memberId':{'type':'string','enum':list(MEMBER_IDS)},
         'id':{'type':'string','maxLength':120}, 'comment':{'type':'string','maxLength':240},
         'month':{'type':'string','description':'YYYY-MM or current.'},
         'offset':{'type':'integer','minimum':0},
         'data':{'type':'object','description':'Required for add_transaction.','properties':{
-            'title':{'type':'string'},'memberId':{'type':'string','enum':['lan','peter']},
+            'title':{'type':'string'},'memberId':{'type':'string','enum':list(MEMBER_IDS)},
             'type':{'type':'string','enum':['expense','income']},'category':{'type':'string'},
             'amount_cents':{'type':'integer'},'dateKey':{'type':'string'},'timeLabel':{'type':'string'},
             'note':{'type':'string'},'accountId':{'type':'string','description':'Default Alipay.'},
@@ -441,6 +441,17 @@ def period_keys(state):
 
 
 def invoke(chat, args, record_id):
+    if isinstance(args, dict):
+        args = dict(args)
+        if isinstance(args.get('data'), dict):
+            args['data'] = dict(args['data'])
+        for item in (args, args.get('data')):
+            if isinstance(item, dict) and isinstance(member := item.get('memberId'), str):
+                item['memberId'] = MEMBER_IDS.get(member, member)
+
+    def model_row(row):
+        return {**row, 'memberId': MEMBER_ROLES[row['memberId']]}
+
     if isinstance(args, dict) and args.get('action') == 'add_transaction':
         data = args.get('data')
         require(isinstance(data, dict), 'add_transaction requires a data object.')
@@ -454,18 +465,18 @@ def invoke(chat, args, record_id):
         tx = next((t for t in result['transactions'] if t['id'] == args['id']), None)
         require(tx, 'Transaction no longer exists.')
         chat.turn.ledger_seen[tx['id']] = stable_hash(tx)
-        return dump({'transaction': tx}), '成功', 'ledger'
+        return dump({'transaction': model_row(tx)}), '成功', 'ledger'
     if args['action'] == 'add_transaction':
         receipt = next((row for row in result['transactions'] if row['id'] == record_id), None)
         if receipt is None:
             raise RuntimeError('Transaction receipt unavailable.')
         chat.turn.ledger_seen[record_id] = stable_hash(receipt)
-        response = {'transaction': receipt}
+        response = {'transaction': model_row(receipt)}
         if 'warning' in result:
             response['warning'] = result['warning']
         return dump(response), '成功', 'ledger'
     member, month, offset = args.get('memberId'), args.get('month'), args.get('offset', 0)
-    require(member in (None, 'lan', 'peter') and type(offset) is int and offset >= 0)
+    require((member is None or isinstance(member, str) and member in MEMBER_ROLES) and type(offset) is int and offset >= 0)
     prefs = result.pop('prefs')
     result['allowComments'] = prefs['allowComments']
     start_day = prefs['monthStartDay']
@@ -495,15 +506,16 @@ def invoke(chat, args, record_id):
         elif row['type'] == 'expense':
             expense += row['amount_cents']
     budgets = {}
-    for who in (member,) if member else ('lan', 'peter'):
+    for who in (member,) if member else MEMBER_ROLES:
         budget = prefs['walletPrefs'][who]['monthlyBudget_cents']
-        budgets[who] = {'budget_cents': budget or None, 'remaining_cents': budget - current_spent[who] if budget else None}
-    result['summary'] = {'memberId': member, 'month': month or None, 'current_month': current, 'month_start_day': start_day,
+        budgets[MEMBER_ROLES[who]] = {'budget_cents': budget or None, 'remaining_cents': budget - current_spent[who] if budget else None}
+    result['summary'] = {'memberId': MEMBER_ROLES.get(member), 'month': month or None, 'current_month': current, 'month_start_day': start_day,
                          'income_cents': income, 'expense_cents': expense, 'net_cents': income-expense,
                          'real_accounts_total_balance_cents': sum(a['balance_cents'] for a in result['accounts']),
                          'current_month_budgets': budgets}
     result['transactions'] = nlargest(offset + 20, matches, key=transaction_order)[offset:]
     chat.turn.ledger_seen.update((tx['id'], stable_hash(tx)) for tx in result['transactions'])
+    result['transactions'] = [model_row(tx) for tx in result['transactions']]
     result['total'] = total = len(matches)
     result['next_offset'] = offset + 20 if offset + 20 < total else None
     return dump(result), '成功', 'ledger'

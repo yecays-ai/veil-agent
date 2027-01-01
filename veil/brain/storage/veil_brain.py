@@ -16,8 +16,14 @@ from pathlib import Path
 
 from veil.brain.storage import brain_read
 from veil.brain.storage.primitives import (
-    DIGEST_TABLES, SCHEMA, SCHEMA_VERSION, _digest_table, canonical_digest,
-    digest_matches, parse_frontmatter, table_fingerprints,
+    DIGEST_TABLES,
+    SCHEMA,
+    SCHEMA_VERSION,
+    _digest_table,
+    canonical_digest,
+    digest_matches,
+    parse_frontmatter,
+    table_fingerprints,
 )
 
 __all__ = (

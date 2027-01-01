@@ -1,18 +1,23 @@
-from veil.chat import bubbles
-from veil.chat import tool_schemas as chat_tools
+import http.client
 import json
 import tempfile
 import unittest
 import urllib.error
-import http.client
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from veil.chat import bubbles
+from veil.chat import tool_schemas as chat_tools
+from veil.chat.voice_output import (
+    MiniMaxVoice,
+    VoiceConfig,
+    VoiceError,
+    billed_characters,
+    load_voice_config,
+)
 from veil.core.veil_agent import Budget, Character, Chat, Store, make_voice, self_facts
-from veil.chat.voice_output import (MiniMaxVoice, VoiceConfig, VoiceError, billed_characters,
-                          load_voice_config)
 
 
 class FakeResponse:

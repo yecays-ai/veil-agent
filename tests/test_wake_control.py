@@ -269,6 +269,7 @@ class WakeControlTests(unittest.TestCase):
 
     def test_first_model_receipt_survives_later_tool_round_failure(self):
         from dataclasses import replace
+
         from tests.chat_fixture import _tool_message
         from veil.core.agent_types import RequestFailed
         cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 24000},

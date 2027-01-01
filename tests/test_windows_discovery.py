@@ -1,7 +1,7 @@
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from unittest.mock import patch
 
@@ -128,9 +128,10 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'requires pywin32')
     def test_shortcut_batch_reuses_com_and_skips_only_failing_file(self):
-        import pythoncom
         from types import SimpleNamespace
         from unittest.mock import Mock
+
+        import pythoncom
 
         shortcut = SimpleNamespace(TargetPath='good.exe', Arguments='', WorkingDirectory='')
         shell = SimpleNamespace(CreateShortcut=Mock(side_effect=[pythoncom.com_error('private'), shortcut]))
@@ -201,7 +202,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
         ]
 
         self.backend.existing_files.add(r'C:\Windows\notepad.exe')
-        apps = self.discovery.discover_applications(existing_apps={'notepad': {'launch_path': 'C:\\Windows\\notepad.exe'}})
+        apps = self.discovery.discover_applications()
         app_ids = [a['app_id'] for a in apps]
         labels = [a['label'] for a in apps]
 
@@ -225,9 +226,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
         self.assertNotIn('downloaded_tool', app_ids)
         self.assertNotIn('temp_tool', app_ids)
 
-        # Existing configured app targets are deduplicated
-        self.assertNotIn('notepad_app', app_ids)
-        self.assertEqual(app_ids.count('notepad'), 1)
+        self.assertIn('notepad_app', app_ids)
 
         # Duplicate targets are deduplicated
         code_apps = [a for a in apps if 'code.exe' in a['launch_path'].lower()]
@@ -263,7 +262,7 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
             self.assertTrue(row['can_launch'])
             self.assertFalse(row['can_observe'])
             self.assertFalse(row['can_interact'])
-            self.assertFalse(row['actions'])
+            self.assertNotIn('actions', row)
             self.assertIsNone(row['launch_args'])
             self.assertEqual(row['process_paths'], (row['launch_path'].lower(),))
             self.assertTrue(is_blocked_window_exe(row['launch_path']))
@@ -373,7 +372,11 @@ class VendorFolderIdentityTests(unittest.TestCase):
     def test_launcher_in_install_root_covers_real_window_exe(self):
         import os
         from unittest.mock import patch
-        from veil.windows.windows_discovery import _vendor_dir_pattern, is_blocked_window_exe
+
+        from veil.windows.windows_discovery import (
+            _vendor_dir_pattern,
+            is_blocked_window_exe,
+        )
         env = {'ProgramFiles': 'C:\\Program Files', 'LOCALAPPDATA': 'C:\\Users\\lan\\AppData\\Local'}
         with patch.dict(os.environ, env, clear=False):
             pattern = _vendor_dir_pattern('C:\\Users\\lan\\AppData\\Local\\Kingsoft\\WPS Office\\ksolaunch.exe')

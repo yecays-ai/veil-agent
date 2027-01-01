@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import veil.prompts.inline as inline
 from veil import prompts
 from veil.core.agent_types import UserError
-import veil.prompts.inline as inline
 from veil.prompts.store import PromptStore
 
 
@@ -34,6 +34,7 @@ class PlaceholderTests(unittest.TestCase):
 
     def test_edited_guidance_reaches_the_next_gap_text(self):
         from datetime import datetime, timedelta, timezone
+
         from veil.life import life_state
         with tempfile.TemporaryDirectory() as tmp:
             old = prompts._store
@@ -110,8 +111,8 @@ output_cny_per_million = "8"
 '''
 
     def test_page_lists_every_entry_with_text(self):
-        from veil.prompts import instructions
         from veil.core.veil_agent import load_character
+        from veil.prompts import instructions
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'characters' / 'test').mkdir(parents=True)
@@ -196,6 +197,7 @@ class ToolRowTests(unittest.TestCase):
     def make_chat(self, tmp, description):
         from types import SimpleNamespace
         from unittest.mock import Mock
+
         from tests.test_subagents import _make_role
         from veil.core.veil_agent import Budget, Chat
 
@@ -221,6 +223,7 @@ class ToolRowTests(unittest.TestCase):
     def test_tool_rows_come_from_the_tool_list_and_are_editable(self):
         import json
         from urllib.request import Request, urlopen
+
         from veil.core.budget import ActivityState
         from veil.prompts.tools import ToolText
         from veil.server.web_agent import Hub, start_server

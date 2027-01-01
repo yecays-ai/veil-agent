@@ -31,6 +31,7 @@ from veil.core.agent_types import (
     AUTONOMY_WAKE as AUTONOMY_WAKE,
 )
 from veil.core.agent_types import (
+    CHAT_MODEL_SLOT,
     BudgetExceeded,
     EmptyReplyError,
     LifeNotice,
@@ -439,7 +440,7 @@ class Chat:
         models = self.cfg.models
         if self.cfg.model_revision != models.revision:
             _, self.cfg.provider_name, self.cfg.provider = choice
-            self.cfg.max_output_tokens, tools = models.output_for(self.cfg.provider, 'peter')
+            self.cfg.max_output_tokens, tools = models.output_for(self.cfg.provider, CHAT_MODEL_SLOT)
             if self.cfg.tools:
                 self.cfg.tools['max_output_tokens'] = tools
             self.cfg.model_revision = models.revision
@@ -453,7 +454,7 @@ class Chat:
             self.budget.bind_model_settings(models, acceptance_limits=acceptance_limits)
         if models.revision != self.cfg.model_revision:
             with models.env_lock, models.lock:
-                if (after := models.startup_choice('peter')) is not None:
+                if (after := models.startup_choice(CHAT_MODEL_SLOT)) is not None:
                     self.sync_chat_model(after)
         return models.public()
 
@@ -470,7 +471,7 @@ class Chat:
             if (models := self.cfg.models) is not None:
                 try:
                     with models.lock:
-                        self.sync_chat_model(models.chosen('peter'))
+                        self.sync_chat_model(models.chosen(CHAT_MODEL_SLOT))
                 except SettingsError as exc:
                     raise RequestNotSent(str(exc)) from None
             is_glance = bool(self.bg and self.bg.is_glance)

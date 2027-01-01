@@ -1,30 +1,30 @@
 """Parallel subagents: real host execution, non-blocking chat, stop, permissions, budget and restart."""
-from tests.chat_fixture import _call, _text_message, tool_response, write_character
-from tests.file_tool_fixture import file_tool_options
-from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
-from decimal import Decimal
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
 import threading
 import time
-from types import SimpleNamespace
 import unittest
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
-
+from tests.chat_fixture import _call, _text_message, tool_response, write_character
+from tests.file_tool_fixture import file_tool_options
 from veil.brain.memory_native import NativeMemoryTools
+from veil.chat import tool_dispatch as chat_dispatch
+from veil.chat import tool_schemas as chat_tools
 from veil.core.agent_types import RequestNotSent, TruncatedToolResult
 from veil.core.budget import ActivityState, Budget
 from veil.core.veil_agent import Chat
 from veil.server.settings_notices import stop_turn
 from veil.server.web_agent import Hub
 from veil.system.ledger_recovery import Store
-from veil.tools.subagents import Subagents, _build_subagent_tools
 from veil.tools.host_turn import execution_task
+from veil.tools.subagents import Subagents, _build_subagent_tools
 from veil.tools.tools_agent import FilesystemTools
 from veil.tools.user_notices import UserNotices, deliver
 
@@ -102,6 +102,7 @@ class ParallelSubagentTests(unittest.TestCase):
                 startup_notice=None, close=lambda: None, preview_summary=lambda n, a: n, invoke=lambda *_, **kw: ('Fictional search result', '成功', 'python 3.12'))
 
         from contextlib import ExitStack
+
         from veil.tools.tools_agent import open_tool_services
         files = FilesystemTools(self.root, cfg, store)
         budget = Budget(store)
@@ -765,8 +766,9 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertNotIn(read, chat.turn.expanded_groups)
 
     def test_readonly_requires_actual_managed_service_not_a_service_hint(self):
-        from veil.integrations.mcp_services import MCPServices
         from unittest.mock import patch
+
+        from veil.integrations.mcp_services import MCPServices
 
         safe = 'mcp__chrome_bridge__browser_snapshot'
         known_id = 'mcp__github__get_me'
@@ -804,6 +806,7 @@ class ParallelSubagentTests(unittest.TestCase):
 
     def test_subagent_receives_real_image_bytes_after_read(self):
         import base64
+
         from PIL import Image
 
         cfg, store = _make_role(self.root)

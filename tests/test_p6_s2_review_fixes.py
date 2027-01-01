@@ -1,24 +1,24 @@
 """P6-S2 write, evidence, schema digest, and recovery regressions."""
-from contextlib import closing
 import sqlite3
+import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_brain_writer import seed_memory
-from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage import brain_writer
-from veil.brain.storage import veil_brain
+from test_p6_s2_write_and_recovery import _init_db, _seed_memory
+
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
+from veil.brain.storage import brain_writer, veil_brain
+from veil.brain.storage.brain_lock import write_lock
 from veil.core.veil_agent import Budget, Character, Store
-from test_p6_s2_write_and_recovery import _init_db, _seed_memory
 
 
 class FakeEmbedder:

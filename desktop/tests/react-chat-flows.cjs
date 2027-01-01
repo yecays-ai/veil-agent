@@ -199,6 +199,21 @@ let win;const failsafe=setTimeout(()=>app.exit(1),90000);
   await run('document.querySelector("[data-message-id=\\"approval:inline-deny:decision\\"] button").click()');
   await wait(()=>run('!!document.querySelector("[role=dialog][aria-label=授权回执]")'),'decision receipt modal did not open');
   await clickText('知道了');
+  const prompt='订单明细'.repeat(500)+'支付订单 ¥12,345.67，付款后不可撤销';
+  const liveId=await run('window.fixtureLiveApproval('+JSON.stringify(prompt)+')');
+  const selector='[data-push-event="'+liveId+'"] button';
+  await wait(()=>run('!!document.querySelector('+JSON.stringify(selector)+')'),'live approval missing');
+  await run('document.querySelector('+JSON.stringify(selector)+').click()');
+  const detail='[role=dialog][aria-label=授权申请] p';
+  await wait(()=>run('!!document.querySelector('+JSON.stringify(detail)+')'),'live approval detail missing');
+  for(const width of [800,390]){
+    win.setContentSize(width,844);await delay(250);
+    const view=await run('(()=>{const p=document.querySelector('+JSON.stringify(detail)+');p.scrollTop=p.scrollHeight;return [p.textContent,p.scrollTop>0 && p.scrollHeight-p.clientHeight-p.scrollTop<2,p.scrollWidth<=p.clientWidth+1]})()');
+    assert.deepEqual(view,[prompt,true,true]);
+  }
+  await clickText('拒绝');
+  await wait(async()=> (await calls()).some(v=>v.path==='/api/approve'&&v.body.id===liveId),'live decision missing');
+  console.log('PASS full approval text, final amount and consequence at desktop and mobile widths');
   console.log('PASS paired approval cards: click-to-modal decide, left/right settled status sync, receipt modal, missing receipt fallback, and phone screen excluded');
   console.log('REACT CHAT FLOW PASS: album/gallery/item-specific delete, sticker panel, recorder waveform/discard/save, real transfer decline, media preview/remove/send');
   win.setContentSize(390,844);await delay(300);

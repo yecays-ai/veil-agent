@@ -13,8 +13,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.system import diagnostics
-from veil.system.diagnostics import (config_findings, overview,
-                         recent_issues, report_text)
+from veil.system.diagnostics import (
+    config_findings,
+    overview,
+    recent_issues,
+    report_text,
+)
 
 
 def iso(minutes_ago=0):

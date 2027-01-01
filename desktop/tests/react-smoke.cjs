@@ -31,7 +31,6 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const liveContext=()=>({turns:[{kind:'chat',history_rounds:12,actual_input_tokens:1234,tools:[{tool:'fixture-tool'}]}],tool_inventory:{rows:[{name:'fixture-tool',bytes:100}],always_on_bytes:100,recent_call_total:1},voice_style:voiceStyle,work_checkpoint:checkpoint});
   let modelView={use:{peter:'fixture',autonomy:'follow-chat',delegate:'',glance:'follow-chat',image_gen:''},endpoints:[{id:'relay',name:'Fixture Relay',base_url:'https://relay.invalid/v1',key_set:true}],models:[{id:'fixture',model:'fixture-model',label:'Fixture',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'fixture-alt',model:'fixture-alt-model',label:'Fixture Alt',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'builtin-fixture',model:'builtin-fixture-model',label:'Builtin Fixture',builtin:true,endpoint_name:'Builtin',key_set:true}],authorized_models:[],request_options:{peter:{reasoning_effort:'high'}},presets:{}};
   let mcpView={enabled:true,revision:8,services:[{id:'sample',enabled:true,permission:'ask',status:'connected',tools:['fixture-first-tool']},{id:'galatea_garden',builtin:true,enabled:true,status:'connected',tools:['fixture-garden-tool']} ]};
-  let appAllowed=false; const appWrites=[];
   const modelWrites=[],external=[],relationshipWrites=[];
   const instructionWrites=[],approvalWrites=[],activityWrites=[],diagnosticTraces=[];
   let instructionPage={generated_at:'2026-12-26T10:00:00Z',categories:[{title:'核心',entries:[
@@ -85,15 +84,6 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     } else if(u.pathname==='/api/attachment'){attachmentSeen=true;await new Promise(resolve=>{releaseAttachment=resolve;});data={};}
     else if(u.pathname==='/api/chat/search'&&u.searchParams.get('id')==='pending-role'){await new Promise(resolve=>{releaseRead=resolve;});data={items:[],more:false};}
     else if(u.pathname==='/api/chat/search') data={items:u.searchParams.get('id')==='sample'?[{id:'sample',sender:'user',text:'Archive context',time:'2026-12-30T00:00:00Z'}]:[],more:false};
-    else if(u.pathname==='/api/windows-apps') {
-      const app={app_id:'fixture-app',label:'Fixture application'};
-      if(req.method==='POST'){
-        let raw='';for await(const chunk of req)raw+=chunk;
-        const change=JSON.parse(raw);appWrites.push(change);
-        appAllowed=change.add===app.app_id;
-      }
-      data={builtin:[],apps:appAllowed?[{...app,text_input:true}]:[],candidates:appAllowed?[]:[app]};
-    }
     else if(u.pathname==='/api/models/use') {
       let raw='';for await(const chunk of req)raw+=chunk;
       const body=JSON.parse(raw); modelWrites.push(body);
@@ -112,7 +102,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     }
     else if(u.pathname==='/api/activity') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);activityWrites.push(body);activityEnabled=body.enabled;data={ok:true};}
     else if(u.pathname==='/api/stickers') data={packs:[]};
-    else if(u.pathname==='/api/peter-page') {
+    else if(u.pathname==='/api/character-page') {
       if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw); if(body.action==='load_response_directive'){data={text:'',max_chars:500};}else{ const group=body.action.includes('ongoing')?'ongoing':'relationship';const block=cognition.learned[group];assert.equal(body.expected_updated_at,block.updated_at);
         if(body.action==='save_'+group)block.items=body.items;
         if(body.action==='lock_relationship')block.items.find(x=>x.id===body.id).locked=body.locked;
@@ -241,7 +231,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const url=win.webContents.getURL();assert.ok(permissions.canRequestChatMedia(win.webContents,'media',{requestingUrl:url,mediaTypes:['audio']},win));assert.equal(permissions.canRequestChatMedia(win.webContents,'media',{requestingUrl:url,mediaTypes:['video']},win),false);
   assert.equal(await run('window.veilDesktop.request("/api/health").then(r=>r.status)'),200);
   assert.equal(await run('window.veilDesktop.request("/api/chat/search?kind=media&sender=assistant").then(r=>r.status)'),200);
-  assert.equal(await run('window.veilDesktop.request("/api/chat/search?kind=unknown").then(r=>r.status)'),403);
+  assert.equal(await run('window.veilDesktop.request("https://example.invalid/api/health").then(r=>r.status)'),403);
   await run('document.querySelector("textarea").focus()');await win.webContents.insertText('Fictional new message');
   const sendSelector='button[aria-label="\u53d1\u9001\u6d88\u606f"]';
   await wait(()=>run(`!document.querySelector(${JSON.stringify(sendSelector)}).disabled`),'new message not sendable');
@@ -461,10 +451,9 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const activity=await openView('activity','/api/pending-approvals','fixture-tool','自主活动');
   assert.equal(await activity.call('!!document.querySelector("[data-chat-scroll]")'),false);
   assert.equal(await activity.call('[...document.querySelectorAll("button")].some(b=>b.textContent.includes("\u505c\u6b62\u6267\u884c"))'),false);
-  assert.equal(await activity.call('window.veilDesktop.request("/api/health").then(r=>r.status)'),403);
-  assert.equal(await activity.call('window.veilDesktop.request("/api/chat/together").then(r=>r.status)'),403);
-  assert.equal(await activity.call('window.veilDesktop.request("/api/send",{text:"forbidden"}).then(r=>r.status)'),403);
-  assert.equal(await activity.call('window.veilDesktop.request("/api/stop",{}).then(r=>r.status)'),403);
+  assert.equal(await activity.call('window.veilDesktop.request("/api/health").then(r=>r.status)'),200);
+  assert.equal(await activity.call('window.veilDesktop.request("/api/chat/together").then(r=>r.status)'),200);
+  assert.equal(await activity.call('window.veilDesktop.request("/api/character-page",{action:"load_response_directive"}).then(r=>r.status)'),200);
   await activity.call('window.veilDesktop.windowControl("minimize")');await wait(()=>activity.detached.isMinimized(),'detached minimize did not affect source');assert.equal(win.isMinimized(),false);activity.detached.restore();
   await activity.call('document.querySelector("[aria-label=合回主窗口]").click()');
   await wait(()=>activity.detached.isDestroyed(),'merge-back did not close detached window');
@@ -505,7 +494,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   assert.equal(await context.call(`document.querySelector('textarea[aria-label="说话方式正文"]').readOnly`),true);
   assert.equal(await context.call(`!!document.querySelector('input[aria-label="说话方式"]')`),false);
   await closeView('context',context);
-  const profile=await openView('peter','/api/peter-page','Fictional persona');
+  const profile=await openView('peter','/api/character-page','Fictional persona');
   await profile.call(`(async()=>{ const c=document.createElement('canvas'); c.width=c.height=8; const ctx=c.getContext('2d'); ctx.fillStyle='#167da6';ctx.fillRect(0,0,8,8); const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png')); const f=new File([blob],'synthetic-avatar.png',{type:'image/png'});const dt=new DataTransfer();dt.items.add(f);const input=document.querySelector('input[aria-label="更换头像"]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true})); })()`);
   await wait(()=>profile.call('!!document.querySelector("dialog[open] .primary-button") && !document.querySelector("dialog[open] .primary-button").disabled'),'shared avatar crop was not ready');
   await profile.call('document.querySelector("dialog[open] .primary-button").click()');
@@ -519,13 +508,15 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await wait(()=>run(`![...document.querySelectorAll("[data-desktop-rail] img")].some(img=>img.src===${JSON.stringify(savedAvatar)})`),'avatar reset did not sync to main rail');
   assert.equal(await profile.call('window.veilDesktop.getAvatar()'),null);
   assert.deepEqual(await fs.readFile(path.join(temp,'avatar.png')),oldAvatar,'another role changed the historical default-role avatar');
-  assert.equal(relationship.user.remark,'Fixture remark');assert.equal(await profile.call('window.veilDesktop.request("/api/message/action",{action:"favorite",message_id:"history-1"}).then(r=>r.status)'),403);await closeView('peter',profile);
+  assert.equal(relationship.user.remark,'Fixture remark');
+  assert.equal(await profile.call('window.veilDesktop.request("/api/character-page",{action:"load_response_directive"}).then(r=>r.status)'),200);
+  await closeView('peter',profile);
   const me=await openView('me','/api/bookkeeping');await wait(()=>me.detached.webContents.mainFrame.frames.some(f=>f.url.includes('bookkeeping/dist/index.html?view=wallet')),'me must show wallet');await closeView('me',me);
-  const userProfile=await openView('my-profile','/api/peter-page','Fictional signature','我的主页');
+  const userProfile=await openView('my-profile','/api/character-page','Fictional signature','我的主页');
   await wait(()=>userProfile.call('document.body.textContent.includes("Fictional user")'),'detached personal profile missing');
   assert.equal(await userProfile.call('!!document.querySelector("iframe")'),false);
   await closeView('my-profile',userProfile);
-  const cog=await openView('brain-cognition','/api/peter-page','Fictional uncertain relationship');
+  const cog=await openView('brain-cognition','/api/character-page','Fictional uncertain relationship');
   const itemButton=(title,txt)=>cog.call(`[...([...document.querySelectorAll('p')].find(p=>p.textContent===${JSON.stringify(title)}).parentElement.querySelectorAll('button'))].find(b=>b.textContent.trim()===${JSON.stringify(txt)}).click()`);
   await itemButton('Fictional uncertain relationship','锁定');await wait(()=>cognition.learned.relationship.items[0].locked,'relationship lock not saved');
   await wait(()=>cog.call('document.body.textContent.includes("已锁定")'),'locked status not rendered');
@@ -558,7 +549,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   })()`),true);
   await closeView('memory',mem);
   for(const [view,route,text] of [
-    ['workspace-events','/api/memory/events','Fictional event'],['brain-health','/api/brain/health','Fictional health status'],['brain-recall','/api/brain/recall-turns','fictional-recall-model'],['brain-cognition','/api/peter-page','Fictional retained fact'],['life','/api/life',null],['chat','/api/events','Fictional saved history']
+    ['workspace-events','/api/memory/events','Fictional event'],['brain-health','/api/brain/health','Fictional health status'],['brain-recall','/api/brain/recall-turns','fictional-recall-model'],['brain-cognition','/api/character-page','Fictional retained fact'],['life','/api/life',null],['chat','/api/events','Fictional saved history']
    ]){const current=await openView(view,route,text);
     if(view==='life'){
       await wait(()=>current.call('document.body.textContent.includes("Fictional user event") && document.body.textContent.includes("Fictional character event")'),'life list lost author records');
@@ -631,11 +622,8 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   assert.deepEqual(modelWrites,[{role:'peter',model:'fixture-alt'}]);
   await wait(()=>settingsCall(`document.activeElement.tagName==='SELECT' && document.activeElement.value==='fixture-alt'`),'model selection lost keyboard focus');
   const settingButton=label=>settingsCall(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(label)})?.click()`);
-  await settingButton('外观与偏好');await settingButton('查看软件列表');
-  await wait(()=>settingsCall(`document.body.innerText.includes('Fixture application')`),'Windows app candidates missing');
-  await settingButton('允许点击和普通输入');await wait(()=>settingsCall(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='撤销')`),'Windows app permission did not update');
-  await settingButton('撤销');await wait(()=>settingsCall(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='允许点击和普通输入')`),'Windows app revoke did not update');
-  assert.deepEqual(appWrites,[{add:'fixture-app'},{remove:'fixture-app'}]);
+  await settingButton('外观与偏好');
+  assert.equal(await settingsCall("document.body.innerText.includes('可操作的软件')"), false);
   await closeView('more',settingsPage);
   const mcpPage=await openView('mcp','/api/mcp','fixture-first-tool');
   const mcpCall=mcpPage.call;
@@ -653,11 +641,11 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const views=['activity','context','peter','my-profile','me','memory','workspace-events','brain-health','brain-recall','brain-cognition','life','more','mcp','chat'];
   for(const view of views){
     const calls=viewCalls(view);
-    const unexpected=calls.filter(c=>c.status!==200 && !(c.status===403 && ((view==='activity'&&['/api/health','/api/send','/api/stop','/api/chat/together'].includes(c.path))||(view==='peter'&&c.path==='/api/message/action'&&c.action==='favorite'))));
+    const unexpected=calls.filter(c=>c.status!==200);
     assert.deepEqual(unexpected,[],'unexpected API failure over entire detached lifetime: '+view);
     console.log(view+': '+[...new Set(calls.filter(c=>c.status===200).map(c=>c.path.split('?')[0]))].join(', '));
   }
-  console.log('REACT SMOKE PASS: timeline, canonical send, local API restrictions, normal window, ledger frame and thirteen React detached views including cognition, model settings and MCP');
+  console.log('REACT SMOKE PASS: timeline, canonical send, same-service API forwarding, normal window, ledger frame and thirteen React detached views including cognition, model settings and MCP');
   assert.equal(await fs.readFile(path.join(temp,'chat-custom.css'),'utf8'),oldStyle);
   assert.deepEqual(await fs.readFile(path.join(temp,'appearance-background.png')),oldBackground);
   assert.equal(JSON.parse(await fs.readFile(path.join(temp,'desktop.json'),'utf8')).backgroundExt,'.png');
@@ -681,7 +669,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     return view.call(`document.querySelector('div[style*="background-image: url"]').style.backgroundImage`);
   };
   for(let i=hostCalls.length-1;i>=0;i--)if(hostCalls[i].entry?.includes('view=peter&detached=1'))hostCalls.splice(i,1);
-  const ghostCoverPage=await openView('peter','/api/peter-page','Fictional persona');const ghostCover=await saveCover(ghostCoverPage,'#d02331');await closeView('peter',ghostCoverPage);
+  const ghostCoverPage=await openView('peter','/api/character-page','Fictional persona');const ghostCover=await saveCover(ghostCoverPage,'#d02331');await closeView('peter',ghostCoverPage);
   void run('window.veilDesktop.openAttachment("123456789012345678901234567890ab")').catch(()=>{});
   await wait(()=>attachmentSeen&&!!releaseAttachment,'attachment request did not start');
   void run('window.veilDesktop.request("/api/chat/search?id=pending-role")').catch(()=>{});await wait(()=>!!releaseRead,'pending ordinary read not started');
@@ -690,11 +678,11 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await expectRole('nova','Nova fictional history');assert.equal(oldGhost.isDestroyed(),true);assert.equal(await run('document.body.textContent.includes("Fictional saved history")'),false);
   releaseRead();await wait(()=>readResult?.status===409,'old ordinary read returned after role change');assert.equal('items' in readResult.data,false);
   releaseAttachment();await wait(()=>attachmentResult===false,'stale attachment was not cancelled');assert.deepEqual(openedAttachments,[],'closed role opened an attachment');assert.equal(requests.some(row=>row[1].startsWith('/media/123456789012345678901234567890ab')),false);
-  const novaCoverPage=await openView('peter','/api/peter-page','Fictional persona');assert.equal(await novaCoverPage.call(`!!document.querySelector('div[style*="background-image: url"]')`),false,'Nova inherited Ghost cover');const novaCover=await saveCover(novaCoverPage,'#2164b3');assert.notEqual(novaCover,ghostCover);
+  const novaCoverPage=await openView('peter','/api/character-page','Fictional persona');assert.equal(await novaCoverPage.call(`!!document.querySelector('div[style*="background-image: url"]')`),false,'Nova inherited Ghost cover');const novaCover=await saveCover(novaCoverPage,'#2164b3');assert.notEqual(novaCover,ghostCover);
   await novaCoverPage.call(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='\u6062\u590d\u9ed8\u8ba4').click()`);await wait(()=>novaCoverPage.call(`!document.querySelector('div[style*="background-image: url"]')`),'Nova cover not cleared');await closeView('peter',novaCoverPage);
   roleChoice=1;const oldNova=win;void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
   await expectRole('ghost','Fictional saved history');assert.equal(oldNova.isDestroyed(),true);
-  const restoredCoverPage=await openView('peter','/api/peter-page','Fictional persona');assert.equal(await restoredCoverPage.call(`document.querySelector('div[style*="background-image: url"]').style.backgroundImage`),ghostCover);await closeView('peter',restoredCoverPage);
+  const restoredCoverPage=await openView('peter','/api/character-page','Fictional persona');assert.equal(await restoredCoverPage.call(`document.querySelector('div[style*="background-image: url"]').style.backgroundImage`),ghostCover);await closeView('peter',restoredCoverPage);
   roleChoice=2;failNextRole='nova';void run('window.veilDesktop.chooseCharacter()').catch(()=>{});
   await wait(()=>errors.includes('Fictional startup failure')&&!currentChat(),'failed startup retained stale chat');
   assert.ok(trayTips.at(-1).includes('\u672a\u8fde\u63a5'),'failed start left previous tray identity');

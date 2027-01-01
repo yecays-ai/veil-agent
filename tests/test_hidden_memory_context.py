@@ -6,9 +6,10 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from test_memory import seed_brain_memory
+
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from test_memory import seed_brain_memory
 from veil.core.veil_agent import Budget, Character, Chat, Store
 
 

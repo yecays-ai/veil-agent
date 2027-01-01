@@ -8,13 +8,19 @@ import argparse
 import base64
 import hashlib
 import os
-from pathlib import Path
 import shutil
 import sys
+from pathlib import Path
 
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery as ledger
-from veil.system.backup_restore import BackupError, RECOVERY_MARKER_NAME, cold_lock, sha256_file, utc_stamp
+from veil.system.backup_restore import (
+    RECOVERY_MARKER_NAME,
+    BackupError,
+    cold_lock,
+    sha256_file,
+    utc_stamp,
+)
 
 
 def _is_cost_ledger(root, path):

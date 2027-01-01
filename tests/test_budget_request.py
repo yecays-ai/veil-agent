@@ -1,5 +1,6 @@
 from tests.chat_fixture import write_character
 from veil.chat.turn import BackgroundContext
+
 """B1 2.2: Peter's one-off requests, grants and the existing pending-decisions card."""
 import tempfile
 import unittest
@@ -14,7 +15,6 @@ from veil.server.web_agent import Hub
 from veil.tools import approvals, pending_approvals
 from veil.tools.approvals import read_items
 from veil.tools.pending_approvals import PendingApprovals
-
 
 
 def make_character(root):
@@ -324,8 +324,9 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.assertEqual(self.chat.pending_approvals.take_budget_grant(item['id'], activity='autonomy'), 1)
 
     def test_restart_recovers_only_the_undispatched_wake_grant(self):
-        from veil.core.agent_types import now
         import json
+
+        from veil.core.agent_types import now
 
         for dispatched in (False, True):
             with self.subTest(dispatched=dispatched):

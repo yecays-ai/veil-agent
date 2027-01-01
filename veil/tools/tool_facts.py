@@ -1,23 +1,51 @@
 """Read and write role-local tool receipts, including incomplete calls."""
-from collections import deque
-from pathlib import Path
 import json
 import re
+from collections import deque
+from pathlib import Path
 
 from veil.brain.content_safety import resource_location, safe_tool_activity_detail
 from veil.core.agent_types import UserError, _ToolExecution, timeline_time
 from veil.core.facts import (
-    UNCONFIRMED_STATES, autonomy_tool_refs, queued_delivery, stable_hash, tool_arguments_hash,
+    UNCONFIRMED_STATES,
+    autonomy_tool_refs,
+    queued_delivery,
+    stable_hash,
+    tool_arguments_hash,
+    tool_fact_rows,
+)
+from veil.core.facts import (
     classify_tool_fact_row as classify_tool_fact_row,
-    tool_call_outcome as tool_call_outcome, tool_display_state as tool_display_state,
-    tool_fact_rows, tool_fact_status as tool_fact_status,
+)
+from veil.core.facts import (
+    tool_call_outcome as tool_call_outcome,
+)
+from veil.core.facts import (
+    tool_display_state as tool_display_state,
+)
+from veil.core.facts import (
+    tool_fact_status as tool_fact_status,
 )
 from veil.paths import path_key
-from veil.tools.host_files import normalized_edits, resolve_host_path, workspace_relative_path, windows_path
+from veil.tools.host_files import (
+    normalized_edits,
+    resolve_host_path,
+    windows_path,
+    workspace_relative_path,
+)
 from veil.tools.job_control import is_live_job_poll
-from veil.tools.recorded_tools import normalized_target, previous_action, recorded_tool_name, recorded_target
+from veil.tools.recorded_tools import (
+    normalized_target,
+    previous_action,
+    recorded_target,
+    recorded_tool_name,
+)
 from veil.tools.tool_access import (
-    POLLING_TOOLS, SIDE_EFFECT_TOOLS, WINDOWS_WRITES, replay_has_side_effect, sticker_write_requested,
+    POLLING_TOOLS,
+    SIDE_EFFECT_TOOLS,
+    WINDOWS_WRITES,
+    replay_has_side_effect,
+    sticker_write_requested,
 )
 
 DEFAULT_RESULT_BYTES = 8192

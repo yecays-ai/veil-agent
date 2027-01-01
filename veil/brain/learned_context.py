@@ -11,18 +11,31 @@ from types import SimpleNamespace
 
 from veil import prompts
 from veil.brain.learned_evidence import (
-    ALL_SECTIONS, EVIDENCE_QUEUE_BUDGET_MS, SECTIONS, SOURCE_REF,
-    LearnedEvidence, _EvidenceBudget, current_chat_evidence,
+    ALL_SECTIONS,
+    EVIDENCE_QUEUE_BUDGET_MS,
+    SECTIONS,
+    SOURCE_REF,
+    LearnedEvidence,
+    _EvidenceBudget,
     _resolve_evidence_budget,
+    current_chat_evidence,
 )
 from veil.brain.profile_maintenance import (
-    ProfileMaintenance, _lift_exact_veto, _owner_vetoes, _veto_key, _veto_text,
-    preserved_lan_text, set_paragraphs, text_entries,
+    ProfileMaintenance,
+    _lift_exact_veto,
+    _owner_vetoes,
+    _veto_key,
+    _veto_text,
+    preserved_lan_text,
+    set_paragraphs,
+    text_entries,
 )
-from veil.brain.relationship_base import matching_note_lines, note_text, paragraphs as _paragraphs
+from veil.brain.relationship_base import matching_note_lines, note_text
+from veil.brain.relationship_base import paragraphs as _paragraphs
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_migrate import profile_revisions
-from veil.brain.storage.primitives import json_fingerprint, norm_text as _norm_text
+from veil.brain.storage.primitives import json_fingerprint
+from veil.brain.storage.primitives import norm_text as _norm_text
 from veil.core.agent_types import UserError, identity_fields, preserve_identity_rows
 
 SECTION_BUDGETS = {'facts': 3000, 'growth': 3000, 'relationship': 1500, 'ongoing': 900}
@@ -666,7 +679,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         try:
             if name == 'profile_sheet':
                 return self.profile_manifest(args)
-            if name == 'jot_about_lan':
+            if name == 'profile_edit':
                 return self.profile_edit(args, **kwargs)
             if name == 'ongoing':
                 return self._invoke_ongoing(args, operation_id, **kwargs)

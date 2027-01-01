@@ -1,11 +1,12 @@
 """Versioned edits and restoration for persona files."""
-import json
-from veil.core.agent_types import UserError, now, identity_text
 import hashlib
+import json
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+from veil.core.agent_types import UserError, identity_text, now
 from veil.paths import atomic_write_bytes
 
 VERSION_DIR = 'versions'
@@ -133,6 +134,7 @@ def read_identity_reference(store_root, character_id, *, with_bytes=False, with_
 
 def save_identity_reference(store_root, character_id, *, description=None, image_data_uri=None, remove_image=False):
     from io import BytesIO
+
     from veil.chat.attachment_utils import decode_image_data_uri
     meta_path, base = _identity_ref_paths(store_root, character_id)
     base.mkdir(parents=True, exist_ok=True)

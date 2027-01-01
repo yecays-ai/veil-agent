@@ -3,19 +3,20 @@
 Runs strictly offline on isolated TemporaryDirectory fixtures with zero paid API calls.
 """
 from __future__ import annotations
-from tests.chat_fixture import record_fixture
 
-from decimal import Decimal
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+from tests.chat_fixture import record_fixture
 from tests.file_tool_fixture import file_tool_options
+from tests.timeline_support import historical_user_receipt
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 from veil.brain.storage import brain_read
@@ -26,7 +27,6 @@ from veil.core.veil_agent import Budget, Character, Chat, Store
 from veil.server.chat_timeline import restore_chat_timeline
 from veil.server.web_agent import Hub
 from veil.tools import tools_agent
-from tests.timeline_support import historical_user_receipt
 from veil.tools.tool_facts import tool_fact_rows
 
 ROOT = Path(__file__).resolve().parent.parent

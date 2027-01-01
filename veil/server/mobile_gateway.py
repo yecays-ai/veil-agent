@@ -36,7 +36,7 @@ GET = STRICT_QUERIES | {
     '/api/health', '/api/events', '/api/stickers', '/api/config/overview',
     '/api/chat/search', '/api/chat/together',
     '/api/attachment-text',
-    '/api/life', '/api/wallet', '/api/bookkeeping', '/api/pending-approvals', '/api/peter-page',
+    '/api/life', '/api/wallet', '/api/bookkeeping', '/api/pending-approvals', '/api/character-page', '/api/peter-page',
     '/api/memory/library', '/api/memory/events', '/api/memory/event',
     '/api/brain/overview', '/api/brain/growth', '/api/brain/day-changes', '/api/brain/growth-report',
     '/api/brain/recall-turns', '/api/brain/recall-report',
@@ -46,7 +46,7 @@ GET = STRICT_QUERIES | {
     '/api/diagnostics/trace', '/api/diagnostics/report',
 }
 PAGE_WRITES = {
-    '/api/peter-page', '/api/instructions',
+    '/api/character-page', '/api/peter-page', '/api/instructions',
     '/api/memory/edit', '/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
     '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
     '/api/memory/event/split', '/api/memory/event/move',
@@ -70,7 +70,7 @@ MCP_STATUS_FIELDS = {'id', 'builtin', 'adapter', 'managed', 'enabled', 'permissi
                      'status', 'tools', 'error_at', 'package', 'source'}
 FILES = re.compile(r'^/(?:media|sticker)/[A-Za-z0-9_.-]{1,180}$')
 
-BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/peter-page': PETER_PAGE_BODY_LIMIT,
+BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/character-page': PETER_PAGE_BODY_LIMIT, '/api/peter-page': PETER_PAGE_BODY_LIMIT,
                '/api/life': 20_000, '/api/wallet': 20_000, '/api/bookkeeping': PETER_PAGE_BODY_LIMIT, '/api/request-reply': 32,
                '/api/chat/translate': 40 * 1024, '/api/message/action': 128 * 1024,
                '/api/models/use': 2048, '/api/chat/together': 1024,
@@ -293,7 +293,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
         if query:
             raise ValueError('invalid request')
         payload = self._json_object(body)
-        if path == '/api/peter-page':
+        if path in ('/api/character-page', '/api/peter-page'):
             action = payload.get('action')
             if not isinstance(action, str) or action not in PROFILE_ACTIONS:
                 raise ValueError('This profile action is desktop-only')

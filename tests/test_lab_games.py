@@ -1,12 +1,12 @@
 import json
 import tempfile
 import unittest
-from unittest.mock import patch
-from types import SimpleNamespace
 from pathlib import Path
-from urllib.request import Request, urlopen
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
+from urllib.request import Request, urlopen
 
 from veil.life.lab_games import LabGames
 from veil.server.web_agent import start_server

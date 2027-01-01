@@ -1,15 +1,16 @@
 """Ticket 461: P5 health inspection — orphans vs dangling, dynamic vector identity, date slices."""
 import hashlib
-from contextlib import closing
 import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
 from test_p4_p5_brain_routes import create_report_fixture_schema
+
 from veil.brain import brain_health
 
 

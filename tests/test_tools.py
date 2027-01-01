@@ -4,20 +4,25 @@ import tempfile
 import threading
 import unittest
 from decimal import Decimal
-from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from tests.chat_fixture import write_character
-from tests.timeline_support import timeline_payload, without_time
 from tests.file_tool_fixture import file_tool_options
-from veil.tools import tool_failures
-from veil.tools.tools_agent import FilesystemTools, checked_path
-from veil.tools.tool_access import LOCAL_TOOL_POLICIES, permitted_tools, tool_policy
+from tests.timeline_support import timeline_payload, without_time
 from veil.core.facts import stable_hash
-from veil.core.veil_agent import (Budget, Chat, RequestFailed, Store, request_byte_size,
-                        run_chat)
+from veil.core.veil_agent import (
+    Budget,
+    Chat,
+    RequestFailed,
+    Store,
+    request_byte_size,
+    run_chat,
+)
+from veil.tools import tool_failures
+from veil.tools.tool_access import LOCAL_TOOL_POLICIES, permitted_tools, tool_policy
+from veil.tools.tools_agent import FilesystemTools, checked_path
 
 
 def stub_tools(*names):
@@ -442,6 +447,7 @@ max_result_bytes = 200
 
     def test_write_to_directory_is_refused_without_an_unknown_diagnostic_receipt(self):
         from urllib.request import Request, urlopen
+
         from veil.core.veil_agent import ActivityState
         from veil.server.web_agent import Hub, start_server
 
@@ -485,8 +491,8 @@ max_result_bytes = 200
         self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], '成功')
 
     def test_verified_execution_controls_retry_and_regeneration_without_its_old_checkpoint(self):
-        from veil.chat.processing import prepare_regeneration
         from tests.timeline_support import historical_user_receipt
+        from veil.chat.processing import prepare_regeneration
 
         self.cfg.tools['host_execution'] = True
         self.cfg.provider['max_input_tokens'] = 32768

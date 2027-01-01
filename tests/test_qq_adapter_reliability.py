@@ -1,11 +1,11 @@
-from concurrent.futures import ThreadPoolExecutor
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from tests.qq_fixture import QQFixture, eventually
 from veil.core.agent_types import UserError
-from veil.server.input_coordinator import SubmissionReceipt
 from veil.integrations.qq_history import QQHistory, event_key
+from veil.server.input_coordinator import SubmissionReceipt
 
 
 class QQAdapterReliabilityTest(QQFixture):
@@ -154,8 +154,10 @@ class QQAdapterReliabilityTest(QQFixture):
     def test_qq_download_accepts_chat_size_without_raising_sticker_limit(self):
         from io import BytesIO
         from random import Random
+
         from PIL import Image
-        from veil.chat.stickers import download_image, StickerError
+
+        from veil.chat.stickers import StickerError, download_image
         from veil.integrations.qq_social import external_image
 
         buf = BytesIO()

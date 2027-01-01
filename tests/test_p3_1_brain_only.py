@@ -1,18 +1,18 @@
 """P3-1: Brain works as the only memory backend; no Ombre process is needed."""
-from tests.chat_fixture import record_fixture
-from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from unittest.mock import Mock, patch
 
 from test_native_memory import fixture_event_append
-from veil.brain.storage.brain_authority import initialize
-from veil.brain.storage.brain_read import BrainRead
+
+from tests.chat_fixture import record_fixture
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.core.veil_agent import UserError
-from veil.core.veil_agent import Budget, Character, Store
+from veil.brain.storage.brain_authority import initialize
+from veil.brain.storage.brain_read import BrainRead
+from veil.core.veil_agent import Budget, Character, Store, UserError
 
 
 class FakeEmbedder:

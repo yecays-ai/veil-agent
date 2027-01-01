@@ -1,8 +1,8 @@
 """One approval policy for managed GitHub and Chrome Bridge MCP tools."""
 import json
-from pathlib import Path
 import re
 import subprocess
+from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from veil.integrations.mcp_local import CHROME_BRIDGE_SERVICE, GITHUB_SERVICE
@@ -231,6 +231,7 @@ def github_work_allowed(tool, args, scope):
 def checkout_handoffs(cfg):
     """Owner-provided checkout preparation grants live only in this instance, never the repository defaults."""
     from dotenv import dotenv_values
+
     from veil.core.runtime_env import env_file
     try:
         grants = json.loads(dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig').get('VEIL_CHECKOUT_HANDOFFS') or '{}')

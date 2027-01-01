@@ -1,6 +1,4 @@
 """Voice transport for MiniMax playback and SenseVoice transcription."""
-from dataclasses import dataclass
-from decimal import Decimal
 import http.client
 import json
 import logging
@@ -9,10 +7,12 @@ import secrets
 import socket
 import ssl
 import time
-from urllib.error import HTTPError, URLError
 import urllib.request
-from urllib.request import Request, getproxies, urlopen
 import uuid
+from dataclasses import dataclass
+from decimal import Decimal
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, getproxies, urlopen
 
 from veil.core.runtime_env import env_file
 from veil.core.url_requests import NoRedirect, url_request_not_sent

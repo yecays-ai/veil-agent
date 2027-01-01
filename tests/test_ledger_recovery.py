@@ -9,10 +9,9 @@ from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
-from veil.system import backup_restore
-from veil.system import data_repair
-from veil.system import ledger_recovery as ledger
 from veil.core.veil_agent import Budget, BudgetExceeded, Store, UserError
+from veil.system import backup_restore, data_repair
+from veil.system import ledger_recovery as ledger
 
 DAY = '2026-11-01T10:00:00+08:00'
 
@@ -149,6 +148,7 @@ class BudgetGuardTests(unittest.TestCase):
 
     def test_embedding_settles_actual_usage_above_the_reservation(self):
         from types import SimpleNamespace
+
         from embedding_fixture import embedding_client
 
         cfg = SimpleNamespace(id='fixture', memory={'base_url': 'https://example.invalid',

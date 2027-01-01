@@ -13,6 +13,7 @@ from veil.chat.processing import (
     receipt_index,
 )
 from veil.core.agent_types import (
+    MEMBER_ROLES,
     MESSAGE_ID_RE,
     UserError,
     character_can_read_chat,
@@ -315,9 +316,10 @@ def _ledger_activity(cfg, actor, event):
     amount = f"¥{Decimal(cents) / 100:.2f}"
     if event['kind'] == 'bookkeeping':
         action = {'add_transaction': '记录', 'edit_transaction': '修改', 'delete_transaction': '删除'}.get(action)
-        if not action or event.get('memberId') not in ('lan', 'peter') or event.get('type') not in ('income', 'expense') or not isinstance(event.get('title'), str):
+        if (not action or not isinstance(event.get('memberId'), str) or event['memberId'] not in MEMBER_ROLES
+                or event.get('type') not in ('income', 'expense') or not isinstance(event.get('title'), str)):
             return None
-        member = cfg.name if event['memberId'] == 'peter' else user_name(cfg)
+        member = cfg.name if MEMBER_ROLES[event['memberId']] == 'character' else user_name(cfg)
         direction = '收入' if event['type'] == 'income' else '支出'
         owner = f" {member} 的" if actor != member else "一笔"
         return f"{actor} {action}了{owner}{direction} {amount}：{event['title']}"

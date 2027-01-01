@@ -5,7 +5,8 @@ import subprocess
 import sys
 import venv
 
-from veil.paths import PROJECT_ROOT as ROOT, atomic_write_bytes
+from veil.paths import PROJECT_ROOT as ROOT
+from veil.paths import atomic_write_bytes
 
 VERSION = '2026.10.19'
 

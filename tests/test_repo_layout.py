@@ -14,6 +14,7 @@ class RepoLayoutGuardTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import Mock, patch
+
         from tests import check_architecture_growth as gate
 
         path = 'veil/core/sample.py'

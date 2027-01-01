@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from veil.server import web_agent
 from veil.core.veil_agent import ActivityState, Store
+from veil.server import web_agent
 from veil.server.chat_timeline import restore_chat_timeline
 from veil.server.web_agent import Hub
 

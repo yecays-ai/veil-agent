@@ -18,15 +18,30 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from veil.brain.health_checks import (
-    _ScanTimeout, _check, _check_distribution, _check_duplicates, _check_events,
-    _check_integrity, _check_memory_links, _check_retrieval_index,
-    _deadline_reached, _exact_duplicate_groups, _guard, _memory_vector_issues,
+    _check,
+    _check_distribution,
+    _check_duplicates,
+    _check_events,
+    _check_integrity,
+    _check_memory_links,
+    _check_retrieval_index,
+    _deadline_reached,
+    _exact_duplicate_groups,
+    _guard,
+    _memory_vector_issues,
+    _ScanTimeout,
 )
 from veil.brain.storage.brain_read import (
-    RAW_MARKDOWN_SQL, connect_readonly as _ro_connect,
-    continuation_targets, event_bodies, resolved_event_body,
+    RAW_MARKDOWN_SQL,
+    continuation_targets,
+    event_bodies,
+    resolved_event_body,
 )
-from veil.brain.storage.primitives import load_json_dict as _read_json_dict, record_wall_time as _parse_dt
+from veil.brain.storage.brain_read import (
+    connect_readonly as _ro_connect,
+)
+from veil.brain.storage.primitives import load_json_dict as _read_json_dict
+from veil.brain.storage.primitives import record_wall_time as _parse_dt
 from veil.core.facts import reportable_cache_tokens
 from veil.paths import atomic_write_bytes
 from veil.system.diagnostic_report import _parse_time, read_observations

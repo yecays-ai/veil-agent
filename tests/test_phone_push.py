@@ -85,7 +85,7 @@ class PhonePushTests(unittest.TestCase):
     def test_web_push_encrypts_payload_and_never_follows_redirects(self):
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-        from requests import Session, Response
+        from requests import Response, Session
 
         public = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
             Encoding.X962, PublicFormat.UncompressedPoint)

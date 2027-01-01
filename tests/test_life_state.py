@@ -1,19 +1,20 @@
 from veil.chat import processing
 from veil.chat.turn import BackgroundContext
+
 """Ticket 352 fixture: fake clock, fictional chat log, fake model, no paid calls.
 
 Covers gaps of 10 minutes / 3 hours / 2 days, a long task that is active / paused / completed,
 and life records with today's event plus checked and unchecked to-dos. Asserts what is injected
 and that it sits in the per-turn tail, never in the cached prefix."""
-from functools import partial
-from types import SimpleNamespace
 import json
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
-from veil.life.life_state import gap_text, local_time_label, state_brief, time_separator
 from veil.core.veil_agent import Budget, Character, Chat, Store
+from veil.life.life_state import gap_text, local_time_label, state_brief, time_separator
 
 state_brief = partial(state_brief, cfg=SimpleNamespace(name='Peter', user_name='Lan'))
 

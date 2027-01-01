@@ -1,9 +1,10 @@
 """Account-free stdio server for MCP integration checks."""
 import asyncio
 import os
-from pathlib import Path
 import sys
 import threading
+from pathlib import Path
+
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ImageContent, ToolAnnotations
 

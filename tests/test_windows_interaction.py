@@ -1,6 +1,3 @@
-from tests.chat_fixture import _call, _text_message, tool_response, write_character
-from veil.chat.turn import BackgroundContext
-from veil.chat import tool_dispatch as chat_dispatch
 import contextlib
 import json
 import os
@@ -10,22 +7,29 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.windows_interaction_fixture import CONTROL_ID, NOTEPAD_PATH, WINDOW_ID, FakeInputMonitor, FakeInteractionBackend
-from veil.windows.desktop_access import desktop_access
-from veil.tools.tools_agent import FilesystemTools
-from veil.tools.tool_access import permitted_tools, tool_policy
+from tests.chat_fixture import _call, _text_message, tool_response, write_character
+from tests.windows_interaction_fixture import (
+    CONTROL_ID,
+    NOTEPAD_PATH,
+    WINDOW_ID,
+    FakeInputMonitor,
+    FakeInteractionBackend,
+)
+from veil.chat import tool_dispatch as chat_dispatch
+from veil.chat.turn import BackgroundContext
 from veil.core.veil_agent import Budget, Chat, Store
+from veil.tools.tool_access import permitted_tools, tool_policy
+from veil.tools.tools_agent import FilesystemTools
+from veil.windows.desktop_access import desktop_access
+from veil.windows.windows_desktop import ObservationError
 from veil.windows.windows_input import MAX_KEYBOARD_FALLBACK_CHARS
 from veil.windows.windows_interaction import (
+    WINDOWS_INTERACTION_TOOL_SCHEMAS,
     HumanTookOver,
     InteractionUncertain,
-    WINDOWS_INTERACTION_TOOL_SCHEMAS,
     WindowsInteractionBackend,
     WindowsInteractionTools,
-    load_application_allowlist,
-    validate_applications,
 )
-from veil.windows.windows_desktop import ObservationError
 
 
 class WindowsInteractionTests(unittest.TestCase):
@@ -50,6 +54,12 @@ class WindowsInteractionTests(unittest.TestCase):
         backend.read_controls = Mock(return_value=[])
         backend._check_visual_hit = Mock()
         backend.inspect_visual_point = Mock(return_value={'name': 'Play'})
+        selected.update(handle=1, title='Paint')
+        image = SimpleNamespace(screenshot_frame={'width': 300, 'height': 200})
+        backend._capture_window_png = Mock(return_value=image)
+        with patch.object(os, 'name', 'nt'):
+            backend.capture_window(selected, lambda: False, visual_geometry=True)
+        self.assertEqual(image.screenshot_frame['client_rect'], [10, 10, 290, 195])
         backend.capture_window = Mock(side_effect=AssertionError('animation is not a change of coordinate space'))
         frame = backend._visual_frame_id(selected, geometry)
         self.assertEqual(backend.visual_click_target(selected, frame, (30, 40), lambda: False)[1], (-170, 40))
@@ -140,55 +150,25 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertTrue(backend._find_control(selected, token, lambda: False)[1]['read_only'])
 
     def make_tools(self, *, monitor=None, backend=None, timeout_seconds=2):
-        applications = validate_applications({
-            'notepad': {
-                'label': 'Notepad',
-                'launch_path': NOTEPAD_PATH,
-                'process_paths': [NOTEPAD_PATH],
-                'actions': [
-                    'activate', 'minimize', 'restore', 'invoke', 'select',
-                    'toggle', 'expand', 'collapse', 'set_text',
-                ],
-            },
-        })
         backend = backend or FakeInteractionBackend(monitor)
         discovery = Mock()
         discovery.discover_applications.return_value = []
         tools = WindowsInteractionTools(
-            True, applications, backend=backend, platform_enabled=True,
+            True, backend=backend, platform_enabled=True,
             idle_seconds=3, timeout_seconds=timeout_seconds,
             input_monitor=monitor or FakeInputMonitor(), discovery=discovery,
         )
+        tools.discovered_applications['notepad'] = {
+            'app_id': 'notepad', 'label': 'Notepad', 'launch_path': NOTEPAD_PATH,
+            'process_paths': [NOTEPAD_PATH],
+            'can_launch': True, 'can_interact': True, 'can_observe': True, 'discovered': True,
+        }
         return tools, backend
 
     def invoke_notepad_control(self, tools, action='invoke', *, approval=None):
         return tools.invoke('poke_control', {
             'app_id': 'notepad', 'window_id': WINDOW_ID, 'control_id': CONTROL_ID, 'action': action,
         }, approval=approval)
-
-    def test_allowlist_loads_character_scoped_toml_and_rejects_shell_paths(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            role = root / 'characters' / 'peter'
-            role.mkdir(parents=True)
-            (role / 'apps.toml').write_text(
-                '[applications.notepad]\n'
-                "label = 'Notepad'\n"
-                f"launch_path = '{NOTEPAD_PATH}'\n"
-                f"process_paths = ['{NOTEPAD_PATH}']\n"
-                'actions = ["activate", "set_text"]\n',
-                encoding='utf-8',
-            )
-            loaded = load_application_allowlist(
-                root, 'peter', {'enabled': True, 'apps_file': 'apps.toml'})
-            self.assertIn('notepad', loaded)
-        with self.assertRaises(ValueError):
-            validate_applications({
-                'shell': {
-                    'label': 'Shell', 'launch_path': 'powershell.exe',
-                    'process_paths': [NOTEPAD_PATH], 'actions': ['activate'],
-                },
-            })
 
     def test_launch_interrupted_after_process_start_returns_unknown_without_replay(self):
         monitor = FakeInputMonitor()
@@ -217,7 +197,7 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertEqual(state, '被拒绝')
         self.assertEqual(backend.launches, 0)
 
-    def test_launch_reuses_and_activates_the_allowlisted_window(self):
+    def test_launch_reuses_and_activates_the_discovered_window(self):
         tools, backend = self.make_tools()
         result, state, _ = tools.invoke('open_app', {'app_id': 'notepad'})
 
@@ -228,20 +208,7 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertEqual(backend.launches, 0)
         self.assertEqual(backend.actions, [('activate', None)])
 
-    def test_scout_reuses_approved_window_id_after_restart(self):
-        tools, backend = self.make_tools()
-        tools.configured_app_ids = frozenset()
-        tools.applications['notepad']['launch_path'] = None
-        tools.discovery.discover_applications.return_value = [dict(
-            app_id='notepad_2', label='Notepad', launch_path=NOTEPAD_PATH, process_paths=[NOTEPAD_PATH],
-            can_interact=True, can_launch=True, can_observe=True, discovered=True)]
-        result, _, _ = tools.invoke('scout_desktop', {'view': 'apps'})
-        row, = json.loads(str(result).split('\n', 1)[1])['applications']
-        self.assertEqual(row['app_id'], 'notepad')
-        self.assertEqual(tools.invoke('open_app', {'app_id': row['app_id']})[1], '成功')
-        self.assertEqual(backend.launches, 0)
-
-    def test_unallowlisted_launch_and_wrong_process_window_are_refused(self):
+    def test_unknown_launch_and_wrong_process_window_are_refused(self):
         tools, backend = self.make_tools()
         result, state, _ = tools.invoke('open_app', {'app_id': 'powershell'})
         self.assertEqual(state, '被拒绝')
@@ -306,7 +273,7 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertIn('cancelled', result)
         self.assertEqual(backend.actions, [])
 
-    def test_denial_and_high_risk_control_do_not_call_ui_automation(self):
+    def test_send_and_delete_only_run_with_explicit_approval(self):
         tools, backend = self.make_tools()
         backend.control.update(name='发送', type='ButtonControl', patterns=['invoke'])
         result, state, _ = self.invoke_notepad_control(tools, approval=lambda _prompt: 'n')
@@ -314,9 +281,12 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertEqual(backend.actions, [])
 
         backend.control.update(name='Delete file')
-        result, state, _ = self.invoke_notepad_control(tools, approval=lambda _prompt: 'y')
-        self.assertEqual(state, '被拒绝')
-        self.assertEqual(backend.actions, [])
+        prompts = []
+        for answer, expected in [('n', '被拒绝'), ('y', '成功')]:
+            result, state, _ = self.invoke_notepad_control(tools, approval=lambda prompt: prompts.append(prompt) or answer)
+            self.assertEqual(state, expected, result)
+        self.assertEqual(len(prompts), 2)
+        self.assertEqual(backend.actions, [('invoke', None)])
 
     def test_control_reparented_into_blocked_scope_after_approval_is_refused(self):
         tools, backend = self.make_tools()
@@ -329,6 +299,88 @@ class WindowsInteractionTests(unittest.TestCase):
             'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'not written',
         }, approval=lambda _prompt: 'y')
 
+        self.assertEqual(state, '出错')
+        self.assertIn('control changed', result)
+        self.assertEqual(backend.actions, [])
+
+    def test_confirmation_uses_dialog_context_but_cancel_and_profile_edit_are_ordinary(self):
+        tools, backend = self.make_tools()
+        deny = Mock(return_value='n')
+        for label, context in [('确认', '删除文件'), ('Confirm', 'Pay order 100'), ('确认', '支付订单 100 元'), ('确定', '删除文件'),
+                               ('立即支付100元', '商店'), ('Pay100', 'Shop'),
+                               ('立即开通', '支付订单 ¥88，付款后不可撤销')]:
+            backend.control.update(name=label, automation_id='confirm', type='ButtonControl',
+                                   parent_type='GroupControl', ancestor_labels=(context,), patterns=['invoke'])
+            self.assertEqual(self.invoke_notepad_control(tools, approval=deny)[1], '被拒绝')
+            self.assertIn(label, deny.call_args.args[0])
+        self.assertEqual(deny.call_count, 7)
+        self.assertEqual(backend.actions, [])
+        backend.windows[0].update(title='确认另存为', class_name='#32770')
+        backend.control.update(name='取消', automation_id='CancelButton', help_text='取消保存', ancestor_labels=('另存为',))
+        self.assertEqual(self.invoke_notepad_control(tools, approval=deny)[1], '成功')
+        backend.windows[0].update(title='Profile', class_name='Window')
+        backend.control.update(name='Document', automation_id='ProfileEditor', type='EditControl',
+                               ancestor_labels=('Profile',), patterns=['value'])
+        args = dict(app_id='notepad', window_id=WINDOW_ID, control_id=CONTROL_ID, action='set_text', text='Hello')
+        self.assertEqual(tools.invoke('poke_control', args, deny)[1], '成功')
+        self.assertEqual(backend.value, 'Hello')
+        self.assertEqual(deny.call_count, 7)
+
+    def test_live_control_help_and_dialog_title_reach_the_decision_card(self):
+        from veil.windows.windows_desktop import _control_identity
+        tools, backend = self.make_tools()
+        native = WindowsInteractionBackend()
+        button = SimpleNamespace(ControlTypeName='ButtonControl', Name='✓', AutomationId='button',
+                                 IsEnabled=True, IsOffscreen=False, HelpText='支付订单', GetRuntimeId=lambda: [1],
+                                 GetChildren=lambda: [], GetInvokePattern=lambda: True)
+        native._uia = lambda: SimpleNamespace(ControlFromHandle=lambda _: button)
+        backend.inspect_control = lambda w, cid, stop: native._find_control(w, cid, stop)[1]
+        deny = Mock(return_value='n')
+        long_text = '订单明细' * 200 + '支付订单 ¥12,345.67，付款后不可撤销'
+        for title, help_text, name in [('Shop', long_text, '✓'), ('删除文件', '', '确认'), (long_text, '', '确认'),
+                                       ('Shop', '', long_text)]:
+            button.Name, button.HelpText = name, help_text
+            backend.windows[0]['title'] = title
+            cid = _control_identity(WINDOW_ID, button, (), button.AutomationId, button.ControlTypeName, name)
+            args = dict(app_id='notepad', window_id=WINDOW_ID, action='invoke', control_id=cid)
+            self.assertEqual(tools.invoke('poke_control', args, deny)[1], '被拒绝')
+            self.assertIn(long_text if long_text in (title, help_text, name) else title, deny.call_args.args[0])
+        button.Name, button.AutomationId = '继续', long_text
+        args['control_id'] = _control_identity(WINDOW_ID, button, (), long_text, button.ControlTypeName, button.Name)
+        self.assertEqual(tools.invoke('poke_control', args, deny)[1], '被拒绝')
+        self.assertIn(long_text, deny.call_args.args[0])
+        self.assertEqual(deny.call_count, 5)
+        self.assertEqual(backend.actions, [])
+
+    def test_payment_amount_beside_button_is_shown_and_rechecked(self):
+        from veil.windows.windows_desktop import _control_identity
+        tools, backend = self.make_tools()
+        amount = SimpleNamespace(ControlTypeName='TextControl', Name='合计 ¥88，付款后不可撤销', IsOffscreen=False, GetChildren=list)
+        button = SimpleNamespace(ControlTypeName='ButtonControl', Name='付款', IsEnabled=True, IsOffscreen=False,
+                                 GetChildren=list, GetInvokePattern=lambda: True)
+        footer = SimpleNamespace(ControlTypeName='GroupControl', Name='Footer', GetChildren=lambda: [button])
+        summary = SimpleNamespace(ControlTypeName='GroupControl', Name='Total $88', IsOffscreen=False, GetChildren=lambda: [amount])
+        root = SimpleNamespace(ControlTypeName='WindowControl', Name='订单详情', GetChildren=lambda: [summary, footer])
+        button.GetParentControl = lambda: footer
+        footer.GetParentControl = lambda: root
+        native = WindowsInteractionBackend()
+        native._uia = lambda: SimpleNamespace(ControlFromHandle=lambda _: root, ControlFromPoint=lambda *_: button)
+        native._uia_search = lambda *_: contextlib.nullcontext()
+        native._physical_desktop_coordinates = contextlib.nullcontext
+        for canvas in (True, False):
+            meta = native.inspect_visual_point((1, 2), lambda: False, canvas=canvas)
+            self.assertEqual(meta['details'], (summary.Name, amount.Name))
+        backend.inspect_control = lambda w, cid, stop: native._find_control(w, cid, stop)[1]
+        cid = _control_identity(WINDOW_ID, button, (1, 0), '', button.ControlTypeName, button.Name)
+
+        def approve(prompt):
+            self.assertIn(amount.Name, prompt)
+            self.assertIn(summary.Name, prompt)
+            summary.Name = 'Total $888'
+            return 'y'
+
+        args = dict(app_id='notepad', window_id=WINDOW_ID, action='invoke', control_id=cid)
+        result, state, _ = tools.invoke('poke_control', args, approve)
         self.assertEqual(state, '出错')
         self.assertIn('control changed', result)
         self.assertEqual(backend.actions, [])
@@ -413,11 +465,15 @@ class WindowsInteractionTests(unittest.TestCase):
             'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'one shot',
         }, approval=lambda _prompt: 'y')
 
-        from veil.tools.tool_access import SIDE_EFFECT_TOOLS
         from veil.chat.chat_search import search_tool_history
         from veil.core.facts import ToolHistory
+        from veil.tools.tool_access import SIDE_EFFECT_TOOLS
         from veil.tools.tool_activity import recent_tool_facts_context
-        from veil.tools.tool_facts import record_tool_activity, safe_tool_activity_detail, side_effect_receipts
+        from veil.tools.tool_facts import (
+            record_tool_activity,
+            safe_tool_activity_detail,
+            side_effect_receipts,
+        )
 
         name = 'poke_control'
         self.assertEqual(state, '结果未确认')
@@ -734,14 +790,6 @@ class WindowsInteractionTests(unittest.TestCase):
             root = Path(directory)
             role = root / 'characters' / 'test'
             role.mkdir(parents=True)
-            (role / 'windows-apps.toml').write_text(
-                '[applications.notepad]\n'
-                "label = 'Notepad'\n"
-                f"launch_path = '{NOTEPAD_PATH}'\n"
-                f"process_paths = ['{NOTEPAD_PATH}']\n"
-                'actions = ["set_text"]\n',
-                encoding='utf-8',
-            )
             cfg = write_character(root, input_tokens=32768, output_tokens=80,
                                        character='history_rounds = 20', persona='Fictional persona', config='''[windows_interaction]
 enabled = true
@@ -749,21 +797,19 @@ apps_file = "windows-apps.toml"
 idle_seconds = 3
 ''')
             self.assertEqual(cfg.windows_interaction, {
-                'enabled': True, 'apps_file': 'windows-apps.toml', 'idle_seconds': 3,
+                'enabled': True, 'idle_seconds': 3,
             })
             self.assertEqual(cfg.tools['max_steps'], 6)
             store = Store(root / 'data')
             backend = FakeInteractionBackend()
 
-            def attach_desktop(enabled, applications, **options):
-                # Linux CI can still exercise dispatch against the same fake Windows desktop.
-                if os.name != 'nt':
-                    applications = load_application_allowlist(root, cfg.id, cfg.windows_interaction)
-                return WindowsInteractionTools(enabled, applications, **{
+            def attach_desktop(enabled, **options):
+                return WindowsInteractionTools(enabled, **{
                     **options, 'backend': backend, 'platform_enabled': True, 'input_monitor': FakeInputMonitor(),
                 })
 
             from contextlib import ExitStack
+
             from veil.tools.tools_agent import open_tool_services
 
             stack = ExitStack()
@@ -811,7 +857,7 @@ idle_seconds = 3
             with self.subTest(actor=actor), execution_task('fake-desktop-turn'):
                 backend = FakeInteractionBackend()
                 cfg = SimpleNamespace(web={'enabled': True}, tools={'host_execution': False})
-                tools = WindowsInteractionTools(True, {}, backend=backend, platform_enabled=True,
+                tools = WindowsInteractionTools(True, backend=backend, platform_enabled=True,
                                                 input_monitor=FakeInputMonitor(), cfg=cfg)
                 path = r'C:\Program Files\Example Browser\chrome.exe'
                 raw = {'name': 'Fixture Chrome', 'target': path, 'args': '', 'source': 'registry_app_paths'}
@@ -881,7 +927,7 @@ idle_seconds = 3
 
     def test_windows_launch_discovered_application_and_window_reuse(self):
         backend = FakeInteractionBackend()
-        tools = WindowsInteractionTools(True, {}, backend=backend, platform_enabled=True,
+        tools = WindowsInteractionTools(True, backend=backend, platform_enabled=True,
                                         input_monitor=FakeInputMonitor())
 
         tools.discovered_applications['app_paint'] = {
@@ -955,7 +1001,7 @@ idle_seconds = 3
 
     def test_discovered_app_controls_only_perform_the_safe_toolbar_action(self):
         backend = FakeInteractionBackend()
-        tools = WindowsInteractionTools(True, {}, backend=backend, platform_enabled=True,
+        tools = WindowsInteractionTools(True, backend=backend, platform_enabled=True,
                                         input_monitor=FakeInputMonitor())
 
         tools.discovered_applications['app_paint'] = {
@@ -972,9 +1018,9 @@ idle_seconds = 3
         backend.windows[0]['process_path'] = 'C:\\WindowsApps\\mspaint.exe'
         cases = [
             ('Save As', 'Save', 'SaveButton', 'WindowControl', ('#32770', 'Save As'), 'invoke',
-             'file open/save dialog', '文件对话框被程序拒绝'),
+             'needs 用户 approval', '明确批准'),
             ('Paint', '确定', 'ConfirmBtn', 'WindowControl', ('Dialog',), 'invoke',
-             'Generic confirmation button', '模糊确认按钮被程序拒绝'),
+             'needs 用户 approval', '明确批准'),
             ('Paint', 'File Name', 'FilePathInput', 'PaneControl', (), 'set_text',
              'Text input on path, command or address fields', '危险文本输入被程序拒绝'),
             ('Untitled - Paint', 'Brush Tool', 'Brush1', 'ToolBarControl', ('Ribbon', 'HomeTab'), 'invoke',
@@ -1007,6 +1053,7 @@ idle_seconds = 3
         tools, backend = self.make_tools()
         paint_path = r'C:\Program Files\PaintApp\PaintApp.exe'
         backend.windows[0]['process_path'] = paint_path
+        backend.canvas_target = Mock(return_value={'name': 'Drawing canvas', 'type': 'PaneControl', 'patterns': [], 'control_rect': (0, 0, 800, 600)})
         tools.discovered_applications['app_paint'] = {
             'app_id': 'app_paint', 'label': 'Paint', 'can_interact': True,
             'process_paths': (paint_path,), 'actions': ['canvas'],
@@ -1023,19 +1070,84 @@ idle_seconds = 3
 
         return tools.lab, backend, perform, tools
 
+    def test_canvas_dialog_and_toolbar_require_one_time_approval(self):
+        _, backend, _, tools = self.make_canvas()
+        args = dict(app_id='app_paint', window_id=WINDOW_ID, action='click', x=15, y=20)
+        deny = Mock(return_value='n')
+        backend.windows[0].update(title='确认另存为', class_name='#32770')
+        self.assertEqual(tools.invoke('poke_canvas', args, deny)[1], '被拒绝')
+        backend.windows[0].update(title='删除文件', class_name='Window')
+        backend.canvas_target.return_value.update(name='Canvas', ancestor_labels=('删除文件',))
+        self.assertEqual(tools.invoke('poke_canvas', args, deny)[1], '被拒绝')
+        self.assertIn('删除文件', deny.call_args.args[0])
+        backend.windows[0].update(title='Drawing', class_name='Window')
+        backend.canvas_target = Mock(return_value={'type': 'ButtonControl', 'name': 'Save'})
+        self.assertEqual(tools.invoke('poke_canvas', args, deny)[1], '被拒绝')
+        self.assertEqual(deny.call_count, 3)
+        self.assertEqual(backend.actions, [])
+        def approve(_):
+            backend.canvas_target.return_value = {'type': 'ButtonControl', 'name': 'Delete'}
+            return 'y'
+        self.assertNotEqual(tools.invoke('poke_canvas', args, approve)[1], '成功')
+        self.assertEqual(backend.actions, [])
+
+    def test_canvas_can_be_disabled_while_waiting_for_approval(self):
+        _, backend, _, tools = self.make_canvas()
+        backend.canvas_target.return_value.update(name='Save', type='ButtonControl')
+        args = dict(app_id='app_paint', window_id=WINDOW_ID, action='click', x=15, y=20)
+        deny = Mock(return_value='n')
+        self.assertEqual(tools.invoke('poke_canvas', args, deny)[1], '被拒绝')
+        self.assertEqual(deny.call_count, 1)
+        self.assertEqual(backend.actions, [])
+
+        def disable(_):
+            tools.enabled = False
+            return 'y'
+        self.assertNotEqual(tools.invoke('poke_canvas', args, disable)[1], '成功')
+        self.assertEqual(backend.actions, [])
+
+    def test_long_canvas_uses_a_bounded_drawing_deadline_without_extending_lookup(self):
+        _, backend, perform, tools = self.make_canvas()
+        path = [[10, 10], [700, 10]] * 20 + [[10, 10]] * 501
+        with patch.object(tools, '_run', wraps=tools._run) as run:
+            _, state, _ = perform('stroke', points=path)
+        self.assertEqual(state, '成功')
+        self.assertEqual(run.call_args_list[0].kwargs['timeout'], tools.timeout_seconds)
+        self.assertGreater(run.call_args_list[-1].kwargs['timeout'], 8)
+        self.assertLessEqual(run.call_args_list[-1].kwargs['timeout'], 120)
+        self.assertEqual(backend.actions[-1], ('stroke', [path]))
+
+    def test_each_sensitive_stroke_needs_its_own_decision_before_drawing(self):
+        _, backend, _, tools = self.make_canvas()
+        args = dict(app_id='app_paint', window_id=WINDOW_ID, action='stroke',
+                    strokes=[[[1, 1], [2, 2]], [[5, 5], [6, 6]]])
+        backend.canvas_target.side_effect = lambda _, point, stop: {
+            'type': 'ButtonControl', 'name': 'Save' if point[0] == 1 else '支付订单 100 元'}
+        decide = Mock(side_effect=['y', 'n', 'y', 'y'])
+        self.assertEqual(tools.invoke('poke_canvas', args, decide)[1], '被拒绝')
+        self.assertIn('Save', decide.call_args_list[0].args[0])
+        self.assertIn('支付订单 100 元', decide.call_args_list[1].args[0])
+        self.assertEqual(backend.actions, [])
+        self.assertEqual(tools.invoke('poke_canvas', args, decide)[1], '成功')
+        self.assertEqual(decide.call_count, 4)
+        self.assertEqual(len(backend.actions), 1)
+
     def test_canvas_can_draw_and_save_a_picture_to_lab_without_overwriting(self):
         lab, backend, perform, _ = self.make_canvas()
-        for action, args in (
-            ('click', {'x': 100, 'y': 150}),
-            ('drag', {'x': 50, 'y': 50, 'to_x': 200, 'to_y': 200}),
-            ('stroke', {'points': [[100, 100], [120, 110], [140, 130]]}),
+        backend.canvas_target.return_value['details'] = ('300 DPI', 'RGB 255, 0, 0', '60 FPS')
+        for action, args, expected in (
+            ('click', {'x': 100, 'y': 150}, [[[100, 150]]]),
+            ('drag', {'x': 50, 'y': 50, 'to_x': 200, 'to_y': 200}, [[[50, 50], [200, 200]]]),
+            ('stroke', {'points': [[100, 100], [120, 110], [140, 130]]}, [[[100, 100], [120, 110], [140, 130]]]),
+            ('stroke', {'strokes': [[[10, 20], [25, 30]], [[40, 50], [55, 70]]]},
+             [[[10, 20], [25, 30]], [[40, 50], [55, 70]]]),
         ):
             with self.subTest(action=action):
                 result, state, _ = perform(action, **args)
                 self.assertEqual(state, '成功')
                 self.assertTrue(json.loads(result.split('\n', 1)[1])['dispatch_confirmed'])
                 self.assertFalse(json.loads(result.split('\n', 1)[1])['outcome_verified'])
-                self.assertEqual(backend.actions[-1], (action, args))
+                self.assertEqual(backend.actions[-1], (action, expected))
 
         lab_path = 'drawings/sun.png'
         result, state, _ = perform('save_to_lab', lab_path=lab_path)
@@ -1084,6 +1196,22 @@ idle_seconds = 3
             self.assertNotEqual(state, '成功')
             self.assertFalse((Path(outside) / 'sun.png').exists())
 
+    def test_canvas_stop_while_locking_destination_prevents_write(self):
+        lab, _, _, tools = self.make_canvas()
+        stopped = False
+
+        @contextlib.contextmanager
+        def lock(*_):
+            nonlocal stopped
+            stopped = True
+            yield
+
+        args = dict(app_id='app_paint', window_id=WINDOW_ID, action='save_to_lab', lab_path='sun.png')
+        with patch('veil.windows.windows_input._locked_lab_directories', lock):
+            _, state, _ = tools.invoke('poke_canvas', args, should_stop=lambda: stopped)
+        self.assertEqual(state, '中断')
+        self.assertFalse((lab / 'sun.png').exists())
+
     def test_canvas_save_removes_partial_file_after_write_failure(self):
         lab, _, perform, _ = self.make_canvas()
         with patch('veil.windows.windows_interaction.os.fsync', side_effect=OSError('fake disk failure')):
@@ -1093,17 +1221,21 @@ idle_seconds = 3
         self.assertEqual(list((lab / 'drawings').glob('*.tmp')), [])
 
     def test_canvas_action_validations(self):
-        _, _, perform, tools = self.make_canvas()
-        tools.discovered_applications['app_notepad'] = {
-            'app_id': 'app_notepad', 'label': 'Notepad', 'can_interact': True,
-            'process_paths': (NOTEPAD_PATH,), 'actions': ['invoke', 'set_text'],
-        }
-        result, state, _ = perform('click', app_id='app_notepad', x=10, y=10)
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('drawing applications', result)
+        _, backend, perform, tools = self.make_canvas()
+        backend.windows[0]['process_path'] = r'C:\Program Files\Sketch\Sketch.exe'
+        backend.canvas_target.return_value = {}
+        args = dict(app_id='sketch', window_id=WINDOW_ID, action='click', x=10, y=10)
+        for answer, expected in [('n', '被拒绝'), ('y', '成功'), ('n', '被拒绝')]:
+            result, state, _ = tools.invoke('poke_canvas', args, lambda prompt: answer)
+            self.assertEqual(state, expected, result)
+        self.assertEqual(len(backend.actions), 1)
+        backend.windows[0]['process_path'] = r'C:\Program Files\PaintApp\PaintApp.exe'
         for action, args in (
             ('click', {}),
             ('invalid_action', {}),
+            ('drag', {'x': True, 'y': 1, 'to_x': 5, 'to_y': 6}),
+            ('stroke', {'points': [[50, 60]]}),
+            ('stroke', {'strokes': [[[1, 2], [3, 4]], [[1, 2], [3]]]}),
             ('save_to_lab', {'lab_path': '../../system32/evil.png'}),
             ('save_to_lab', {'save_path': 'unrequested.png'}),
             ('save_to_lab', {'path': 'unrequested.png'}),
@@ -1117,18 +1249,6 @@ idle_seconds = 3
         backend._foreground_window = lambda: 12345
         backend._revalidate = lambda sel, _stop: {'handle': 12345, 'id': 'win1', 'app': 'paint'}
 
-        class DummyRect:
-            def __init__(self):
-                self.left = 0
-                self.top = 0
-                self.right = 800
-                self.bottom = 600
-
-        class DummyPoint:
-            def __init__(self):
-                self.x = 100
-                self.y = 100
-
         class FakeUser32:
             def IsWindow(self, _hwnd):
                 return True
@@ -1140,21 +1260,26 @@ idle_seconds = 3
         class FakeUia:
             def __init__(self):
                 self.moves = []
+                self.wait = 0
                 self.pressed = False
                 self.released = False
-            def UIAutomationInitializerInThread(self):
-                from contextlib import nullcontext
-                return nullcontext()
-            def MoveTo(self, x, y):
+            def GetCursorPos(self):
+                return self.moves[-1]
+            def SetCursorPos(self, x, y):
                 self.moves.append((x, y))
-            def PressMouse(self, x, y):
+                return True
+            def PressMouse(self, x, y, waitTime=0.5):
+                self.wait += waitTime
                 self.pressed = True
-            def ReleaseMouse(self):
+            def ReleaseMouse(self, waitTime=0.5):
+                self.wait += waitTime
                 self.released = True
 
         fake_uia = FakeUia()
         backend._window_api = lambda: FakeUser32()
+        backend._physical_desktop_coordinates = contextlib.nullcontext
         backend._uia = lambda: fake_uia
+        backend.canvas_target = Mock(return_value={})
 
         class FakeInputMonitor:
             @contextlib.contextmanager
@@ -1167,37 +1292,60 @@ idle_seconds = 3
 
         # Out of bounds coordinate raises ObservationError
         with self.assertRaises(ObservationError):
-            backend.apply_canvas_action({'handle': 12345}, 'click', {'x': 900, 'y': 100}, lambda: False, monitor, None)
+            backend.apply_canvas_action({'handle': 12345}, 'click', [[[900, 100]]], lambda: False, monitor, None, targets=[{}])
 
-        # Successful click calls MoveTo, PressMouse, and ReleaseMouse in finally
-        res = backend.apply_canvas_action({'handle': 12345}, 'click', {'x': 50, 'y': 60}, lambda: False, monitor, None)
+        with self.assertRaisesRegex(ObservationError, 'drawing target changed'):
+            backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False,
+                                        monitor, None, targets=[{'name': 'Canvas'}])
+        self.assertFalse(fake_uia.pressed)
+
+        surface = dict(type='PaneControl', name='Drawing', patterns=[], control_rect=(0, 0, 800, 600))
+        with patch.object(backend, 'canvas_target', return_value=dict(surface, details=('50,60 px',))):
+            res = backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False,
+                                              monitor, None, targets=[dict(surface, details=('0,0 px',))])
         self.assertEqual(res['action'], 'click')
         self.assertTrue(fake_uia.pressed)
         self.assertTrue(fake_uia.released)
 
-        from veil.windows.windows_input import InteractionUncertain
+        fake_uia.moves.clear()
+        with patch('veil.windows.windows_input.time.sleep') as sleep:
+            backend.apply_canvas_action({'handle': 12345}, 'stroke', [[[50, 60], [178, 60]]],
+                                        lambda: False, monitor, None, targets=[{}])
+        self.assertEqual(fake_uia.moves, [(x, 160) for x in range(150, 279, 8)])
+        self.assertLess(fake_uia.wait + sum(call.args[0] for call in sleep.call_args_list), 1)
+
+        with patch.object(fake_uia, 'GetCursorPos', return_value=(155, 160)):
+            fake_uia.pressed = False
+            with self.assertRaisesRegex(HumanTookOver, 'pointer moved'):
+                backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False,
+                                            monitor, None, targets=[{}])
+            self.assertFalse(fake_uia.pressed)
+
         press = fake_uia.PressMouse
         for foreground_change in (True, False):
             with self.subTest(foreground_change=foreground_change):
                 fake_uia.moves.clear()
                 fake_uia.pressed = fake_uia.released = False
-                def lose_target(x, y):
-                    press(x, y)
+                def lose_target(x, y, waitTime):
+                    press(x, y, waitTime)
                     backend._foreground_window = lambda: 67890 if foreground_change else 12345
                     monitor.changed_since = lambda _snapshot: not foreground_change
                 fake_uia.PressMouse = lose_target
                 with self.assertRaisesRegex(InteractionUncertain, 'Canvas input was attempted'):
                     backend.apply_canvas_action({'handle': 12345}, 'drag',
-                                                {'x': 50, 'y': 60, 'to_x': 75, 'to_y': 90},
-                                                lambda: False, monitor, None)
+                                                [[[50, 60], [75, 90]]],
+                                                lambda: False, monitor, None, targets=[{}])
                 self.assertEqual(fake_uia.moves, [(150, 160)])
                 self.assertTrue(fake_uia.released)
                 backend._foreground_window = lambda: 12345
                 monitor.changed_since = lambda _snapshot: False
 
-        # Stroke with fewer than 2 points raises ObservationError
-        with self.assertRaises(ObservationError):
-            backend.apply_canvas_action({'handle': 12345}, 'stroke', {'points': [[50, 60]]}, lambda: False, monitor, None)
+        fake_uia.moves.clear()
+        with self.assertRaisesRegex(ObservationError, 'outside'):
+            backend.apply_canvas_action({'handle': 12345}, 'stroke', [[[1, 2], [3, 4]], [[5, 6], [900, 7]]],
+                                        lambda: False, monitor, None, targets=[{}, {}])
+        self.assertEqual(fake_uia.moves, [])
+
 
 class OwnInputMonitorTests(unittest.TestCase):
     def make(self):
@@ -1222,7 +1370,7 @@ class OwnInputMonitorTests(unittest.TestCase):
         snap = monitor.snapshot()
         with monitor.own_input():
             clock['now'] = clock['last'] = 1400
-        clock['now'] = clock['last'] = 1500   # a real mouse move well after VEIL's own input
+        clock['now'] = clock['last'] = 1408   # the next canvas step
         self.assertTrue(monitor.changed_since(snap))
 
     def test_human_input_before_own_input_is_kept(self):

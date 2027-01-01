@@ -1,7 +1,6 @@
 
-from veil.persona import persona_versions
-import json
 import base64
+import json
 import os
 import tempfile
 import unittest
@@ -9,12 +8,12 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
-from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
-from veil.server.mobile_gateway import create_server
-from veil.server.web_agent import Hub, create_local_server
-
 import test_mobile_lan as phone_test
 
+from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
+from veil.persona import persona_versions
+from veil.server.mobile_gateway import create_server
+from veil.server.web_agent import Hub, create_local_server
 
 CONFIG = '''name = "Test"
 provider = "fake"
@@ -78,7 +77,7 @@ class PeterPageTests(unittest.TestCase):
                 json.dumps({'port': desktop, 'token': phone_test.LOCAL_KEY, 'role_id': 'test'}), encoding='utf8')
             server = create_server('127.0.0.1', 0, '127.0.0.0/24', data, phone_test.KEY, 'test')
             with phone_test.serve(server) as phone:
-                path = '/api/peter-page'
+                path = '/api/character-page'
                 status, _, raw = request(phone, path, {'action': 'load'})
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(raw)['persona']['text'], 'Old persona')
@@ -92,6 +91,9 @@ class PeterPageTests(unittest.TestCase):
                 page = json.loads(raw)
                 self.assertEqual(page['persona']['text'], 'Edited on phone')
                 self.assertNotIn('learned', page)
+                status, _, legacy = request(phone, '/api/peter-page', {'action': 'load'})
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(legacy)['persona']['text'], 'Edited on phone')
                 status, _, raw = request(phone, path, {'action': 'save_user_persona', 'text': 'New user note'})
                 self.assertEqual(status, 200)
                 original = json.loads(raw)['user_persona']['versions'][0]['name']
@@ -242,7 +244,7 @@ class PeterPageTests(unittest.TestCase):
                 Image.frombytes('RGB', (400, 400), os.urandom(400 * 400 * 3)).save(buffer, format='PNG')
                 raw = buffer.getvalue()
                 self.assertGreater(len(raw), 250_000)
-                status, _, body = request(phone, '/api/peter-page', {
+                status, _, body = request(phone, '/api/character-page', {
                     'action': 'save_identity_reference',
                     'description': 'short dark hair, warm eyes',
                     'image_data_uri': 'data:image/png;base64,' + base64.b64encode(raw).decode('ascii'),
@@ -255,7 +257,7 @@ class PeterPageTests(unittest.TestCase):
     def test_profile_text_saves_keep_the_old_json_bound(self):
         request = phone_test.MobileLanTest().request
         with phone_test.serve(create_local_server(self.hub, phone_test.LOCAL_KEY, 0)) as desktop:
-            status, _, body = request(desktop, '/api/peter-page', {
+            status, _, body = request(desktop, '/api/character-page', {
                 'action': 'save_persona', 'text': 'x' * 210_000,
             }, key=phone_test.LOCAL_KEY)
             self.assertEqual(status, 400)
