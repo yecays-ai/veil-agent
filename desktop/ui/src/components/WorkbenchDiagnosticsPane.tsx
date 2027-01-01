@@ -154,7 +154,7 @@ export function WorkbenchDiagnosticsPane({
               </select>
             </label>
           </div>
-          {!issues.length && !task.busy && <p className="text-sm py-4 text-ink-muted">这段时间没有匹配的失败</p>}
+          {overview && !issues.length && !task.busy && !task.error && <p className="text-sm py-4 text-ink-muted">这段时间没有匹配的失败</p>}
           <div className="space-y-3">
             {issues.map((issue) => (
               <article key={issue.id} className="rounded-[18px] px-4 py-3.5 space-y-2" style={HAIRLINE_CARD}>

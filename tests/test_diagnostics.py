@@ -446,9 +446,12 @@ class ReviewFixTests(Base):
         write_rows(self.root / self.role / 'context-log.jsonl', [
             {'time': iso(29), 'request_id': 'req-A', 'kind': 'chat', 'sent': True}])
         write_rows(self.root / 'costs.jsonl', [
-            {'id': 'req-A', 'type': 'settle', 'amount': 0.02}, {'id': 'req-B', 'type': 'settle', 'amount': 0.03}])
+            {'id': 'req-A', 'type': 'reserve', 'character': self.role, 'amount': 0.04},
+            {'id': 'req-A', 'type': 'dispatch'}, {'id': 'req-A', 'type': 'settle', 'amount': 0.02},
+            {'id': 'req-B', 'type': 'reserve', 'character': 'other', 'amount': 0.03},
+            {'id': 'req-B', 'type': 'settle', 'amount': 0.03}])
         chain = diagnostics.trace(self.root, self.role, request_id='req-A')
-        self.assertEqual([row['amount'] for row in chain['costs']], [0.02])
+        self.assertEqual([row['amount'] for row in chain['costs']], [0.04, None, 0.02])
         self.assertEqual(chain['context'][0]['kind'], 'chat')
         self.assertEqual(chain['request_ids'], ['req-A'])
         self.assertEqual(len(chain['messages']), 1)
@@ -459,6 +462,34 @@ class ReviewFixTests(Base):
         self.assertEqual(chain['context'], [])
         self.assertEqual(chain['messages'], [])
         self.assertFalse(diagnostics.trace(self.root, self.role, call_id='missing')['confirmed'])
+
+    def test_trace_costs_require_a_visible_reservation_for_the_current_role(self):
+        from veil.core.budget import Budget
+        from veil.system.ledger_recovery import Store
+
+        store = Store(self.root)
+        budget = Budget(store)
+        ours = budget.reserve_amount(self.role, 'own-fixture', '0.20', 'fixture')
+        theirs = budget.reserve_amount('other', 'other-fixture', '0.30', 'fixture')
+        for reservation in (ours, theirs):
+            budget.mark_dispatched(reservation[0])
+            budget.settle_estimate(reservation, settled_amount='0.10')
+        own = diagnostics.trace(self.root, self.role, request_id=ours[0])
+        self.assertTrue(own['confirmed'])
+        self.assertEqual([row['type'] for row in own['costs']], ['reserve', 'dispatch', 'settle'])
+        self.assertEqual(own['costs'][-1]['amount'], '0.10')
+        for role, other_id in ((self.role, theirs[0]), ('other', ours[0])):
+            foreign = diagnostics.trace(self.root, role, request_id=other_id)
+            self.assertFalse(foreign['confirmed'])
+            self.assertNotIn('costs', foreign)
+        store.append('costs.jsonl', {'id': 'old-orphan', 'type': 'settle', 'amount': '0.40'})
+        old = diagnostics.trace(self.root, self.role, request_id='old-orphan')
+        self.assertFalse(old['confirmed'])
+        self.assertNotIn('costs', old)
+        store.append('costs.jsonl', {'id': 'no-owner', 'type': 'reserve', 'amount': '0.20'})
+        legacy = diagnostics.trace(self.root, self.role, request_id='no-owner')
+        self.assertFalse(legacy['confirmed'])
+        self.assertNotIn('costs', legacy)
 
     def test_redaction_covers_key_values_and_url_credentials(self):
         text = diagnostics.redact_text(
