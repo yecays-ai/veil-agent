@@ -1,4 +1,4 @@
-import { WIDGETS, WIDGET_SPAN, GRID_ROWS, GRID_COLS, DOCK_MAX, type GridItemPosition, type WidgetInstance, type DesktopState, type LayoutPresetId, type ThemeId, type BuiltinAppId } from "./types";
+import { WIDGETS, WIDGET_SPAN, GRID_ROWS, GRID_COLS, DOCK_MAX, rectanglesOverlap, type GridRect, type GridItemPosition, type WidgetInstance, type DesktopState, type LayoutPresetId, type ThemeId, type BuiltinAppId } from "./types";
 import { APP_REGISTRY, isFolderId } from "./apps";
 import { imageSource, readAsset, writeAssets, readPhoto, readPresetList, savePresetList, type Slot } from "../lib/image-upload";
 
@@ -150,7 +150,7 @@ export function validateLayout(value: unknown): DesktopState {
         new Set(folder.apps).size !== folder.apps.length) throw Error("主题文件夹格式不正确。");
     safeFolders[id] = { id, name: folder.name.slice(0, 60), apps: folder.apps };
   }
-  const cells = new Set<string>(), ids = new Set<string>();
+  const positions: GridRect[] = [], ids = new Set<string>();
   function placement(value: unknown, height: number, width: number) {
     const { id, page, row, col } = record(value);
     if (typeof id !== "string" || !id || id.length > 100 || ids.has(id) ||
@@ -158,11 +158,9 @@ export function validateLayout(value: unknown): DesktopState {
         ![page, row, col].every(Number.isInteger) || page < 0 || page >= (pageCount as number) ||
         row < 1 || col < 1 || row + height - 1 > GRID_ROWS || col + width - 1 > GRID_COLS) throw Error("主题位置无效。");
     ids.add(id);
-    for (let r = row; r < row + height; r++) for (let c = col; c < col + width; c++) {
-      const key = [page, r, c].join(":");
-      if (cells.has(key)) throw Error("主题布局存在重叠。");
-      cells.add(key);
-    }
+    const rect = { page, row, col, height, width };
+    if (positions.some(p => rectanglesOverlap(p, rect))) throw Error("主题布局存在重叠。");
+    positions.push(rect);
     return { id, page, row, col };
   }
   const safeWidgets = widgets.map(value => {

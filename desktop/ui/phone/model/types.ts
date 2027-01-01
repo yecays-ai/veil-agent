@@ -95,3 +95,10 @@ export const WIDGET_SPAN: Record<WidgetSize, [rows: number, cols: number]> = {
   "3x2": [2, 3],
   "4x2": [2, 4],
 };
+
+export type GridRect = Pick<GridItemPosition, "page" | "row" | "col"> & { height: number; width: number };
+
+export function rectanglesOverlap(a: GridRect, b: GridRect) {
+  return a.page === b.page && a.row < b.row + b.height && b.row < a.row + a.height
+    && a.col < b.col + b.width && b.col < a.col + a.width;
+}
