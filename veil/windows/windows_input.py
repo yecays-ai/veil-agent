@@ -1,5 +1,6 @@
 """Native Windows input monitoring, UI Automation execution, and canvas drawing."""
 import contextlib
+import math
 import ntpath
 import os
 import shlex
@@ -548,7 +549,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             meta['window'] = (selected.get('class_name'), selected.get('title'))
             return meta
 
-    def apply_canvas_action(self, selected, action, params, stopped, input_monitor, snapshot, *, targets):
+    def apply_canvas_action(self, selected, action, paths, stopped, input_monitor, snapshot, *, targets):
         current = self._revalidate(selected, stopped)
         self._check_default_desktop()
         api, hwnd = self._window_api(), current['handle']
@@ -561,9 +562,10 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         if cw < 10 or ch < 10:
             raise ObservationError('The target window has no valid client drawing area.')
 
-        def check_coord(x, y):
-            if not (0 <= x < cw and 0 <= y < ch):
-                raise ObservationError(f'Coordinate ({x}, {y}) is outside target window client bounds (0, 0, {cw}, {ch}).')
+        for path in paths:
+            for x, y in path:
+                if not (0 <= x < cw and 0 <= y < ch):
+                    raise ObservationError(f'Coordinate ({x}, {y}) is outside target window client bounds (0, 0, {cw}, {ch}).')
 
         def check_target():
             self._require_unchanged_input(input_monitor, snapshot)
@@ -575,17 +577,15 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         auto = self._uia()
         dispatched = False
         with auto.UIAutomationInitializerInThread():
-            expected = iter(targets)
-            def trace(points, min_steps=1):
-                nonlocal dispatched
-                fx, fy = ox + points[0][0], oy + points[0][1]
-                try:
+            try:
+                for points, expected in zip(paths, targets, strict=True):
+                    fx, fy = ox + points[0][0], oy + points[0][1]
                     check_target()
                     with input_monitor.own_input():
                         auto.MoveTo(fx, fy)
                     time.sleep(0.02)
                     check_target()
-                    if self.canvas_target(self._revalidate(current, stopped), points[0], stopped) != next(expected):
+                    if self.canvas_target(self._revalidate(current, stopped), points[0], stopped) != expected:
                         raise ObservationError('The drawing target changed before mouse-down.')
                     check_target()
                     try:
@@ -595,8 +595,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                         if len(points) == 1:
                             time.sleep(0.02)
                         for p1, p2 in zip(points, points[1:]):
-                            distance = ((p2[0] - p1[0]) ** 2 + (p2[1] - p1[1]) ** 2) ** 0.5
-                            steps = max(min_steps, int(distance / 8))
+                            steps = max(2 if action == 'drag' else 1, int(math.dist(p1, p2) / 8))
                             for i in range(1, steps + 1):
                                 check_target()
                                 with input_monitor.own_input():
@@ -607,43 +606,24 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     finally:
                         with input_monitor.own_input():
                             auto.ReleaseMouse()
-                except Exception as exc:
-                    if isinstance(exc, (ObservationError, InteractionError)) and not dispatched:
-                        raise
-                    code = getattr(exc, 'winerror', None) or 'unknown'
-                    reason = str(exc) if isinstance(exc, (ObservationError, InteractionError)) else (
-                        f'Native canvas input failed (Win32 error: {code}).')
-                    if dispatched:
-                        if isinstance(exc, (InteractionPaused, ObservationPaused, HumanTookOver)):
-                            reason = 'Human activity or a pause stopped further input.'
-                        raise InteractionUncertain(f'Canvas input was attempted before stopping. {reason}') from exc
-                    raise ObservationError(f'Canvas input did not reach mouse-down. {reason}') from exc
+            except Exception as exc:
+                if isinstance(exc, (ObservationError, InteractionError)) and not dispatched:
+                    raise
+                code = getattr(exc, 'winerror', None) or 'unknown'
+                reason = str(exc) if isinstance(exc, (ObservationError, InteractionError)) else (
+                    f'Native canvas input failed (Win32 error: {code}).')
+                if dispatched:
+                    if isinstance(exc, (InteractionPaused, ObservationPaused, HumanTookOver)):
+                        reason = 'Human activity or a pause stopped further input.'
+                    raise InteractionUncertain(f'Canvas input was attempted before stopping. {reason}') from exc
+                raise ObservationError(f'Canvas input did not reach mouse-down. {reason}') from exc
 
-            if action == 'click':
-                x, y = params['x'], params['y']
-                check_coord(x, y)
-                trace(((x, y),))
-                return {'action': 'click', 'pos': (x, y)}
-            if action == 'drag':
-                x1, y1, x2, y2 = params['x'], params['y'], params['to_x'], params['to_y']
-                check_coord(x1, y1)
-                check_coord(x2, y2)
-                trace(((x1, y1), (x2, y2)), min_steps=2)
-                return {'action': 'drag', 'from': (x1, y1), 'to': (x2, y2)}
-            if action == 'stroke':
-                strokes = params.get('strokes') or [params['points']]
-                for pts in strokes:
-                    if len(pts) < 2:
-                        raise ObservationError('Each stroke requires at least 2 points.')
-                    if len(pts) > 500:
-                        raise ObservationError('Maximum 500 points per stroke.')
-                    for px, py in pts:
-                        check_coord(px, py)
-                for pts in strokes:
-                    trace(pts)
-                return {'action': 'stroke', 'strokes_count': len(strokes),
-                        'points_count': sum(len(p) for p in strokes)}
-        raise ObservationError(f'Unsupported canvas action: {action}')
+        if action == 'click':
+            return {'action': action, 'pos': tuple(paths[0][0])}
+        if action == 'drag':
+            start, end = paths[0]
+            return {'action': action, 'from': tuple(start), 'to': tuple(end)}
+        return {'action': action, 'strokes_count': len(paths), 'points_count': sum(map(len, paths))}
 
     def start_application(self, app, stopped, input_monitor, snapshot):
         launch_path = app['launch_path']
@@ -721,42 +701,25 @@ def canvas_action(tools, args, should_stop, summary, approval):
         return WindowsToolResult('The autonomous activity is paused; no canvas action was started.', activity_detail=f'{summary} 自主活动暂停；未操作。'), '中断'
     if action == 'save_to_lab':
         return save_canvas(tools, target, args, should_stop, summary)
-    params = {}
-    if action in ('click', 'drag'):
-        keys = ('x', 'y') if action == 'click' else ('x', 'y', 'to_x', 'to_y')
-        if any(k not in args for k in keys):
-            return WindowsToolResult(f'{action} requires {", ".join(keys)} coordinates.', activity_detail='缺少坐标。'), '被拒绝'
-        if any(type(args[k]) is not int for k in keys):
-            return WindowsToolResult(f'{action} coordinates must be integers.', activity_detail='坐标无效。'), '被拒绝'
-        params = {k: args[k] for k in keys}
-    else:
-        strokes, points = args.get('strokes'), args.get('points') or args.get('path')
-        if not strokes and not points:
-            return WindowsToolResult('stroke requires points or strokes list.', activity_detail='缺少笔画坐标。'), '被拒绝'
-        if strokes:
-            if not isinstance(strokes, list):
-                return WindowsToolResult('strokes must be a list of stroke points.', activity_detail='笔画格式无效。'), '被拒绝'
-            params['strokes'] = strokes
-        elif not isinstance(points, list) or len(points) < 2:
-            return WindowsToolResult('points must be a list of at least 2 [x, y] coordinates.', activity_detail='笔画点过少。'), '被拒绝'
-        else:
-            params['points'] = points
-
     if action == 'stroke':
-        paths = params.get('strokes') or [params['points']]
-        if any(not isinstance(path, list) or not 2 <= len(path) <= 500
-               or any(not isinstance(p, list) or len(p) != 2 or any(type(v) is not int for v in p) for p in path)
-               for path in paths):
-            return WindowsToolResult('Each stroke needs 2 to 500 integer coordinate pairs.'), '被拒绝'
+        paths = args.get('strokes') or [args.get('points') or args.get('path')]
+        if not isinstance(paths, list) or any(not isinstance(p, list) or not 2 <= len(p) <= 500 for p in paths):
+            return WindowsToolResult('Each stroke needs 2 to 500 points.'), '被拒绝'
     else:
-        paths = [[(params['x'], params['y'])]]
+        paths = [[[args.get('x'), args.get('y')]]]
         if action == 'drag':
-            paths[0].append((params['to_x'], params['to_y']))
+            paths[0].append([args.get('to_x'), args.get('to_y')])
+    for path in paths:
+        for point in path:
+            if not isinstance(point, list) or len(point) != 2 or any(type(v) is not int for v in point):
+                return WindowsToolResult('Expected integer [x, y] coordinates.', activity_detail='坐标无效。'), '被拒绝'
 
     def inspect(stop):
         window, app = target(stop)
-        hits = [tools.backend.canvas_target(window, path[0], stop) for path in paths]
-        for meta in hits:
+        hits = []
+        for path in paths:
+            meta = tools.backend.canvas_target(window, path[0], stop)
+            hits.append(meta)
             if refusal := tools._control_refusal(meta, 'invoke'):
                 raise ValueError(refusal[0])
         return window, app, hits
@@ -780,13 +743,19 @@ def canvas_action(tools, args, should_stop, summary, approval):
         grants.append((grant, scope))
 
     def do_canvas(stop):
-        cur, _, fresh = inspect(stop)
-        if fresh != targets or any(cur.get(k) != selected.get(k) for k in ('title', 'class_name', 'process_path')):
-            raise ObservationError('Canvas target changed. Observe the window again.')
+        if grants:
+            cur, _, fresh = inspect(stop)
+            if fresh != targets:
+                raise ObservationError('Canvas target changed during approval. Observe the window again.')
+        else:
+            cur, _ = target(stop)
+        if any(cur.get(k) != selected.get(k) for k in ('title', 'class_name', 'process_path')):
+            raise ObservationError('Canvas window changed. Observe the window again.')
+
         def draw(inner_stop, snap):
             for grant, scope in grants:
                 approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=inner_stop)
-            return tools.backend.apply_canvas_action(cur, action, params, inner_stop, tools.input_monitor, snap, targets=targets)
+            return tools.backend.apply_canvas_action(cur, action, paths, inner_stop, tools.input_monitor, snap, targets=targets)
         res, _ = tools._run_action_with_input_guard(draw, stop, approved=bool(grants))
         return tools._success({'app_id': app['app_id'], 'window_id': cur['id'], 'action': action,
                                'dispatch_confirmed': True, 'outcome_verified': False, 'result': res},

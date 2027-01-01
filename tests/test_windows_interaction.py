@@ -1062,18 +1062,19 @@ idle_seconds = 3
 
     def test_canvas_can_draw_and_save_a_picture_to_lab_without_overwriting(self):
         lab, backend, perform, _ = self.make_canvas()
-        for action, args in (
-            ('click', {'x': 100, 'y': 150}),
-            ('drag', {'x': 50, 'y': 50, 'to_x': 200, 'to_y': 200}),
-            ('stroke', {'points': [[100, 100], [120, 110], [140, 130]]}),
-            ('stroke', {'strokes': [[[10, 20], [25, 30]], [[40, 50], [55, 70]]]}),
+        for action, args, expected in (
+            ('click', {'x': 100, 'y': 150}, [[[100, 150]]]),
+            ('drag', {'x': 50, 'y': 50, 'to_x': 200, 'to_y': 200}, [[[50, 50], [200, 200]]]),
+            ('stroke', {'points': [[100, 100], [120, 110], [140, 130]]}, [[[100, 100], [120, 110], [140, 130]]]),
+            ('stroke', {'strokes': [[[10, 20], [25, 30]], [[40, 50], [55, 70]]]},
+             [[[10, 20], [25, 30]], [[40, 50], [55, 70]]]),
         ):
             with self.subTest(action=action):
                 result, state, _ = perform(action, **args)
                 self.assertEqual(state, '成功')
                 self.assertTrue(json.loads(result.split('\n', 1)[1])['dispatch_confirmed'])
                 self.assertFalse(json.loads(result.split('\n', 1)[1])['outcome_verified'])
-                self.assertEqual(backend.actions[-1], (action, args))
+                self.assertEqual(backend.actions[-1], (action, expected))
 
         lab_path = 'drawings/sun.png'
         result, state, _ = perform('save_to_lab', lab_path=lab_path)
@@ -1143,6 +1144,9 @@ idle_seconds = 3
         for action, args in (
             ('click', {}),
             ('invalid_action', {}),
+            ('drag', {'x': True, 'y': 1, 'to_x': 5, 'to_y': 6}),
+            ('stroke', {'points': [[50, 60]]}),
+            ('stroke', {'strokes': [[[1, 2], [3, 4]], [[1, 2], [3]]]}),
             ('save_to_lab', {'lab_path': '../../system32/evil.png'}),
             ('save_to_lab', {'save_path': 'unrequested.png'}),
             ('save_to_lab', {'path': 'unrequested.png'}),
@@ -1207,15 +1211,15 @@ idle_seconds = 3
 
         # Out of bounds coordinate raises ObservationError
         with self.assertRaises(ObservationError):
-            backend.apply_canvas_action({'handle': 12345}, 'click', {'x': 900, 'y': 100}, lambda: False, monitor, None, targets=[{}])
+            backend.apply_canvas_action({'handle': 12345}, 'click', [[[900, 100]]], lambda: False, monitor, None, targets=[{}])
 
         with self.assertRaisesRegex(ObservationError, 'drawing target changed'):
-            backend.apply_canvas_action({'handle': 12345}, 'click', {'x': 50, 'y': 60}, lambda: False,
+            backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False,
                                         monitor, None, targets=[{'name': 'Canvas'}])
         self.assertFalse(fake_uia.pressed)
 
         # Successful click calls MoveTo, PressMouse, and ReleaseMouse in finally
-        res = backend.apply_canvas_action({'handle': 12345}, 'click', {'x': 50, 'y': 60}, lambda: False, monitor, None, targets=[{}])
+        res = backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False, monitor, None, targets=[{}])
         self.assertEqual(res['action'], 'click')
         self.assertTrue(fake_uia.pressed)
         self.assertTrue(fake_uia.released)
@@ -1233,16 +1237,19 @@ idle_seconds = 3
                 fake_uia.PressMouse = lose_target
                 with self.assertRaisesRegex(InteractionUncertain, 'Canvas input was attempted'):
                     backend.apply_canvas_action({'handle': 12345}, 'drag',
-                                                {'x': 50, 'y': 60, 'to_x': 75, 'to_y': 90},
+                                                [[[50, 60], [75, 90]]],
                                                 lambda: False, monitor, None, targets=[{}])
                 self.assertEqual(fake_uia.moves, [(150, 160)])
                 self.assertTrue(fake_uia.released)
                 backend._foreground_window = lambda: 12345
                 monitor.changed_since = lambda _snapshot: False
 
-        # Stroke with fewer than 2 points raises ObservationError
-        with self.assertRaises(ObservationError):
-            backend.apply_canvas_action({'handle': 12345}, 'stroke', {'points': [[50, 60]]}, lambda: False, monitor, None, targets=[{}])
+        fake_uia.moves.clear()
+        with self.assertRaisesRegex(ObservationError, 'outside'):
+            backend.apply_canvas_action({'handle': 12345}, 'stroke', [[[1, 2], [3, 4]], [[5, 6], [900, 7]]],
+                                        lambda: False, monitor, None, targets=[{}, {}])
+        self.assertEqual(fake_uia.moves, [])
+
 
 class OwnInputMonitorTests(unittest.TestCase):
     def make(self):

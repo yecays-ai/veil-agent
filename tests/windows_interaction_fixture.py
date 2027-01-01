@@ -114,8 +114,8 @@ class FakeInteractionBackend:
     def canvas_target(self, _selected, _point, _stopped):
         return {}
 
-    def apply_canvas_action(self, _selected, action, params, _stopped, _monitor, _input_snapshot, *, targets):
-        self.actions.append((action, params))
+    def apply_canvas_action(self, _selected, action, paths, _stopped, _monitor, _input_snapshot, *, targets):
+        self.actions.append((action, paths))
         if self.on_action:
             self.on_action()
         if self.raise_on_action:
