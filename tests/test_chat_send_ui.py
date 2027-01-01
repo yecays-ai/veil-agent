@@ -700,7 +700,7 @@ class ChatSendUITests(unittest.TestCase):
             page.reload()
             expect(page.locator('.veil-quote-block').filter(has_text='原消息不可用')).to_have_count(2)
 
-    def test_timeout_retry_submits_the_visible_quote_for_text_and_files(self):
+    def test_timeout_retry_keeps_original_submission_and_shows_quote(self):
         pixels = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKklEQVR4nGP8z0AdwEQlcxhGDSIMRsOIMBgNI8JgNIwIg9EwIgwGXxgBAHuqAS9ARg1/AAAAAElFTkSuQmCC')
         for mobile, attachment, selected in product((False, True), (False, True), (None, 'other', 'source')):
             with self.subTest(mobile=mobile, attachment=attachment, selected=selected):
@@ -724,18 +724,12 @@ class ChatSendUITests(unittest.TestCase):
                 with chat_browser(fixture, token, mobile=mobile) as (browser, port, expect):
                     if mobile:
                         page = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
-                        def intercept(route):
-                            body = route.request.post_data_json
-                            attempts.append(body)
-                            if len(attempts) == 1:
-                                route.fulfill(status=504, json={'message': 'fixture timeout'})
-                            else:
-                                route.continue_()
-                        page.route('**/api/send', intercept)
+                        page.on('request', lambda r: attempts.append(r.post_data_json) if r.url.endswith('/api/send') else None)
                         page.on('request', lambda r: uploads.append(r) if r.url.endswith('/api/media') else None)
                         open_phone_chat(page, port, token)
                     else:
                         page = desktop_page(browser, record)
+                    page.set_default_timeout(5000)
                     page.get_by_text('source message', exact=True).first.click(button='right')
                     page.get_by_text('引用', exact=True).first.click()
                     box = page.locator('[data-chat-draft]').first
@@ -744,36 +738,69 @@ class ChatSendUITests(unittest.TestCase):
                         page.get_by_role('button', name='媒体 / 文件').click()
                         page.locator('input[type=file]').set_input_files({'name': 'test.png', 'mimeType': 'image/png', 'buffer': pixels})
                         expect(page.get_by_role('button', name='移除 test.png')).to_be_visible()
+                        page.get_by_role('button', name='更多功能' if mobile else '收起面板').click()
                     else:
                         box.fill('my comment')
                     send = page.get_by_role('button', name='发送' if mobile else '发送消息', exact=True)
+                    if mobile:
+                        lose_phone_response(page)
                     send.click()
-                    expect(page.get_by_role('button', name=re.compile('fixture timeout'))).to_be_visible()
+                    timeout = page.get_by_role('button', name=re.compile('[Ff]ixture timeout'))
+                    expect(timeout).to_be_visible()
+                    pending = page.get_by_role('status', name='待确认的原消息')
+                    expect(pending).to_contain_text('原消息：' + attempts[0]['text'])
+                    expect(pending).to_contain_text('原引用：source message')
                     if selected is None:
                         page.get_by_label('取消引用').click()
                     else:
-                        page.get_by_text(selected + ' message', exact=True).first.click(button='right')
-                        page.get_by_text('引用', exact=True).first.click()
-                        if selected == 'other' and not attachment:
-                            box.fill('my comment\none more line')
-                    send.click()
-                    expect(page.get_by_label('取消引用')).to_have_count(0)
-                    expect(page.get_by_role('button', name=re.compile('fixture timeout'))).to_have_count(0)
-                    if attachment:
-                        expect(page.get_by_role('button', name='移除 test.png')).to_have_count(0)
-                    else:
-                        expect(page.get_by_text('已送达', exact=True).last).to_be_visible()
-                    self.assertEqual(len(attempts), 2)
-                    self.assertEqual([a.get('reply_to') for a in attempts], ['source', selected])
-                    self.assertEqual(attempts[0]['request_id'] == attempts[1]['request_id'], selected == 'source')
-                    self.assertEqual(len(uploads), (1 if selected == 'source' else 2) if attachment else 0)
+                        page.locator(f'[data-message-id="{selected}"] [data-message-bubble]').first.click(button='right')
+                        menu = page.get_by_role('dialog', name='消息操作菜单')
+                        expect(menu.locator('.chat-action-selected')).to_contain_text(selected + ' message')
+                        menu.get_by_role('menuitem', name='引用', exact=True).click()
+                        expect(page.get_by_label('取消引用').locator('..')).to_contain_text(selected + ' message')
+                    expect(pending).to_contain_text('原引用：source message')
+                    receipts_first = mobile and selected == 'source'
+                    if receipts_first and not attachment:
+                        box.fill('my comment\nnext draft')
+                    if not receipts_first:
+                        if mobile:
+                            with page.expect_response(lambda r: r.url.endswith('/api/send') and r.status == 200):
+                                send.click()
+                        else:
+                            send.click()
+                        if attachment:
+                            expect(page.get_by_role('button', name='移除 test.png')).to_have_count(0)
+                        expect(timeout).to_have_count(0)
                     self.assertTrue(fixture.wait(lambda: bool(fixture.hub.input_coordinator._queue)))
                     fixture._run_one_chat_input(fixture.hub.chat)
+                    if mobile:
+                        page.evaluate('window.releaseReceipts()')
+                    expect(timeout).to_have_count(0)
+                    expect(pending).to_have_count(0)
                     saved = [r for r in fixture.store.read('test/chat.jsonl') if r['role'] == 'user']
-                    self.assertEqual(len(saved), 1)
-                    self.assertEqual(saved[0].get('reply_to'), selected)
-                    self.assertEqual(saved[0]['content'], attempts[1]['text'])
-                fixture.model.assert_called_once()
+                    self.assertEqual(len(saved), 1, saved)
+                    self.assertEqual(saved[0].get('reply_to'), 'source')
+                    self.assertEqual(saved[0]['content'], attempts[0]['text'])
+                    self.assertEqual(len(attempts), 1 if receipts_first else 2)
+                    self.assertTrue(all(a == attempts[0] for a in attempts), attempts)
+                    self.assertEqual(len(uploads), int(attachment))
+                    if selected is None:
+                        expect(page.get_by_label('取消引用')).to_have_count(0)
+                    else:
+                        expect(page.get_by_label('取消引用')).to_be_visible()
+                        expect(page.get_by_label('取消引用').locator('..')).to_contain_text(selected + ' message')
+                    expect(box).to_have_value('next draft' if receipts_first and not attachment else '')
+                    if selected == 'other':
+                        box.fill('followup')
+                        send.click()
+                        expect(page.get_by_label('取消引用')).to_have_count(0)
+                        self.assertTrue(fixture.wait(lambda: bool(fixture.hub.input_coordinator._queue)))
+                        fixture._run_one_chat_input(fixture.hub.chat)
+                        saved = [r for r in fixture.store.read('test/chat.jsonl') if r['role'] == 'user']
+                        self.assertEqual([r['content'] for r in saved], [attempts[0]['text'], 'followup'])
+                        self.assertEqual(saved[-1].get('reply_to'), 'other')
+                        self.assertNotEqual(attempts[-1]['request_id'], attempts[0]['request_id'])
+                self.assertEqual(fixture.model.call_count, 2 if selected == 'other' else 1)
                 fixture.doCleanups()
 
     def test_gap_quote_refresh_cannot_restore_edited_text(self):

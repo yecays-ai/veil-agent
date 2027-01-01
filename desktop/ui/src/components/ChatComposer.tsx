@@ -176,6 +176,7 @@ export function ChatComposer(props: ChatComposerProps) {
   } = props;
   const { reasoningEffort, effortOptions, onChangeEffort } = modelPicker;
   const { quote: quotedMessage, setQuote } = draft;
+  const unconfirmed = draft.retries.current.get("draft") ?? draft.retries.current.get("file");
   const { text: [text, setText], files: [files, setFiles] } = draft;
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
@@ -353,6 +354,13 @@ export function ChatComposer(props: ChatComposerProps) {
 
   const noticesAndPreviews = (
     <>
+      {unconfirmed && (
+        <div role="status" aria-label="待确认的原消息" className="px-3 py-2 text-xs text-ink-secondary">
+          <div>上一条消息发送结果未知，重试将确认原消息；当前引用仅用于下一条消息。</div>
+          <div className="truncate">原消息：{unconfirmed.content}</div>
+          <div className="truncate">原引用：{unconfirmed.quote?.content ?? "无引用"}</div>
+        </div>
+      )}
       {quotedMessage && (
         <div
           className={
