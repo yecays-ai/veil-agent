@@ -271,6 +271,61 @@ class ChatSendUITests(unittest.TestCase):
             expect(grant).to_be_visible(timeout=15000)
             self.assertEqual(manager.permission_for(name), 'ask')
 
+    def test_phone_open_keyboard_waits_between_sends_until_dismissed(self):
+        fixture, token, request = self.paired_chat()
+
+        def scenario(_):
+            self.assertTrue(fixture.wait(lambda: fixture.hub.ready and not fixture.hub.busy))
+            with chat_browser(fixture, token) as (browser, port, expect):
+                phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+                open_phone_chat(phone, port, token)
+                draft = phone.locator('[data-chat-draft]')
+                draft.fill('First phone thought')
+                # Chromium has no native mobile keyboard. Feed the real viewport resize handler.
+                phone.evaluate("""() => {
+                    const viewport = window.visualViewport;
+                    const height = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get;
+                    let covered = 0;
+                    Object.defineProperty(viewport, 'height', {get: () => height.call(viewport) - covered});
+                    window.fixtureKeyboard = open => {
+                        covered = open ? 300 : 0;
+                        viewport.dispatchEvent(new Event('resize'));
+                    };
+                    fixtureKeyboard(true);
+                }""")
+                expect(phone.locator('html')).to_have_class(re.compile('phone-draft-keyboard-open'))
+                for index, text in enumerate(('First phone thought', 'One more phone detail')):
+                    if index:
+                        draft.fill(text)
+                    phone.locator('button[data-mode="send"]').tap()
+                    expect(phone.get_by_text(text, exact=True)).to_be_visible()
+                    expect(draft).to_have_value('')
+                    expect(draft).to_be_focused()
+                    phone.wait_for_timeout(1700)
+                    fixture.model.assert_not_called()
+                    self.assertTrue(fixture.hub.input_coordinator.is_composing(include_queued=False))
+                phone.evaluate('fixtureKeyboard(false)')
+                expect(phone.locator('html')).not_to_have_class(re.compile('phone-draft-keyboard-open'))
+                expect(draft).to_be_focused()
+                expect(phone.get_by_text('A fictional reply', exact=True)).to_be_visible(timeout=8000)
+                fixture.model.assert_called_once()
+                self.assertEqual([r['content'] for r in fixture.store.read('test/chat.jsonl') if r['role'] == 'user'],
+                                 ['First phone thought', 'One more phone detail'])
+
+                # A desktop send is not held by the phone's now-empty, still-focused field.
+                desk = desktop_page(browser, request)
+                desk_draft = desk.locator('[data-chat-draft]')
+                expect(desk.get_by_text('A fictional reply', exact=True)).to_be_visible()
+                desk_draft.fill('Desktop takes over')
+                expect(desk.locator('button[data-mode="send"]')).to_be_enabled()
+                desk_draft.press('Enter')
+                expect(desk.get_by_text('Desktop takes over', exact=True)).to_be_visible()
+                expect(desk_draft).to_have_value('')
+                expect(desk.get_by_text('A fictional reply', exact=True)).to_have_count(2, timeout=8000)
+                self.assertEqual(fixture.model.call_count, 2)
+
+        fixture.run_loop(scenario)
+
     def test_phone_new_conversation_can_queue_while_replying(self):
         fixture, token, _ = self.paired_chat()
         chat = fixture.hub.chat
