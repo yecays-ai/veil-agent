@@ -40,6 +40,95 @@ class RuntimeReceiptTests(unittest.TestCase):
 
         return request
 
+    def test_diagnostics_failure_issue_traces_original_provider_record(self):
+        from veil.system import diagnostics, request_snapshots
+
+        hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
+        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store)
+        request = self._start_fixture_http(hub)
+        failure = dict(time=now(), model='fixture-model', kind='autonomy', status=503,
+                       type='ServiceUnavailable', detail='service unavailable api_key=fixturesecret123',
+                       request_id='req-failure', run_id='wake-failure')
+        self.store.append('fixture/provider-errors.jsonl', failure)
+        self.store.append('fixture/provider-errors.jsonl',
+                          dict(failure, request_id='other-req', run_id='other-run', detail='unrelated error'))
+        self.store.append('other/provider-errors.jsonl', dict(failure, detail='other role error'))
+
+        issues = request('/api/diagnostics/overview?failures=1')['issues']
+        issue = next(row for row in issues if row.get('request_id') == 'req-failure')
+        for path in ('request_id=' + issue['request_id'], 'run_id=' + issue['run_id'],
+                     'request_id=req-failure&run_id=wake-failure'):
+            data = request('/api/diagnostics/trace?' + path)
+            self.assertTrue(data['chain']['confirmed'])
+            self.assertEqual(data['chain']['note'], '')
+            self.assertEqual(data['snapshots'], [])
+            [observed] = data['chain']['provider_failures']
+            self.assertEqual(observed['status'], 503)
+            self.assertIn('service unavailable', observed['detail'])
+            self.assertNotIn('fixturesecret123', json.dumps(data))
+        mixed = request('/api/diagnostics/trace?request_id=req-failure&run_id=other-run')
+        self.assertFalse(mixed['chain']['confirmed'])
+        self.assertEqual(mixed['chain']['provider_failures'], [])
+        run_only = dict(failure, request_id='', run_id='run-only')
+        self.store.append('fixture/provider-errors.jsonl', run_only)
+        self.assertEqual(request('/api/diagnostics/trace?run_id=run-only')['chain']['provider_failures'][0]['status'], 503)
+
+        request_snapshots.save(self.store.root, 'fixture', {
+            'request_id': 'req-failure', 'step': 1, 'autonomy_run_id': 'wake-failure',
+            'blocks': [{'text': 'private snapshot content'}],
+        })
+        data = request('/api/diagnostics/trace?request_id=req-failure')
+        self.assertEqual(data['snapshots'][0]['blocks'], 1)
+        self.assertEqual(data['chain']['provider_failures'][0]['status'], 503)
+        self.assertNotIn('private snapshot content', json.dumps(data))
+        self.assertEqual(diagnostics.trace(self.store.root, 'fixture', request_id='req-failure')['snapshots'],
+                         data['snapshots'])
+
+    def test_diagnostics_trace_matches_only_exact_glance_and_dream_fact(self):
+        from veil.system import diagnostics
+
+        stamp = now()
+        self.store.replace('fixture/glance-last.json', {'activity': {
+            'started_at': stamp, 'result': '失败', 'result_reason': 'image_unsupported',
+            'note': 'private glance note', 'tools': [], 'foreground': {},
+        }})
+        self.store.append('fixture/cognitive-consolidation-runs.jsonl', {
+            'run_id': 'cons-log', 'started_at': stamp, 'finished_at': stamp, 'status': 'failed',
+            'reason': 'ledger_unavailable', 'note': 'private dream note',
+        })
+        self.store.replace('fixture/cognitive-consolidation-state.json', {
+            'last_run_id': 'cons-state', 'last_status': 'failed', 'last_run_at': stamp,
+            'last_reason': 'inputs_unavailable',
+        })
+        for run_id, field, reason in (('glance:' + stamp, 'glance', 'image_unsupported'),
+                                      ('cons-log', 'dream', 'ledger_unavailable'),
+                                      ('cons-state', 'dream', 'inputs_unavailable')):
+            chain = diagnostics.trace(self.store.root, 'fixture', run_id=run_id)
+            self.assertTrue(chain['confirmed'])
+            self.assertIn(reason, json.dumps(chain[field]))
+            self.assertNotIn('private', json.dumps(chain))
+        self.store.replace('fixture/glance-last.json', {'activity': {
+            'started_at': stamp, 'result': '完成', 'result_reason': 'private glance note', 'note': 'private glance note'}})
+        self.assertNotIn('private', json.dumps(diagnostics.trace(self.store.root, 'fixture', run_id='glance:' + stamp)))
+        for run_id in ('glance:old', 'cons-old'):
+            self.assertFalse(diagnostics.trace(self.store.root, 'fixture', run_id=run_id)['confirmed'])
+
+    def test_diagnostics_trace_projects_late_delivery_from_matching_receipt(self):
+        from veil.system import diagnostics
+
+        stamp = now()
+        self.store.append('fixture/autonomy.jsonl', {
+            'started_at': stamp, 'result': '\u6401\u7f6e', 'awaiting_delivery': True,
+            'tools': [{'tool': 'bubble_up', 'state': '\u5df2\u6682\u7f13', 'queued_ids': ['queued']}],
+        })
+        self.store.append('fixture/chat.jsonl', {'message_id': 'queued', 'autonomy_run_id': 'unrelated'})
+        before = diagnostics.trace(self.store.root, 'fixture', run_id=stamp)
+        self.assertEqual(before['autonomy']['result'], '\u6401\u7f6e')
+        self.store.append('fixture/chat.jsonl', {'message_id': 'queued', 'autonomy_run_id': stamp})
+        after = diagnostics.trace(self.store.root, 'fixture', run_id=stamp)
+        self.assertEqual(after['autonomy']['result'], '\u5df2\u7ed3\u675f')
+        self.assertEqual(self.store.read('fixture/autonomy.jsonl')[-1]['result'], '\u6401\u7f6e')
+
     def test_recent_autonomous_unknown_receipts_remain_visible(self):
         from veil.tools.tool_facts import unresolved_autonomous_actions
         for number in range(21):

@@ -9,7 +9,6 @@ import re
 import time
 
 from veil.brain.content_safety import redact_text
-from veil.core.facts import UNCONFIRMED_STATES
 from veil.system.ledger_recovery import reverse_lines
 from veil.tools.recorded_tools import recorded_tool_name
 
@@ -208,23 +207,10 @@ def service_error_path(root):
     return Path(root) / 'web_service_error.txt'
 
 
-def _unconfirmed_actions(base, tool_rows):
-    checkpoint = _json(base / CHECKPOINT, {})
-    evidence = checkpoint.get('evidence') if isinstance(checkpoint, dict) else None
-    unconfirmed = [item for item in evidence or []
-                   if isinstance(item, dict) and item.get('read_only') is not True
-                   and item.get('state') in UNCONFIRMED_STATES]
-    if unconfirmed:
-        from veil.tools.tool_facts import tool_fact_rows
-
-        terminal = {(row.get('request_id'), row.get('call_id')): (recorded_tool_name(row), row['state'])
-                    for row, orphaned in tool_fact_rows(tool_rows)
-                    if not orphaned and row.get('request_id') and row.get('call_id')}
-        unconfirmed = [item for item in unconfirmed
-                       if (fact := terminal.get((item.get('request_id'), item.get('call_id')))) is None
-                       or not fact[0] or fact[0] != recorded_tool_name(item) or fact[1] not in (
-                           '成功', '被拒绝', '已核实执行', '已核实未执行')]
-    return unconfirmed
+def project_wakes(base, rows):
+    from veil.core.facts import ToolHistory, project_activity_rows
+    return project_activity_rows(rows, lambda: read_observations(base / 'chat.jsonl')[0],
+                                 lambda: ToolHistory(read_observations(base / TOOLS_LOG)[0]))
 
 
 def trace(root, role, request_id='', run_id='', call_id=''):
@@ -234,21 +220,27 @@ def trace(root, role, request_id='', run_id='', call_id=''):
     base = _role_dir(root, role)
     tools = _rows(base / TOOLS_LOG, TAIL_ROWS)
     contexts = _rows(base / CONTEXT_LOG, 400)
+    failures = _rows(base / PROVIDER_LOG, 400)
 
+    conflict = False
     if call_id:
-        matched = next((row for row in reversed(tools) if _text(row.get('call_id')) == call_id), None)
-        if matched:
-            request_id = request_id or _text(matched.get('request_id'))
-            run_id = run_id or _text(matched.get('autonomy_run_id'))
+        from veil.core.facts import tool_fact_rows
+        owners = [(_text(row.get('request_id')), _text(row.get('autonomy_run_id')))
+                  for row, _ in tool_fact_rows(r for r in tools if r.get('call_id') == call_id)
+                  if (not request_id or row.get('request_id') == request_id)
+                  and (not run_id or not row.get('autonomy_run_id') or row['autonomy_run_id'] == run_id)]
+        if len(owners) == 1:
+            request_id, recorded_run = owners[0]
+            run_id = run_id or recorded_run
+        else:
+            conflict = True
 
-    ids = dict.fromkeys([request_id] if request_id and not run_id else [])
-    if run_id:
-        for row in (*tools, *contexts):
-            if _text(row.get('autonomy_run_id')) == run_id:
-                rid = _text(row.get('request_id'))
-                if rid:
-                    ids[rid] = None
-    conflict = bool(request_id and run_id and request_id not in ids)
+    selected_request = request_id
+    ids = dict.fromkeys(_text(row['request_id']) for row in (*tools, *contexts, *failures)
+                        if run_id and row.get('request_id') and (row.get('autonomy_run_id') or row.get('run_id')) == run_id)
+    if request_id:
+        conflict = conflict or bool(run_id and request_id not in ids)
+        ids = {request_id: None}
     if conflict:
         ids.clear()
     request_ids = list(ids)
@@ -256,18 +248,39 @@ def trace(root, role, request_id='', run_id='', call_id=''):
         request_id = request_ids[-1]
 
     wake = next((row for row in _rows(base / AUTONOMY_LOG, 200) if _text(row.get('started_at')) == run_id), None) if run_id else None
+    if wake is not None:
+        wake = next(project_wakes(base, (wake,)))
     chain = {'request_id': request_id, 'request_ids': request_ids, 'run_id': run_id,
              'call_id': call_id, 'confirmed': False, 'note': '',
              'messages': [], 'context': [], 'recall': None, 'tools': [],
-             'model_calls': [], 'autonomy': None}
+             'model_calls': [], 'provider_failures': [], 'snapshots': [], 'autonomy': None}
 
     if conflict:
-        return {**chain, 'request_id': '', 'note': '请求与这次自主活动没有可确认的关联。'}
+        return {**chain, 'request_id': '', 'note': '当前可读记录中无法唯一确认这些标识的关联。'}
 
     def matches(row):
-        if ids:
-            return _text(row.get('request_id')) in ids
-        return bool(run_id) and _text(row.get('autonomy_run_id')) == run_id
+        row_run = _text(row.get('autonomy_run_id') or row.get('run_id'))
+        if selected_request and _text(row.get('request_id')) != selected_request:
+            return False
+        if run_id and row_run:
+            return row_run == run_id
+        return _text(row.get('request_id')) in ids
+
+    for row in failures:
+        if matches(row):
+            keys = ('request_id', 'run_id', 'model', 'kind', 'type', 'status', 'input_context_limit')
+            chain['provider_failures'].append({**{key: redact_text(row[key]) if isinstance(row[key], str)
+                                                 else row[key] for key in keys if isinstance(row.get(key), (str, int, bool))},
+                                               'time': _time_text(row.get('time')),
+                                               'detail': redact_text(row.get('detail'))[:400]})
+
+    from veil.system import request_snapshots
+    fields = ('step', 'kind', 'model', 'created_at', 'estimated_tokens', 'request_structure_bytes',
+              'cache_prefix_bytes', 'cache_prefix_sha256', 'tool_schema_sha256', 'module_chars', 'complete')
+    bundle = request_snapshots.for_request(root, role, request_id, include_unsent=True)
+    chain['snapshots'] = [{**{key: row.get(key) for key in fields}, 'blocks': len(row.get('blocks') or [])}
+                          for row in (bundle or {}).get('steps', ())[:8]
+                          if matches({**row, 'request_id': row.get('request_id') or request_id})]
 
     if ids:
         chats = _rows(base / 'chat.jsonl', 2000)
@@ -306,13 +319,33 @@ def trace(root, role, request_id='', run_id='', call_id=''):
                 'result_hash': row.get('result_hash') or ''}
 
     if ids or run_id:
-        chain['tools'] = [tool_row(row) for row in tools if matches(row)]
+        chain['tools'] = [tool_row(row) for row in tools if matches(row) and (not call_id or row.get('call_id') == call_id)]
     else:
         chain['tools'] = [tool_row(row) for row in tools if _text(row.get('call_id')) == call_id]
-    chain['confirmed'] = bool(wake or (ids and any(
-        chain.get(key) for key in ('messages', 'context', 'recall', 'tools', 'costs'))))
+    if run_id.startswith('glance:'):
+        from veil.brain.recent_experiences import last_glance
+        glance = last_glance(base)
+        if glance and 'glance:' + glance['started_at'] == run_id:
+            chain['glance'] = {key: glance.get(key) for key in ('started_at', 'finished_at', 'result')}
+            if glance.get('result') == '失败':
+                chain['glance']['result_reason'] = redact_text(glance.get('result_reason'))
+    if run_id:
+        dream = next((row for row in reversed(_rows(base / 'cognitive-consolidation-runs.jsonl', 200))
+                      if row.get('run_id') == run_id), None)
+        if dream is None:
+            state = _json(base / CONSOLIDATION_STATE, {})
+            if isinstance(state, dict) and state.get('last_run_id') == run_id:
+                dream = {'run_id': run_id, 'finished_at': state.get('last_run_at'),
+                         'status': state.get('last_status'), 'reason': state.get('last_reason')}
+        if dream is not None:
+            chain['dream'] = {key: redact_text(dream.get(key)) for key in
+                              ('run_id', 'started_at', 'finished_at', 'status', 'reason')}
+    chain['confirmed'] = bool(wake or chain.get('glance') or chain.get('dream')
+                              or chain['provider_failures'] or chain['snapshots']
+                              or (ids and any(chain.get(key) for key in
+                                              ('messages', 'context', 'recall', 'tools', 'costs'))))
     if not chain['confirmed']:
-        chain['note'] = '未找到能确认关联的记录。'
+        chain['note'] = '当前可读的记录窗口内没有能确认关联的证据，不能据此判断是否执行。'
     if wake is not None:
         keys = ('started_at', 'finished_at', 'decision', 'reason', 'result', 'result_reason',
                 'current_focus', 'next_step', 'cost_cny')

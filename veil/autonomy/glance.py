@@ -259,7 +259,7 @@ class GlanceController:
         except (FileNotFoundError, OSError, ValueError, UnicodeError, AttributeError):
             enabled = self.enabled()
         from veil.brain.recent_experiences import glance_activity_outcome, last_glance
-        last = last_glance(self.chat.store, self.chat.cfg)
+        last = last_glance(self.chat.store.root / self.chat.cfg.id)
         if last:
             run_id = 'glance:' + last['started_at']
             last.update(self.chat.budget.wake_receipts(self.chat.cfg.id, [run_id]).get(run_id, {}))
