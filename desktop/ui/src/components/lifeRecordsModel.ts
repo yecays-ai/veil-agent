@@ -181,7 +181,7 @@ export function followupLabel(check?: DayCheck, now = Date.now()) {
 }
 
 export const editAllowed = (row: Row) =>
-  !row.archived && !["expired", "completed"].includes(row.state) && (!row.read_only || row.source === "long_task_update");
+  !row.archived && !["expired", "completed"].includes(row.state) && !row.read_only;
 
 export function actorOf(actor: string | undefined, userName: string, peterName: string) {
   if (actor === userName || ["user", "lan", "Lan"].includes(actor || "")) return "user";

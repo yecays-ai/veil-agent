@@ -50,28 +50,24 @@ def desktop_records(chat, month=None, selected=None):
         missed, moods, periods = records.missed_reminders(), records.moods(), records.periods()
         rows = [_desktop_record(row, today, checks, missed) for row in stored]
     tasks = chat.long_tasks.read_all()
-    rows.extend(_desktop_active_task(task, read_only=True) for task in tasks.values())
-    for old in chat.long_tasks.history(current=tasks):
-        status = old.get('status', 'completed')
-        row = _desktop_active_task(old, read_only=True)
-        row['archived'] = True
-        if status == 'completed':
-            row['completed_at'] = row['updated_at']
-        rows.append(row)
+    rows.extend(_desktop_task(task) for task in tasks.values())
+    rows.extend(_desktop_task(old, archived=True) for old in chat.long_tasks.history(current=tasks))
     return {'records': rows, 'folded': folded,
             'moods': moods, 'daily_checks': checks, 'periods': periods}
 
 
-def _desktop_active_task(task, *, read_only):
+def _desktop_task(task, *, archived=False):
+    completed = task.get('status', 'completed') == 'completed'
     progress = task.get('progress', [])
-    if task.get('status') == 'completed' and (evidence := task.get('completion_evidence')):
+    if completed and (evidence := task.get('completion_evidence')):
         progress = [*progress, {'time': task.get('updated_at', ''), 'text': evidence}]
     return {'id': 'long-task:' + task['task_id'], 'kind': 'plan',
             'title': task.get('title', ''), 'content': task.get('goal', ''), 'owner': 'character',
             'date': task.get('created_at', '')[:10], 'state': task.get('status', 'completed'), 'created_by': 'character',
             'created_at': task.get('created_at', ''), 'updated_by': semantic_role(task.get('updated_by', 'character')),
             'updated_at': task.get('updated_at', ''), 'source': 'long_task_update',
-            'revision': task.get('edit_revision', 0), 'progress': progress, 'read_only': read_only}
+            'revision': task.get('edit_revision', 0), 'progress': progress, 'read_only': archived or completed,
+            'archived': archived or completed, 'completed_at': task.get('updated_at') if completed else None}
 
 
 def edit_desktop_record(chat, body):
@@ -90,7 +86,7 @@ def edit_desktop_record(chat, body):
         try:
             if key.startswith('long-task:'):
                 task = chat.long_tasks.desktop_detail(key.removeprefix('long-task:'))
-                return 200, {'found': bool(task), 'record': _desktop_active_task(task, read_only=True) if task else None}
+                return 200, {'found': bool(task), 'record': _desktop_task(task) if task else None}
             with chat.life_records.transaction(read=True) as db:
                 row = record(db, key, history=True)
                 if row:
@@ -122,7 +118,7 @@ def edit_desktop_record(chat, body):
             return 200, {'ok': True, 'date': mood.get('date'), 'moods': slot}
         if isinstance(source_id, str) and source_id.startswith('long-task:'):
             task = chat.long_tasks.edit_from_desktop(source_id.removeprefix('long-task:'), body)
-            return 200, {'ok': True, 'record': _desktop_active_task(task, read_only=task['status'] == 'completed')}
+            return 200, {'ok': True, 'record': _desktop_task(task)}
         changes = dict(body)
         revision = changes.pop('expected_revision', None)
         if changes.get('delete') is True:

@@ -156,6 +156,7 @@ class LongTaskTests(unittest.TestCase):
         visible = {row['title']: row for row in desktop_records(chat)['records'] if row.get('source') == 'long_task_update'}
         self.assertEqual(set(visible), {'Replacement', 'Three-part study'})
         other = visible['Replacement']
+        self.assertFalse(other['read_only'])
         status, _ = edit_desktop_record(chat, dict(id=other['id'], expected_revision=other['revision'], state='completed'))
         self.assertEqual(status, 200)
         self.tasks.edit_from_desktop(task_id, {'title': 'Still working'})

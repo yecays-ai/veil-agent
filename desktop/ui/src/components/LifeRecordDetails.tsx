@@ -74,7 +74,7 @@ export function LifeRecordDetails({row, ticket, selected, dayChecks, data, peter
 
       {
         row.kind !== "sticky" &&
-        !row.archived && (!row.read_only || row.source === "long_task_update") &&
+        !row.archived && !row.read_only &&
         !done && !["expired", "cancelled"].includes(row.state) &&
         (!recurring(row) || toggleable) &&
         (row.source === "long_task_update" ? (

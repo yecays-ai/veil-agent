@@ -197,7 +197,7 @@ class LongTaskStore:
                     return 'Use a valid task ID.', '被拒绝', name
                 task = tasks.get(key)
                 if not task and (owner or wake_id):
-                    task = self.find(key)
+                    task = self.find(key, current=tasks)
                 if not self._valid(task):
                     return 'Task missing or incomplete. Choose an ID from current or history.', '被拒绝', name
                 return detail_page(args, key, self.status_text(task, detail=True), task['updated_at'],
@@ -243,8 +243,8 @@ class LongTaskStore:
         tasks.update(self.read_all())
         return {key: t['status'] for key, t in tasks.items() if t.get('thought_id') == idea and self._valid(t)}
 
-    def find(self, task_id):
-        task = self.read(task_id)
+    def find(self, task_id, *, current=None):
+        task = self.read(task_id) if current is None else current.get(task_id)
         if not task:
             rows = self.store.read_tail(f'{self.character_id}/long-task-history.jsonl', 1,
                                         where=lambda row: row.get('task_id') == task_id)
@@ -287,7 +287,7 @@ class LongTaskStore:
     def _editable(self, tasks, key, status):
         if key in tasks and tasks[key]['status'] != 'completed':
             return tasks[key]
-        if key and status == 'active' and (task := self.find(key)) and task['status'] == 'completed':
+        if key and status == 'active' and (task := self.find(key, current=tasks)) and task['status'] == 'completed':
             return task
         raise ValueError('This active task does not exist. Reopen completed work with status=active.')
 
