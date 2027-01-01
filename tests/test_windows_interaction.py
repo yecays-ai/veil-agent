@@ -358,11 +358,19 @@ class WindowsInteractionTests(unittest.TestCase):
         amount = SimpleNamespace(ControlTypeName='TextControl', Name='合计 ¥88，付款后不可撤销', IsOffscreen=False, GetChildren=list)
         button = SimpleNamespace(ControlTypeName='ButtonControl', Name='付款', IsEnabled=True, IsOffscreen=False,
                                  GetChildren=list, GetInvokePattern=lambda: True)
-        root = SimpleNamespace(ControlTypeName='WindowControl', Name='订单详情', GetChildren=lambda: [amount, button])
+        footer = SimpleNamespace(ControlTypeName='GroupControl', Name='Footer', GetChildren=lambda: [button])
+        root = SimpleNamespace(ControlTypeName='WindowControl', Name='订单详情', GetChildren=lambda: [amount, footer])
+        button.GetParentControl = lambda: footer
+        footer.GetParentControl = lambda: root
         native = WindowsInteractionBackend()
-        native._uia = lambda: SimpleNamespace(ControlFromHandle=lambda _: root)
+        native._uia = lambda: SimpleNamespace(ControlFromHandle=lambda _: root, ControlFromPoint=lambda *_: button)
+        native._uia_search = lambda *_: contextlib.nullcontext()
+        native._physical_desktop_coordinates = contextlib.nullcontext
+        for canvas in (True, False):
+            meta = native.inspect_visual_point((1, 2), lambda: False, canvas=canvas)
+            self.assertEqual(meta['details'], (amount.Name,))
         backend.inspect_control = lambda w, cid, stop: native._find_control(w, cid, stop)[1]
-        cid = _control_identity(WINDOW_ID, button, (1,), '', button.ControlTypeName, button.Name)
+        cid = _control_identity(WINDOW_ID, button, (1, 0), '', button.ControlTypeName, button.Name)
 
         def approve(prompt):
             self.assertIn(amount.Name, prompt)
