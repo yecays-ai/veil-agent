@@ -215,7 +215,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         out = memory.finish_recall(space=allowance, history_tokens=0, protected_tokens=0, calibration=0.4)
         text = out[-1]['content']
         self.assertIn(LONG_PARAGRAPHS[0], text)
-        self.assertIn('read_memory(memory_id="long")', text)
+        self.assertIn('(excerpt: read_memory)', text)
         self.assertTrue(len(text) < len(story))
         self.assertIn('"complete": false', json.dumps(memory.last_recall_debug['items']))
 

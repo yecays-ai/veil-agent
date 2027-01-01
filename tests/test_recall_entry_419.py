@@ -141,7 +141,9 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
             sent = message_text(messages)
             if model.call_count == 1:
                 self.assertNotIn('I changed my mind.', sent)
-                key = re.search(r'read_memory\(memory_id="([^"]+)"\)', sent)[1]
+                schema = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'read_memory')
+                self.assertIn('memory_id', schema['parameters']['required'])
+                key = re.search(r'\[bucket_id:([^\]]+)\][^\n]*\(excerpt: read_memory\)', sent)[1]
                 return _tool_message(('detail', 'read_memory', {'memory_id': key})), 100, 10, 0
             self.assertIn('I changed my mind.', sent)
             return _text_message('I remember changing my mind.'), 100, 10, 0

@@ -75,7 +75,7 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
                 for passage in (START, UNDERSTANDING, RESULT):
                     self.assertEqual(1, sent.count(passage), passage)
                 self.assertEqual(not autonomy, MIDDLE in sent)
-                self.assertEqual(autonomy, 'read_memory(memory_id="observatory")' in sent)
+                self.assertEqual(autonomy, '[bucket_id:observatory] The observatory (excerpt: read_memory)' in sent)
                 self.assertIn('[event_id:star-night]', sent)
                 self.assertEqual(1, sum(row['content'].count(QUOTE) for row in args[0] if row['role'] == 'user'))
                 self.assertEqual(int(not autonomy), sum(row['content'].count(QUOTE) for row in args[0] if row['role'] == 'system'))

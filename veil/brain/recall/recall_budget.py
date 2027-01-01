@@ -109,21 +109,23 @@ def project(block, tools, fits=None):
     can_excerpt = 'read_memory' in tools or reference or block.get('kind') == 'suggestion'
     limit = block.get('limit') if can_excerpt and not block.get('pinned') else None
     full = body + ('\n\n' + related if related else '')
-    if fits is None and (not limit or len(full) <= limit):
-        return dict(block, text='\n'.join(filter(None, (header, full, reference, directory))))
-
-    pointer = f'read_memory(memory_id="{block["id"]}")' if 'read_memory' in tools else ''
-    marker = '(Excerpt)' if pointer or reference else ''
-    suffix = ' '.join(filter(None, (marker, pointer, reference, directory)))
 
     def render(part):
-        return '\n'.join(filter(None, (header, part, suffix)))
+        return '\n'.join(filter(None, (header, part, reference, directory)))
+
+    if fits is None and (not limit or len(full) <= limit):
+        return dict(block, text=render(full))
+
+    title = header.partition('] ')[2]
+    if 'read_memory' in tools:
+        header += ' (excerpt: read_memory)'
+    elif reference:
+        header += ' (excerpt)'
 
     def room(part):
         return (not limit or len(part) <= limit) and (not fits or fits(render(part)))
 
     terms = block.get('matches', ())
-    title = header.partition('] ')[2]
 
     # Keep a reviewed correction with its source. If both are long, reserve
     # equal space first, then give the story whatever the source did not use.
