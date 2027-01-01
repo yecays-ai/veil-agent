@@ -1427,7 +1427,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
             manager = MCPServices(Path(tmp) / 'mcp.json', initial_services=[self.managed('chrome_bridge')],
                                   cfg=SimpleNamespace(web={'enabled': True}), host_execution_allowed=lambda: True)
             self.addCleanup(manager.close)
-            name = 'mcp__chrome_bridge__browser_snapshot'
+            name = 'mcp__chrome_bridge__browser_screenshot'
             with patch.object(manager, '_worker_status', return_value='error'):
                 manager._link('chrome_bridge').report('private fixture connect message')
                 result, state, _ = manager.invoke(name, {}, None)
@@ -1437,7 +1437,8 @@ class NativeMCPPolicyTests(unittest.TestCase):
             manager._link('chrome_bridge').worker = worker
             self.addCleanup(setattr, manager._link('chrome_bridge'), 'worker', None)
             cases = [
-                (mcp_stdio.MCPCallUncertain('MCP 工具调用超时，执行结果未知。'), '超时', '结果未知'),
+                (mcp_stdio.MCPCallUncertain('MCP 工具调用超时，执行结果未知。'), '最小化', '结果未知'),
+                (RuntimeError('MCP 工具返回错误：Error: Browser command timed out after 60000ms'), '最小化', '出错'),
                 (mcp_stdio.MCPCallUncertain('MCP 调用已停止，执行结果未知。'), '已停止', '结果未知'),
                 (RuntimeError('MCP 工具返回错误：Error: Chrome extension is not connected. private fixture'),
                  'open_app', '出错'),
@@ -1450,6 +1451,8 @@ class NativeMCPPolicyTests(unittest.TestCase):
                         worker.call.side_effect = error
                         result, state, _ = manager.invoke(name, {}, None)
                         self.assertEqual(state, expected)
+                        if wanted == '最小化':
+                            self.assertIn('执行结果待确认', result)
                         self.assertIn(wanted, result.detail)
                         self.assertNotIn('private fixture', result.detail)
                         self.assertNotIn('private fixture', manager._link('chrome_bridge').error)

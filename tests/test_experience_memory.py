@@ -88,7 +88,7 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
         self.memory.surfaced_versions.clear()
 
         entries = []
-        ctx = self.experience.context(entries=entries, read_tool='read_memory')
+        ctx = self.experience.context(entries=entries, read_tool=True)
         self.assertIsNotNone(ctx)
         self.assertEqual(ctx['role'], 'system')
         self.assertEqual(len(entries), 1)
@@ -117,13 +117,21 @@ class ExperienceMemoryStage1Tests(unittest.TestCase):
             self.cfg, self.store, self.budget, self.memory, load_settings({'enabled': True, 'recent_days': 7, 'recent_chars': 220}),
         )
         entries = []
-        ctx = short_exp.context(entries=entries, read_tool='read_memory')
+        ctx = short_exp.context(entries=entries, read_tool=True)
         self.assertIsNotNone(ctx)
-        mid = entries[0]['id']
-        self.assertIn(f'read_memory with memory_id "{mid}"', ctx['content'])
+        mid = ctx['content'].split('[memory_id:', 1)[1].split(']', 1)[0]
+        self.assertIn('(excerpt)', ctx['content'])
         # Truncated preview marks visibility (empty string), not full-body revision.
         self.assertEqual(entries[0]['revision'], '')
         self.assertNotIn(mid, self.memory.surfaced_versions)
+        self.memory.context('', include_opening=False)
+        self.memory.bind_recall_request('recent')
+        self.memory.stage_recall_attempt([ctx], 'recent', ctx, entries)
+        self.memory.receive_recall('recent')
+        self.assertEqual('', self.memory.surfaced_versions[mid])
+        page, state, _ = self.native.invoke('read_memory', {'memory_id': mid})
+        self.assertEqual('成功', state)
+        self.assertIn(long_body, json.loads(page)['text'])
 
     def test_pending_chat_uses_current_review_versions_and_resurfaces_edits(self):
         rows = [

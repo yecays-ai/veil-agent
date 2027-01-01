@@ -920,7 +920,7 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
     ongoing = _identity_context(request, stable, chat.profile, chat.user_persona, chat.voice_style)
     request.read_tools, request.experience_entries = reading_tools(tool_schema), []
     request.experience_message = request.experience_original = (
-        chat.experience.context(entries=request.experience_entries, read_tool=request.read_tools.get('read_memory'),
+        chat.experience.context(entries=request.experience_entries, read_tool='read_memory' in request.read_tools,
                                 history=chat.history_events,
                                 browse_chat=any(t['function']['name'] == 'dig_back' for t in tool_schema or ()))
         if chat.experience and not request.skip_recall else None)

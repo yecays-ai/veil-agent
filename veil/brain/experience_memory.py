@@ -220,7 +220,7 @@ class ExperienceMemory:
         state = load_state(self.store.root / self.cfg.id / 'cognitive-consolidation-state.json')
         return pending_chat(self.store, self.cfg.id, state, self._now())
 
-    def context(self, *, entries=None, read_tool=None, history=(), browse_chat=True):
+    def context(self, *, entries=None, read_tool=False, history=(), browse_chat=True):
         if not self.enabled() or self.memory is None or not self.settings['recent_days']:
             return None
         try:
@@ -241,18 +241,18 @@ class ExperienceMemory:
                 if remaining <= 0:
                     break
                 prefix = f'- [memory_id:{mid}] {title}: ' if title else f'- [memory_id:{mid}] '
-                body, pointer, truncated = ' '.join(text.split()), '', False
+                body = ' '.join(text.split())
                 line = f'{prefix}{body}'
-                if len(line) > remaining:
-                    pointer = f' ({read_tool} with memory_id "{mid}")' if read_tool else ''
-                    body_limit = remaining - len(prefix) - len(pointer)
+                truncated = len(line) > remaining
+                if truncated:
+                    marker = ' (excerpt)' if read_tool else ''
+                    body_limit = remaining - len(prefix) - len(marker)
                     snippet = (bookends(text, lambda part: len(' '.join(part.split())) <= body_limit)
                                if read_tool else body[:max(0, body_limit - 1)].rstrip() + '…')
-                    if body_limit < 0 or not (snippet or pointer):
+                    if body_limit < 0 or not (snippet or marker):
                         continue
                     body = ' '.join(snippet.split())
-                    line = prefix + (body + pointer).strip()
-                    truncated = True
+                    line = prefix + (body + marker).strip()
                 lines.append({'id': mid, 'body': body, 'line': line, 'revision': '' if truncated else card_revision(card)})
                 used += sep + len(line)
             # Older chat stays in the original, editable history. Only expose pointers outside the live window.

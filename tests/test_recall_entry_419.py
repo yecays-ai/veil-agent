@@ -143,7 +143,10 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
             sent = message_text(messages)
             if model.call_count == 1:
                 self.assertNotIn('I changed my mind.', sent)
-                key = re.search(r'read_memory with memory_id "([^"]+)"', sent)[1]
+                schema = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'read_memory')
+                self.assertIn('memory_id', schema['parameters']['required'])
+                self.assertIn('bucket_id', schema['description'])
+                key = re.search(r'\[bucket_id:([^\]]+)\][^\n]*\(excerpt: read_memory\)', sent)[1]
                 return _tool_message(('detail', 'read_memory', {'memory_id': key})), 100, 10, 0
             self.assertIn('I changed my mind.', sent)
             return _text_message('I remember changing my mind.'), 100, 10, 0
@@ -276,7 +279,6 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
         memory.cfg.memory['events'] = {'enabled': True}
         memory.cfg.memory.setdefault('recall', {})['association_enabled'] = False
         native, chat.tools = native_chat_tools(memory)
-        first = _tool_message(('timeline-1', 'memory_timeline', {'event_id': 'cat'}))
         final = _text_message('It ended with the cat living with us.')
         requests = []
 
@@ -285,14 +287,15 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
             if len(requests) == 1:
                 offered = {item['function']['name'] for item in kwargs.get('tools') or []}
                 self.assertIn('memory_timeline', offered)
-                return first, 100, 20, 0
+                event = re.search(r'\[event_id:([^\]]+)\]', message_text(messages))[1]
+                return _tool_message(('timeline-1', 'memory_timeline', {'event_id': event})), 100, 20, 0
             return final, 120, 5, 0
 
         model.side_effect = reply
         chat.send('misunderstanding', message_id='read-through')
         self.assertGreaterEqual(len(model.call_args_list), 2)
         first_request = message_text(requests[0])
-        self.assertIn('memory_timeline', first_request)
+        self.assertIn('[event_id:cat]', first_request)
         self.assertIn('[bucket_id:s2]', first_request)
         self.assertIn('cat', first_request)
         self.assertNotIn(self.rows['s4']['content'], first_request)
