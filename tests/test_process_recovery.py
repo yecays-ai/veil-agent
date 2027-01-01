@@ -28,7 +28,7 @@ def _project(root, label):
     (root / "data" / "peter" / "chat.jsonl").write_text(
         f'{{"content":"{label} chat"}}\n', encoding="utf-8")
     (root / "data" / "peter" / "memory" / "fixture.md").write_text(label, encoding="utf-8")
-    (root / "data" / "peter" / "long-task.json").write_text('{"fixture":"state"}\n', encoding="utf-8")
+    (root / "data" / "peter" / "long-task.json").write_text('{"tasks":[]}\n', encoding="utf-8")
 
 
 def _child_code():
