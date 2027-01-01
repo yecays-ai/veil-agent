@@ -366,7 +366,7 @@ tool_groups = [{groups}]
             names,
         )
         self.assertNotIn('memory_timeline', names)
-        self.assertEqual(reading_tools(schemas)['memory_timeline'], 'expand memory_admin, then memory_timeline')
+        self.assertEqual('memory_admin', reading_tools(schemas)['memory_timeline'])
         for hidden in ('herd_window', 'trace_mem', 'mem_shelf', 'memory_timeline', 'mcp__galatea_garden__get_thread',
                        'mcp__nowhere__walk', 'mcp__weather__today'):
             self.assertNotIn(hidden, names)
@@ -375,7 +375,7 @@ tool_groups = [{groups}]
         self.assertLessEqual({'memory_admin', 'garden_forum', 'garden_play', 'nowhere',
                               'mcp_weather'}, set(enum))
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['memory_admin']}))
-        self.assertIn('memory_timeline', reading_tools(chat_tools.tool_schemas(self.chat)))
+        self.assertEqual('memory_timeline', reading_tools(chat_tools.tool_schemas(self.chat))['memory_timeline'])
         self.assertIn('swap_brain', expand['function']['description'])
         self.assertIn('trace_mem', expand['function']['description'])
         self.assertIn('mem_shelf', chat_tools.expand_capability(self.chat, {'groups': ['memory_admin']})[0])

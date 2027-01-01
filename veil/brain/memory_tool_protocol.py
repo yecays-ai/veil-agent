@@ -136,7 +136,7 @@ _PAGE_PROPERTIES = {
 _PAGE_HINT = 'Use limit to choose a reading range. Pass next_offset as offset (Unicode characters) and version to continue or use another offset in the same version. Restart if version changes.'
 MEMORY_READ = local_tool(
     'read_memory',
-    'Read a visible memory by memory_id. For stages and provenance, use its event_id with memory_timeline (expand memory_admin if needed). ' + _PAGE_HINT,
+    'Read by memory_id (also shown as bucket_id). For stages and sources use event_id with memory_timeline (expand memory_admin if needed). ' + _PAGE_HINT,
     _PAGE_PROPERTIES,
     required=['memory_id'],
 )

@@ -75,8 +75,8 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
                 for passage in (START, UNDERSTANDING, RESULT):
                     self.assertEqual(1, sent.count(passage), passage)
                 self.assertEqual(not autonomy, MIDDLE in sent)
-                self.assertEqual(autonomy, 'read_memory with memory_id "observatory"' in sent)
-                self.assertIn('memory_timeline with event_id "star-night"', sent)
+                self.assertEqual(autonomy, '[bucket_id:observatory] The observatory (excerpt: read_memory)' in sent)
+                self.assertIn('[event_id:star-night]', sent)
                 self.assertEqual(1, sum(row['content'].count(QUOTE) for row in args[0] if row['role'] == 'user'))
                 self.assertEqual(int(not autonomy), sum(row['content'].count(QUOTE) for row in args[0] if row['role'] == 'system'))
                 self.assertIn('An unrelated handmade ceramic figure.', sent)
@@ -87,10 +87,21 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
     def test_deliberate_read_uses_the_id_from_the_actual_timeline_pointer(self):
         chat, model, memory = self.setup_story()
         memory.recall_settings['excerpt_chars'] = 320
+        chat.tool_groups = ('memory_admin',)
+        chat.cfg.tools['max_steps'] = 3
+
         def respond(messages, **kwargs):
-            if len(model.call_args_list) == 1:
-                sent = message_text(messages)
-                event_id = re.search(r'memory_timeline with event_id "([^"]+)"', sent).group(1)
+            offered = {t['function']['name']: t['function'] for t in kwargs.get('tools') or []}
+            sent = message_text(messages)
+            if model.call_count == 1:
+                self.assertNotIn('memory_timeline', offered)
+                self.assertNotIn('memory_timeline', sent)
+                self.assertIn('memory_timeline', offered['read_memory']['description'])
+                group = re.search(r'(\w+) \([^)]*memory_timeline', offered['expand_capability']['description'])[1]
+                return _tool_message(('expand', 'expand_capability', {'groups': [group]})), 100, 20, 0
+            if model.call_count == 2:
+                self.assertIn('memory_timeline', offered)
+                event_id = re.search(r'\[event_id:([^\]]+)\]', sent).group(1)
                 self.assertNotIn(MIDDLE, sent)
                 return _tool_message(('read-event', 'memory_timeline', {'event_id': event_id})), 100, 20, 0
             tool_response = message_text([row for row in messages if row['role'] == 'tool'])
@@ -99,7 +110,7 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
             return _text_message('I found the paper star.'), 110, 10, 0
         model.side_effect = respond
         chat.send('Tell me the full observatory story', message_id='read')
-        self.assertEqual(2, model.call_count)
+        self.assertEqual(3, model.call_count)
         self.assertEqual(STORY, memory.content_for('observatory'))
 
     def test_request_clipped_memory_page_resumes_and_only_authorizes_append(self):
@@ -331,8 +342,8 @@ class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
                                   if row['role'] == 'system' and '[bucket_id:observatory]' in row['content']])
             cards.append(card)
             if len(cards) == 1:
-                self.assertIn('memory_timeline with event_id "star-night"', card)
-                self.assertNotIn('to read the complete record', card)
+                self.assertIn('[event_id:star-night]', card)
+                self.assertNotIn('Stages and sources', card)
                 return _tool_message(('catalog', 'mem_shelf', {})), 100, 20, 0
             self.assertFalse(kwargs.get('tools'))
             self.assertEqual(cards[0], card)

@@ -215,7 +215,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         out = memory.finish_recall(space=allowance, history_tokens=0, protected_tokens=0, calibration=0.4)
         text = out[-1]['content']
         self.assertIn(LONG_PARAGRAPHS[0], text)
-        self.assertIn('read_memory with memory_id "long"', text)
+        self.assertIn('(excerpt: read_memory)', text)
         self.assertTrue(len(text) < len(story))
         self.assertIn('"complete": false', json.dumps(memory.last_recall_debug['items']))
 
@@ -237,8 +237,8 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         text = out[-1]['content']
         self.assertIn('We met the stray cat', text)                 # the beginning
         self.assertIn('The cat now lives with us', text)            # the result / ending
-        self.assertIn('Stages and sources: memory_timeline', text)
-        self.assertNotIn('to read the complete record', text)
+        self.assertIn('[event_id:cat]', text)
+        self.assertNotIn('Stages and sources', text)
 
     def test_an_ending_only_question_still_finds_the_event(self):
         """Acceptance 2: the question names only the last fact, not the title."""
@@ -562,11 +562,21 @@ class BoundaryTests(unittest.TestCase):
         self.assertTrue(body.endswith('。'))
         self.assertNotIn('第三句', body)
 
+    def test_tight_budget_without_tools_keeps_the_matching_sentence(self):
+        ending = 'I changed my mind.'
+        block = {'id': 'a', 'group': 'recall', 'matches': ['changed'], 'limit': 0,
+                 'text': '[bucket_id:a] Night\nFirst sentence. ' + 'Many more words. ' * 40 + ending}
+        messages, _, dropped, _ = assemble(
+            [block], False, space=72, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
+            calibration=0.4, read_tools={})
+        self.assertFalse(dropped)
+        self.assertIn(ending, messages['recall']['content'])
+
     def test_unbroken_text_without_a_literal_match_keeps_a_marked_preview(self):
         text = 'one very long sentence without punctuation that keeps going and going ' * 40
         messages, groups, dropped, plan = assemble(
             [{'id': 'x', 'group': 'recall', 'text': '[bucket_id:x]\n' + text,
-              'pointer': '(Use read_memory with memory_id "x" for the rest.)', 'priority': 1}],
+              'limit': 0, 'priority': 1}],
             False, space=180, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
             calibration=0.4, read_tools={'read_memory': 'read_memory'})
         selected = groups['recall']

@@ -51,14 +51,8 @@ def reading_tools(schemas):
     tools = {n: n for n in ('read_memory', 'memory_timeline') if n in offered}
     groups = offered.get('expand_capability', {}).get('parameters', {}).get('properties', {}).get('groups', {}).get('items', {}).get('enum', ())
     if 'memory_timeline' not in tools and 'memory_admin' in groups:
-        tools['memory_timeline'] = 'expand memory_admin, then memory_timeline'
+        tools['memory_timeline'] = 'memory_admin'
     return tools
-
-
-def read_pointer(key, event_id, tools):
-    where = ([f'{tools["read_memory"]} with memory_id "{key}"'] if 'read_memory' in tools else []) + (
-        [f'{tools["memory_timeline"]} with event_id "{event_id}"'] if event_id and 'memory_timeline' in tools else [])
-    return '(Use ' + ' or '.join(where) + ' to read the complete record.)' if where else ''
 
 
 def excerpt(text, terms, allowed, title=''):
@@ -110,25 +104,28 @@ def project(block, tools, fits=None):
     """Render from the original once per budget, never reparse a previous preview."""
     header, _, body = block['text'].partition('\n')
     related, directory = block.get('related', ''), block.get('directory', '')
-    pointer = read_pointer(block['id'], block.get('event_id'), tools) if 'limit' in block else block.get('pointer', '')
-    can_excerpt = pointer or block.get('kind') == 'suggestion'
+    event = block.get('event_id')
+    reference = f'[event_id:{event}]' if event and 'memory_timeline' in tools else ''
+    can_excerpt = 'read_memory' in tools or reference or block.get('kind') == 'suggestion'
     limit = block.get('limit') if can_excerpt and not block.get('pinned') else None
     full = body + ('\n\n' + related if related else '')
-    suffix = ' '.join(filter(None, (pointer, directory)))
-    if fits is None and (not limit or len(full) <= limit):
-        timeline = tools.get('memory_timeline')
-        event = block.get('event_id')
-        hint = f'(Stages and sources: {timeline} with event_id "{event}".)' if timeline and event else ''
-        return dict(block, text='\n'.join(filter(None, (header, full, hint, directory))))
 
     def render(part):
-        return '\n'.join(filter(None, (header, part, suffix)))
+        return '\n'.join(filter(None, (header, part, reference, directory)))
+
+    if fits is None and (not limit or len(full) <= limit):
+        return dict(block, text=render(full))
+
+    title = header.partition('] ')[2]
+    if 'read_memory' in tools:
+        header += ' (excerpt: read_memory)'
+    elif reference:
+        header += ' (excerpt)'
 
     def room(part):
         return (not limit or len(part) <= limit) and (not fits or fits(render(part)))
 
     terms = block.get('matches', ())
-    title = header.partition('] ')[2]
 
     # Keep a reviewed correction with its source. If both are long, reserve
     # equal space first, then give the story whatever the source did not use.
