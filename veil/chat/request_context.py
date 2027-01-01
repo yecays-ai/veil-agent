@@ -21,6 +21,7 @@ from veil.chat.chat_search import project_search_history
 from veil.chat.message_media import degrade_oldest_media
 from veil.chat.turn import activity_status, turn_output
 from veil.core.agent_types import (
+    HISTORY_CLOCK_PREFIX,
     MESSAGE_ID_RE,
     QQ_CHANNEL_TAG,
     ChatOutput,
@@ -67,7 +68,6 @@ from veil.tools.tool_activity import (
 
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
 PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
-HISTORY_CLOCK_PREFIX = 'History clock (assistant message #'
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 OMITTED_SUCCESS = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
@@ -291,19 +291,16 @@ def project_reply_times(history, hist_events, labels):
     # Keep clock metadata out of assistant examples. Positional projections must run first.
     previous = None
     result = []
-    # Count backwards so the reference survives prefix trimming and Gemini's system-message projection.
-    remaining = sum(m['role'] == 'assistant' and bool(m.get('content')) for m in history)
     for message in history:
         assistant = message['role'] == 'assistant' and bool(message.get('content'))
         event = hist_events.get(id(message))
         if event is not None:
             current = event.get('time')
             if assistant and (stamp := with_timeline('', previous, current)):
-                clock = {'role': 'system', 'content': f'{HISTORY_CLOCK_PREFIX}{remaining} from the end of prior chat):\n{stamp.rstrip()}'}
+                clock = {'role': 'system', 'content': f'{HISTORY_CLOCK_PREFIX}\n{stamp.rstrip()}'}
                 labels[id(clock)] = 'history'
                 result.append(clock)
             previous = current
-        remaining -= assistant
         result.append(message)
     return result
 

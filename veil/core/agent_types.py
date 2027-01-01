@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 
 AUTONOMY_WAKE = object()
 GLANCE_WAKE = object()
+HISTORY_CLOCK_PREFIX = "History clock (next assistant message):"
 
 
 def external_chat_source(source):
