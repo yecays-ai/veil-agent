@@ -398,6 +398,8 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
   for (const route of [
     '/api/diagnostics/overview?failures=1',
     '/api/diagnostics/overview?failures=1&hours=24',
+    '/api/diagnostics/trace?request_id=r&run_id=w&call_id=c',
+    '/api/diagnostics/trace?call_id=c',
     '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&hours=72',
     '/api/diagnostics/report?scope=overview&failures=1&hours=72',
   ]) assert.equal((await handler(diagnostics, route)).status, 200);
@@ -406,6 +408,11 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
     '/api/diagnostics/overview?failures=1&hours=1000',
     '/api/diagnostics/overview?failures=1&failures=1',
     '/api/diagnostics/overview?hours=24',
+    '/api/diagnostics/trace',
+    '/api/diagnostics/trace?request_id=r&request_id=other',
+    '/api/diagnostics/trace?request_id=r&run_id=',
+    '/api/diagnostics/trace?request_id=r&call_id=%2F',
+    '/api/diagnostics/trace?request_id=r&extra=x',
     '/api/diagnostics/issues?failures=1&hours=72',
     '/api/diagnostics/report?scope=overview&failures=0',
     '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&extra=x',

@@ -107,8 +107,9 @@ const CHAT_GET = new Map([
     DIAGNOSTIC_VIEWS,
   ]],
   ['/api/diagnostics/trace', [
-    (p, keys) => keys.length === 1 && ['request_id', 'run_id', 'call_id'].includes(keys[0])
-      && /^[A-Za-z0-9_:.+-]{1,120}$/.test(p.get(keys[0]) || ''),
+    (p, keys) => keys.length > 0 && new Set(keys).size === keys.length
+      && keys.every(key => ['request_id', 'run_id', 'call_id'].includes(key)
+        && /^[A-Za-z0-9_:.+-]{1,120}$/.test(p.get(key) || '')),
     DIAGNOSTIC_VIEWS,
   ]],
   ['/api/diagnostics/report', [
