@@ -143,6 +143,7 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
                 self.assertNotIn('I changed my mind.', sent)
                 schema = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'read_memory')
                 self.assertIn('memory_id', schema['parameters']['required'])
+                self.assertIn('bucket_id', schema['description'])
                 key = re.search(r'\[bucket_id:([^\]]+)\][^\n]*\(excerpt: read_memory\)', sent)[1]
                 return _tool_message(('detail', 'read_memory', {'memory_id': key})), 100, 10, 0
             self.assertIn('I changed my mind.', sent)
