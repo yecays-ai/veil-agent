@@ -400,7 +400,7 @@ class AutonomyController:
 
     def _natural_wait(self, reference, mean):
         rng = random.Random(f'{reference.isoformat()}|{mean:.1f}')
-        return rng.gammavariate(3, mean / 3)
+        return rng.gammavariate(3, 1 / 3) * mean
 
     def _periodic_next_wake(self, state):
         try:
