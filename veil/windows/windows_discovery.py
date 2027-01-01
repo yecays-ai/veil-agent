@@ -3,6 +3,7 @@ import logging
 import ntpath
 import os
 import re
+import tomllib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from xml.etree import ElementTree
@@ -49,21 +50,17 @@ DISALLOWED_NAME_PATTERNS = re.compile(
 DANGEROUS_ARGUMENTS_PATTERN = re.compile(
     r'[;&|><`\$\n\r]|\.(?:bat|cmd|vbs|ps1|sh|js|exe|scr|msi|reg)\b|(?:-enc|-encodedcommand|-command|/c|/k|-c|-e)\b', re.I)
 UNTRUSTED_PATH_PATTERN = re.compile(r'[\\/](?:temp|tmp|downloads|desktop|documents|recent|appdata[\\/]local[\\/]temp)\b', re.I)
-FILE_DIALOG_TITLE_PATTERN = re.compile(
-    r'(?:#32770|save as|open file|\bopen\b|另存为|打开文件|\b打开\b|选择文件|export\b|import\b|导出|导入|browse\b|浏览)', re.I)
-FILE_DIALOG_CONTROL_PATTERN = re.compile(
-    r'(?:filedialog|fileopendialog|filesavedialog|save as|open file|\bopen\b|另存为|打开文件|\b打开\b|浏览\b|browse\b|选择文件|export\b|import\b)', re.I)
 _RISKY_CONTROL = re.compile(
     r'(?<![a-z])(?:delete|remove|uninstall|install|buy|(?:confirm|place|submit) (?:the )?order|'
     r'subscribe|save|send|submit|post|publish|sign in|log in|share|upload|e-?mail)(?![a-z])'
-    r'|确认订单|删除|卸载|安装|购买|保存|另存为|发送|提交|发布|发表|登录|下单|分享|上传', re.I)
+    r'|确认订单|删除|卸载|安装|购买|保存|另存为|发送|提交|发布|发表|登录|下单|分享|上传|开通', re.I)
 ACTION_CONTEXT_PATTERN = re.compile(
     r'(?<![a-z])(?:confirm save as|already exists|overwrite|replace it|pay|payment|checkout|purchase|transfer|non-?refundable|cannot be undone)(?![a-z])'
     r'|确认另存为|已存在|覆盖|支付|付款|结账|转账|不可撤销|不可退款|[¥￥$€£]\s*\d|\d\s*元'
     r'|\b(?:amount due|order total|total price|total cost)\b', re.I)
 _RISKY_ACTIONS = frozenset({'invoke', 'toggle', 'select'})
 GENERIC_CONFIRMATION_PATTERN = re.compile(r'^(?:ok|yes|confirm|确认|确定|是|apply|应用|continue|继续)(?:\s*\(&?[a-z]\))?$', re.I)
-UNSAFE_TEXT_INPUT_PATTERN = re.compile(r'(?<![a-z])(?:path|file|cmd|command|url|address|location)(?![a-z])|路径|文件|命令|地址|位置', re.I)
+UNSAFE_TEXT_INPUT_PATTERN = re.compile(r'(?<![a-z])(?:cmd|command)(?![a-z])|命令', re.I)
 _DIALOG_TITLE_RE = re.compile(r'(?i)(?:dialog|confirm|save|replace|delete|overwrite|warning|alert|确认|保存|替换|删除|覆盖|警告|提示|对话框)')
 _DIALOG_ANCESTOR_RE = re.compile(r'(?i)(?:dialog|messagebox|confirm|warning|alert|提示|确认|警告|对话框)')
 _INSTALLER_PATH_RE = re.compile(r'[\\/](?:unins\d*|setup|installer)[^\\/]*\.exe$')
@@ -270,9 +267,32 @@ class WindowsAppDiscoveryBackend:
 class WindowsAppDiscovery:
     """Scans and validates Windows desktop applications into safe, tiered capability records."""
 
-    def __init__(self, backend: Optional[WindowsAppDiscoveryBackend] = None, *, allow_browsers=False):
+    def __init__(self, backend: Optional[WindowsAppDiscoveryBackend] = None, *, allow_browsers=False, apps_path=None):
         self.backend = backend or WindowsAppDiscoveryBackend()
         self.allow_browsers = allow_browsers is True
+        self.apps_path = apps_path
+
+    def configured_candidates(self):
+        if self.apps_path is None:
+            return
+        try:
+            apps = tomllib.loads(self.apps_path.read_text(encoding='utf-8')).get('applications', {})
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as exc:
+            _LOG.warning('Could not read configured app paths (%s)', type(exc).__name__)
+            return
+        if not isinstance(apps, dict):
+            return
+        for app_id, row in apps.items():
+            if not APP_ID.fullmatch(app_id) or not isinstance(row, dict):
+                continue
+            if not isinstance(path := row.get('launch_path'), str):
+                continue
+            target = ntpath.expandvars(path.strip())
+            if ntpath.isabs(target) and '%' not in target:
+                label = row.get('label')
+                yield {'name': label if isinstance(label, str) else app_id, 'target': target, 'app_id': app_id}
 
     def discover_raw_candidates(self) -> List[Dict[str, Any]]:
         candidates = list(self.backend.read_packaged_apps())
@@ -338,7 +358,7 @@ class WindowsAppDiscovery:
         seen_ids: Set[str] = set()
         prog_files = _norm(os.environ.get('ProgramFiles', r'C:\Program Files'))
         results: List[Dict[str, Any]] = []
-        for cand in self.discover_raw_candidates():
+        for cand in [*self.configured_candidates(), *self.discover_raw_candidates()]:
             target = cand.get('target', '').strip()
             norm_target = _norm(target)
             if norm_target in seen_targets:
@@ -348,7 +368,7 @@ class WindowsAppDiscovery:
                 continue
             seen_targets.add(norm_target)
             clean_name = (cand.get('name') or os.path.splitext(ntpath.basename(target))[0]).strip()
-            base_slug = app_id = _slugify(clean_name, fallback_exe=target)
+            base_slug = app_id = cand.get('app_id') or _slugify(clean_name, fallback_exe=target)
             counter = 2
             while app_id in seen_ids:
                 app_id = f'{base_slug[:28]}_{counter}'
@@ -380,19 +400,13 @@ class WindowsAppDiscovery:
                 'launch_args': (cand.get('args') or None) if caps['can_interact'] else None,
                 'process_paths': tuple(process_paths),
                 **({'activation_id': activation_id} if activation_id else {}),
-                'discovered': True, **caps,
+                **caps,
             })
         return results
 
 
 def _combined_text(metadata: Dict[str, Any]) -> str:
     return f"{metadata.get('name') or ''} {metadata.get('automation_id') or ''} {' '.join(metadata.get('ancestor_labels', ()))}"
-
-
-def is_file_dialog_control(metadata: Dict[str, Any], window: Optional[Dict[str, Any]] = None) -> bool:
-    if window and (window.get('class_name') == '#32770' or FILE_DIALOG_TITLE_PATTERN.search(window.get('title') or '')):
-        return True
-    return bool(FILE_DIALOG_CONTROL_PATTERN.search(_combined_text(metadata)))
 
 
 def is_ambiguous_confirmation(metadata: Dict[str, Any], window: Optional[Dict[str, Any]] = None) -> bool:
@@ -420,13 +434,16 @@ def needs_approval(action, meta, window):
     if action == 'invoke' and re.fullmatch(r'(?:取消|cancel)(?:\s*\(&?[a-z]\))?', name, re.I):
         return False
     context = (*meta.get('ancestor_labels', ()), *meta.get('details', ()), window.get('title') or '')
-    broad = action == 'canvas' or GENERIC_CONFIRMATION_PATTERN.fullmatch(name) or not re.search(r'\w', name)
-    match = _RISKY_CONTROL.search if broad else _RISKY_CONTROL.fullmatch
     own = (name, meta.get('automation_id'), meta.get('help_text'))
-    return bool(any(ACTION_CONTEXT_PATTERN.search(value) for value in (*own, *context) if value)
-                or any(_RISKY_CONTROL.search(value) for value in own if value)
-                or any(match(label.strip()) for label in context)
-                or is_file_dialog_control(meta, window) or is_ambiguous_confirmation(meta, window))
+    if any(ACTION_CONTEXT_PATTERN.search(value) or _RISKY_CONTROL.search(value) for value in own if value):
+        return True
+    confirmation = GENERIC_CONFIRMATION_PATTERN.fullmatch(name) or not re.search(r'\w', name)
+    if confirmation:
+        return is_ambiguous_confirmation(meta, window) or any(
+            ACTION_CONTEXT_PATTERN.search(label) or _RISKY_CONTROL.search(label) for label in context)
+    return action == 'canvas' and any(
+        ACTION_CONTEXT_PATTERN.search(label) or _RISKY_CONTROL.search(label)
+        for label in (*meta.get('ancestor_labels', ()), window.get('title') or ''))
 
 
 def approval_control_label(meta, window):

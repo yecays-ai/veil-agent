@@ -405,12 +405,16 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             raise InteractionUncertain('The window did not leave the minimized state.')
         raise ObservationError('Unsupported window action.')
 
+    def frame_geometry(self, window, frame_id):
+        geometry = self._visual_geometry(window)
+        if self._visual_frame_id(window, geometry) != frame_id:
+            raise ObservationError('The observed window moved, resized, or changed scale; observe it again.')
+        return geometry
+
     def visual_click_target(self, selected, frame_id, point, stopped):
         current = self._revalidate(selected, stopped)
         self._check_default_desktop()
-        geometry = self._visual_geometry(current)
-        if self._visual_frame_id(current, geometry) != frame_id:
-            raise ObservationError('The observed window moved, resized, or changed scale; observe it again.')
+        geometry = self.frame_geometry(current, frame_id)
         if not safe_window_capture(self.read_controls(current, stopped)):
             raise ObservationError('The selected window now has protected or incomplete controls.')
         (left, top, right, bottom), (cl, ct, cr, cb), _ = geometry
@@ -462,7 +466,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 if bounds and bounds.left < bounds.right and bounds.top < bounds.bottom:
                     rect = (bounds.left, bounds.top, bounds.right, bounds.bottom)
             return {'name': name, 'help_text': help_text, 'automation_id': auto_id, 'type': kind, 'parent_type': parent_type,
-                    **({'patterns': _control_patterns(element)} if canvas else {}),
                     'ancestor_labels': tuple(labels), 'details': details, 'control_rect': rect,
                     'runtime_id': _safe_attr(lambda: tuple(element.GetRuntimeId() or ()), ())}
 
@@ -477,7 +480,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         with self._physical_desktop_coordinates():
             hit = win32gui.WindowFromPoint(point)
             if (not hit or win32gui.GetAncestor(hit, 2) != current['handle']
-                    or win32gui.GetClassName(hit) == '#32770'
                     or win32process.GetWindowThreadProcessId(hit)[1] != current['pid']):
                 raise ObservationError('Another window owns the selected point.')
         return current
@@ -566,17 +568,12 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             meta['window'] = (selected.get('class_name'), selected.get('title'))
             return meta
 
-    def apply_canvas_action(self, selected, action, paths, stopped, input_monitor, snapshot, *, targets):
+    def apply_canvas_action(self, selected, action, paths, stopped, input_monitor, snapshot, *, targets, frame_id):
         current = self._revalidate(selected, stopped)
         self._check_default_desktop()
         api, hwnd = self._window_api(), current['handle']
-        if not api.IsWindow(hwnd):
-            raise ObservationError('The selected window closed before the action.')
-        if self._foreground_window() != hwnd:
-            self.manage_window(current, 'activate', stopped, input_monitor, snapshot)
-        with self._physical_desktop_coordinates():
-            _, _, cw, ch = api.GetClientRect(hwnd)
-            ox, oy = api.ClientToScreen(hwnd, (0, 0))
+        _, (ox, oy, right, bottom), _ = self.frame_geometry(current, frame_id)
+        cw, ch = right - ox, bottom - oy
         if cw < 10 or ch < 10:
             raise ObservationError('The target window has no valid client drawing area.')
 
@@ -625,7 +622,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                         if len(points) == 1:
                             time.sleep(0.02)
                         for p1, p2 in zip(points, points[1:]):
-                            steps = max(2 if action == 'drag' else 1, int(math.dist(p1, p2) / 8))
+                            steps = _canvas_steps(action, p1, p2)
                             for i in range(1, steps + 1):
                                 move(ox + int(p1[0] + (p2[0] - p1[0]) * i / steps),
                                      oy + int(p1[1] + (p2[1] - p1[1]) * i / steps))
@@ -663,7 +660,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         self._cancelled(stopped)
         self._require_unchanged_input(input_monitor, snapshot)
         try:
-            if app.get('discovered') and (activation_id := app.get('activation_id')):
+            if activation_id := app.get('activation_id'):
                 return os.startfile('shell:AppsFolder\\' + activation_id)
             args = [launch_path]
             if app.get('launch_args'):
@@ -706,9 +703,13 @@ def _locked_lab_directories(lab, parent):
                 handle.Close()
 
 
+def _canvas_steps(action, start, end):
+    return max(2 if action == 'drag' else 1, int(math.dist(start, end) / 8))
+
+
 def _drawing_surface(window, meta, path):
-    if (not meta.get('control_rect') or meta.get('patterns') != [] or not meta.get('type')
-            or meta['type'].endswith(('ButtonControl', 'MenuItemControl', 'LinkControl', 'CheckBoxControl'))
+    if (not meta.get('control_rect')
+            or meta.get('type') not in ('PaneControl', 'CustomControl', 'ImageControl', 'GroupControl', 'DocumentControl')
             or needs_approval('canvas', meta, window)):
         return False
     left, top, right, bottom = meta['control_rect']
@@ -739,6 +740,9 @@ def canvas_action(tools, args, should_stop, summary, approval):
         return WindowsToolResult('The autonomous activity is paused; no canvas action was started.', activity_detail=f'{summary} 自主活动暂停；未操作。'), '中断'
     if action == 'save_to_lab':
         return save_canvas(tools, target, args, should_stop, summary)
+    frame_id = args.get('frame_id')
+    if not isinstance(frame_id, str) or not frame_id:
+        return WindowsToolResult('Canvas input requires frame_id from a fresh screenshot.'), '被拒绝'
     if action == 'stroke':
         paths = args.get('strokes') or [args.get('points') or args.get('path')]
         if not isinstance(paths, list) or any(not isinstance(p, list) or len(p) < 2 for p in paths):
@@ -754,6 +758,7 @@ def canvas_action(tools, args, should_stop, summary, approval):
 
     def inspect(stop):
         window, app = target(stop)
+        tools.backend.frame_geometry(window, frame_id)
         hits = []
         for path in paths:
             meta = tools.backend.canvas_target(window, path[0], stop)
@@ -771,7 +776,7 @@ def canvas_action(tools, args, should_stop, summary, approval):
         if _drawing_surface(selected, meta, path):
             continue
         scope = {'op': 'windows_canvas', 'app_id': app_id, 'window_id': window_id, 'action': action,
-                 'index': index, 'path': path, 'target': meta}
+                 'index': index, 'frame_id': frame_id, 'path': path, 'target': meta}
         label = approval_control_label(meta, selected)
         description = f'{app["label"]} {label} {action} 第 {index}/{len(paths)} 笔，起点 {path[0]}，终点 {path[-1]}'
         grant = approvals.ask_now(approval, kind='action', summary=description, scope=scope,
@@ -788,21 +793,19 @@ def canvas_action(tools, args, should_stop, summary, approval):
                 raise ObservationError('Canvas target changed during approval. Observe the window again.')
         else:
             cur, _ = target(stop)
-        if any(cur.get(k) != selected.get(k) for k in ('title', 'class_name', 'process_path')):
-            raise ObservationError('Canvas window changed. Observe the window again.')
 
         def draw(inner_stop, snap):
             for grant, scope in grants:
                 approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=inner_stop)
-            return tools.backend.apply_canvas_action(cur, action, paths, inner_stop, tools.input_monitor, snap, targets=targets)
+            return tools.backend.apply_canvas_action(
+                cur, action, paths, inner_stop, tools.input_monitor, snap, targets=targets, frame_id=frame_id)
         res, _ = tools._run_action_with_input_guard(draw, stop, approved=bool(grants))
         return tools._success({'app_id': app['app_id'], 'window_id': cur['id'], 'action': action,
                                'dispatch_confirmed': True, 'outcome_verified': False, 'result': res},
                               f'画布输入已派发（{action}），应用结果尚未核实。', f'{app["label"]} 画布输入 {action} 已派发。')
 
-    # Drawing has intentional per-step pauses; keep lookup deadlines short and the operation bounded.
-    distance = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for path in paths for a, b in zip(path, path[1:]))
-    timeout = max(tools.timeout_seconds, min(120, 2 + len(paths) + sum(map(len, paths)) / 40 + min(distance, 60000) / 500))
+    steps = sum(_canvas_steps(action, a, b) for path in paths for a, b in zip(path, path[1:]))
+    timeout = tools.timeout_seconds + len(paths) + steps * 0.016
     return tools._run(do_canvas, summary, should_stop, timeout=timeout, side_effect=True)
 
 

@@ -111,10 +111,15 @@ class FakeInteractionBackend:
         self.actions.append((action, None))
         return {'confirmed': True, 'verification': 'fake_window_state'}
 
+    def frame_geometry(self, _selected, frame_id):
+        if frame_id != 'b' * 24:
+            raise ObservationError('The observed window changed; observe it again.')
+        return (0, 0, 800, 600), (0, 0, 800, 600), 96
+
     def canvas_target(self, _selected, _point, _stopped):
         return {}
 
-    def apply_canvas_action(self, _selected, action, paths, _stopped, _monitor, _input_snapshot, *, targets):
+    def apply_canvas_action(self, _selected, action, paths, _stopped, _monitor, _input_snapshot, *, targets, frame_id):
         self.actions.append((action, paths))
         if self.on_action:
             self.on_action()

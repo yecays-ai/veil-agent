@@ -100,7 +100,7 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
     local_tool('poke_canvas',
             'Active canvas only. Click at (x,y), drag to (to_x,to_y), draw points [[x,y],...] '
             'or strokes [[[x,y],...],...], or save PNG to lab_path. Client bounds checked. '
-            'For image pixels subtract left, top of screenshot_frame.client_rect [left, top, right, bottom]. '
+            'For click/drag/stroke pass screenshot_frame.frame_id and subtract client_rect left,top from image pixels. '
             'User mouse or keyboard input stops drawing.',
             {'app_id': {'type': 'string', 'description': 'Exact app_id from eye_window or scout_desktop.'},
              'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
@@ -111,6 +111,7 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
              'to_y': {'type': 'integer', 'description': 'Ending Y pixel for drag inside window client bounds.'},
              'points': _STROKE,
              'strokes': {'type': 'array', 'items': _STROKE},
+             'frame_id': {'type': 'string', 'description': 'Required for input: exact frame_id from a fresh screenshot.'},
              'lab_path': {'type': 'string', 'description': 'Destination relative path in Lab for save_to_lab (e.g. drawings/sun.png).'}},
             ('app_id', 'window_id', 'action')),
     local_tool('tidy_icons',
@@ -146,7 +147,8 @@ class WindowsInteractionTools:
         self.enabled = enabled is True
         self.platform_enabled = (os.name == 'nt') if platform_enabled is None else bool(platform_enabled)
         self.discovery = discovery or WindowsAppDiscovery(
-            allow_browsers=(getattr(cfg, 'web', None) or {}).get('enabled') is True)
+            allow_browsers=(getattr(cfg, 'web', None) or {}).get('enabled') is True,
+            apps_path=(getattr(cfg, 'windows_interaction', None) or {}).get('apps_path'))
         self.discovered_applications = {}
         self.backend = backend or WindowsInteractionBackend()
         self.observer = observer
@@ -364,7 +366,7 @@ class WindowsInteractionTools:
             'tidy_icons': lambda: self._desktop_icons_arrange(args, should_stop, summary),
             'open_app': lambda: self._launch(args, should_stop, summary, task_access),
             'herd_window': lambda: self._manage(args, should_stop, summary),
-            'poke_control': lambda: self._control_action(args, approval, should_stop, summary, task_access=task_access),
+            'poke_control': lambda: self._control_action(args, approval, should_stop, summary),
             'poke_canvas': lambda: canvas_action(self, args, should_stop, summary, approval),
         }
         result, state = handlers[name]()
@@ -465,7 +467,7 @@ class WindowsInteractionTools:
             app = self.get_app(app_id)
         if app is None:
             return WindowsToolResult('That app_id was not discovered; no executable was started.', activity_detail=f'{summary} 未找到该应用。'), '被拒绝'
-        if app.get('discovered') and not (app.get('can_launch') and (app.get('can_interact') or task_access)):
+        if not (app['can_launch'] and (app['can_interact'] or task_access)):
             return WindowsToolResult('This discovered application cannot be launched in the current desktop task; nothing was started.', activity_detail=f'{summary} 安全规则拒绝启动。'), '被拒绝'
 
         def op(stop):
@@ -518,7 +520,7 @@ class WindowsInteractionTools:
             candidate = self.candidate_for_window(selected)
             if not candidate or candidate['app_id'] != app_id:
                 raise ObservationError('The current window is not an eligible task application.')
-            return selected, {**candidate, 'discovered': True}
+            return selected, candidate
         app = self.get_app(app_id)
         if not app or not app.get('can_interact', True):
             raise ValueError('This app or action is not authorized.')
@@ -550,12 +552,12 @@ class WindowsInteractionTools:
     @staticmethod
     def _control_refusal(meta, action):
         if action == 'set_text' and is_unsafe_text_input(meta):
-            return 'Text input on path, command or address fields was refused.', '危险文本输入被程序拒绝。'
+            return 'Text input on command fields was refused.', '危险文本输入被程序拒绝。'
         if _BLOCKED_CONTROL.search(' '.join((meta.get('name', ''), meta.get('automation_id', ''), meta.get('help_text', ''), *meta.get('ancestor_labels', ())))):
             return 'This control can request administrator access. The action is blocked.', '高风险动作被程序拒绝。'
         return None
 
-    def _visual_action(self, args, approval, should_stop, summary, *, task_access):
+    def _visual_action(self, args, approval, should_stop, summary):
         app_id, window_id, action = (args.get(k) for k in ('app_id', 'window_id', 'action'))
         frame_id, x, y, observe = (args.get(k) for k in ('frame_id', 'x', 'y', 'observe'))
         scrolling = action == 'visual_scroll'
@@ -569,8 +571,8 @@ class WindowsInteractionTools:
                 or any(type(v) is not int or v < 0 for v in (x, y))
                 or type(steps) is not int or (scrolling and (not steps or abs(steps) > 3))):
             return WindowsToolResult('For visual input use app_id, window_id, action, fresh frame_id and original image pixels x,y. Use steps only for visual_scroll; do not send control_id or text.'), '被拒绝'
-        if not task_access:
-            return WindowsToolResult('Visual input requires an active authorized desktop task.'), '被拒绝'
+        if current_subagent_id():
+            return WindowsToolResult('Visual input is available to the main character.'), '被拒绝'
         task_app = not self.get_app(app_id)
 
         def classify(selected, meta):
@@ -638,10 +640,10 @@ class WindowsInteractionTools:
 
         return self._run_observed(op, summary, should_stop, observe, task_app=task_app)
 
-    def _control_action(self, args, approval, should_stop, summary, *, task_access=False):
+    def _control_action(self, args, approval, should_stop, summary):
         action, observe = args.get('action'), args.get('observe')
         if action in ('visual_click', 'visual_double_click', 'visual_scroll'):
-            return self._visual_action(args, approval, should_stop, summary, task_access=task_access)
+            return self._visual_action(args, approval, should_stop, summary)
         if (set(args) - {'app_id', 'window_id', 'control_id', 'action', 'text', 'observe'}
                 or not {'app_id', 'window_id', 'control_id', 'action'}.issubset(args)
                 or (observe is not None and observe not in OBSERVATION_MODES)

@@ -222,9 +222,16 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
         idle_seconds = positive_int(windows_interaction.get('idle_seconds', 3))
         if not 1 <= idle_seconds <= 30:
             raise ValueError('windows_interaction.idle_seconds must be from 1 to 30')
+        apps_file = windows_interaction.get('apps_file', 'windows-apps.toml')
+        character_root = (Path(root) / 'characters' / character_id).resolve()
+        if isinstance(apps_file, str) and Path(apps_file).name == apps_file and apps_file.endswith('.toml'):
+            apps_path = (character_root / apps_file).resolve()
+        else:
+            apps_path = None
         windows_interaction = {
             'enabled': enabled,
             'idle_seconds': idle_seconds,
+            'apps_path': apps_path if apps_path and apps_path.is_relative_to(character_root) else None,
         }
     screen_pop = cfg.get('screen_pop')
     if screen_pop is not None:

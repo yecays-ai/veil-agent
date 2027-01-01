@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { connect, validRoot, readEndpoint, availableRoles, waitForEndpointRemoval } = require('./backend.cjs');
+const { allowedDetachedRequest } = require('./api-allowlist.cjs');
 const { createScreenPopHost } = require('./screen-pop-host.cjs');
 const { createVoiceWake } = require('./voice-wake.cjs');
 
@@ -319,7 +320,8 @@ ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
   try {
     const token = new URL(endpoint.url).searchParams.get('t');
     const url = new URL(pathname, endpoint.origin);
-    if (url.origin !== endpoint.origin || !url.pathname.startsWith('/api/'))
+    if (url.origin !== endpoint.origin || !url.pathname.startsWith('/api/')
+        || !allowedDetachedRequest(detachedViewFromEvent(event), url, body))
       return { ok: false, status: 403, data: { error: '请求未允许。' } };
     const response = await fetch(url.href, {
       method: body ? 'POST' : 'GET', redirect: 'error',

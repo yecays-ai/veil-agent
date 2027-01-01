@@ -44,7 +44,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         discovery = Mock()
         discovery.discover_applications.return_value = list(discovery_items)
         apps = {'notepad': {'app_id': 'notepad', 'label': 'Notepad', 'launch_path': NOTEPAD_PATH,
-                            'process_paths': (NOTEPAD_PATH.lower(),), 'actions': frozenset({'activate', 'minimize', 'restore', 'invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text'})}}
+                            'process_paths': (NOTEPAD_PATH.lower(),), 'can_launch': True, 'can_interact': True, 'can_observe': True}}
         tools = WindowsInteractionTools(True, backend=backend, platform_enabled=True,
                                         input_monitor=FakeInputMonitor(), discovery=discovery, observer=observer)
         tools.discovered_applications.update(apps)
@@ -203,7 +203,6 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         from contextlib import ExitStack
         from dataclasses import replace
 
-        from veil.tools.host_turn import HostWork, execution_task, host_work_scope
         from veil.tools.tools_agent import open_tool_services
         from veil.windows.windows_observer import WindowsToolResult
 
@@ -213,19 +212,26 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             (root / 'characters/test').mkdir(parents=True)
             cfg = write_chat_character(
                 root, input_tokens=32768, persona='Persona',
-                config='[windows_observation]\nenabled = true\n[windows_interaction]\nenabled = true',
+                config='[windows_observation]\nenabled = true\n[windows_interaction]\nenabled = true\napps_file = "legacy.toml"',
             )
-            cfg = replace(cfg, tools={'enabled': True, 'max_steps': 5})
+            (root / 'characters/test/legacy.toml').write_text(
+                f"[applications.local_editor]\nlabel = 'Local Editor'\nlaunch_path = '{NOTEPAD_PATH}'\n", encoding='utf-8')
+            cfg = replace(cfg, tools={'enabled': True, 'max_steps': 8})
             store, files = Store(root / 'data'), FilesystemTools(root, cfg, Store(root / 'data'))
             backend = FakeInteractionBackend()
-            backend.windows[0].update(foreground=False, state='visible')
+            window = backend.windows.pop()
             backend.read_controls = lambda _sel, _stop: [{'control_id': CONTROL_ID, 'type': 'PaneControl', 'name': 'Mini'}]
-            backend.manage_window = lambda *_a: (backend.windows[0].update(foreground=True, state='visible, foreground'),
-                                                 {'confirmed': True, 'verification': 'foreground_window'})[1]
+
+            def launch(app, *_):
+                self.assertEqual(app['launch_path'], NOTEPAD_PATH)
+                backend.windows.append(window)
+
+            backend.start_application = Mock(side_effect=launch)
+            backend.canvas_target = lambda *_: {'name': 'Canvas', 'type': 'PaneControl', 'control_rect': (0, 0, 100, 50)}
 
             def capture(sel, _stop):
                 img = WindowsToolResult(png)
-                img.screenshot_frame = {'width': 100, 'height': 50, 'frame_id': 'b' * 24}
+                img.screenshot_frame = {'width': 100, 'height': 50, 'frame_id': 'b' * 24, 'client_rect': [5, 6, 95, 48]}
                 return img
 
             backend.capture_window = capture
@@ -240,34 +246,56 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                  patch('veil.tools.tools_agent.WindowsInteractionBackend', return_value=backend), \
                  patch('veil.windows.windows_interaction.DesktopInputMonitor', return_value=FakeInputMonitor()):
                 directory, windows, interaction, _ = open_tool_services(stack, files, None, None, None)
-            interaction.discovery.discover_raw_candidates = lambda: [
-                {'name': 'Notepad', 'target': NOTEPAD_PATH, 'args': '', 'source': 'system32'}]
+            interaction.discovery.discover_raw_candidates = lambda: []
             interaction.discovery.backend.file_exists = lambda path: path == NOTEPAD_PATH
             interaction.discovery.backend.resolve_executable = lambda path: path
             seen = []
 
             def model(messages, **kwargs):
                 seen.append(list(messages))
-                if len(seen) == 1:
-                    return tool_response([_call('open_app', {'app_id': 'notepad', 'observe': 'force'}, 'c1')]), 100, 20, 0, 'stop'
-                if len(seen) == 2:
-                    tool_text = next(m['content'] for m in messages if m.get('role') == 'tool')
-                    data = json.loads(tool_text[tool_text.index('{'):tool_text.rindex('}') + 1])
-                    fid = data['observation']['screenshot_frame']['frame_id']
-                    return tool_response([_call('poke_control', {
-                        'app_id': 'notepad', 'window_id': data['window_id'], 'action': 'visual_click',
-                        'frame_id': fid, 'x': 10, 'y': 10,
-                    }, 'c2')]), 120, 20, 0, 'stop'
-                tool_texts = [m['content'] for m in messages if m.get('role') == 'tool']
-                self.assertIn('Playing - Notepad', tool_texts[-1])
-                return _text_message('Done.'), 130, 10, 0, 'stop'
+                available = {spec['function']['name'] for spec in kwargs['tools']}
+                receipts = [m['content'] for m in messages if m.get('role') == 'tool']
+                frame = {}
+                if receipts and '{' in receipts[-1]:
+                    text = receipts[-1]
+                    frame = json.loads(text[text.index('{'):text.rindex('}') + 1])
+                turn = len(seen)
+                if turn == 1:
+                    name, args = 'scout_desktop', {'view': 'apps'}
+                elif turn == 2:
+                    name, args = 'open_app', {'app_id': frame['applications'][0]['app_id'], 'observe': 'force'}
+                elif turn in (3, 4):
+                    screenshot = frame['observation']['screenshot_frame']
+                    args = {key: frame[key] for key in ('app_id', 'window_id')}
+                    args['frame_id'] = screenshot['frame_id']
+                    if turn == 3:
+                        name = 'poke_control'
+                        args.update(action='visual_click', x=10, y=10, observe='force')
+                    else:
+                        self.assertIn('Playing - Notepad', receipts[-1])
+                        left, top, *_ = screenshot['client_rect']
+                        name = 'poke_canvas'
+                        args.update(action='stroke', points=[[10-left, 10-top], [20-left, 20-top]])
+                elif turn == 5:
+                    self.assertTrue(frame['dispatch_confirmed'])
+                    self.assertFalse(frame['outcome_verified'])
+                    name = 'poke_canvas'
+                    args = {key: frame[key] for key in ('app_id', 'window_id')}
+                    args.update(action='save_to_lab', lab_path='drawing.png')
+                else:
+                    self.assertIn('drawing.png', receipts[-1])
+                    return _text_message('Done.'), 130, 10, 0, 'stop'
+                self.assertIn(name, available)
+                return tool_response([_call(name, args, f'c{turn}')]), 120, 20, 0, 'stop'
 
             chat = Chat(cfg, store, Budget(store), model, tools=directory, files=files, output=lambda _: None)
             self.addCleanup(chat.mcp_services.close)
-            with execution_task('e2e-task'), host_work_scope(HostWork('test', 'play')):
-                self.assertEqual(chat.send('Play in Notepad'), 'Done.')
-            self.assertEqual(len(seen), 3)
-            images = [p['image_url']['url'] for m in seen[1] if m.get('role') == 'user' and isinstance(m.get('content'), list)
+            self.assertEqual(chat.send('Open the local editor, click Play, draw and save a picture'), 'Done.')
+            self.assertEqual(len(seen), 6)
+            backend.start_application.assert_called_once()
+            self.assertEqual(backend.actions, [('stroke', [[[5, 4], [15, 14]]])])
+            self.assertTrue((files.lab / 'drawing.png').read_bytes().startswith(b'\x89PNG'))
+            images = [p['image_url']['url'] for m in seen[2] if m.get('role') == 'user' and isinstance(m.get('content'), list)
                       for p in m['content'] if p.get('type') == 'image_url']
             self.assertEqual(images, [png])
             self.assertNotIn(png, str(store.read('test/tools.jsonl')))

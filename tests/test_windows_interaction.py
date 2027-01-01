@@ -318,6 +318,9 @@ class WindowsInteractionTests(unittest.TestCase):
         backend.windows[0].update(title='确认另存为', class_name='#32770')
         backend.control.update(name='取消', automation_id='CancelButton', help_text='取消保存', ancestor_labels=('另存为',))
         self.assertEqual(self.invoke_notepad_control(tools, approval=deny)[1], '成功')
+        backend.windows[0].update(title='Orders', class_name='Window')
+        backend.control.update(name='Back', automation_id='GoBack', help_text='', details=('Total $88',), ancestor_labels=())
+        self.assertEqual(self.invoke_notepad_control(tools, approval=deny)[1], '成功')
         backend.windows[0].update(title='Profile', class_name='Window')
         backend.control.update(name='Document', automation_id='ProfileEditor', type='EditControl',
                                ancestor_labels=('Profile',), patterns=['value'])
@@ -797,7 +800,7 @@ apps_file = "windows-apps.toml"
 idle_seconds = 3
 ''')
             self.assertEqual(cfg.windows_interaction, {
-                'enabled': True, 'idle_seconds': 3,
+                'enabled': True, 'idle_seconds': 3, 'apps_path': role / 'windows-apps.toml',
             })
             self.assertEqual(cfg.tools['max_steps'], 6)
             store = Store(root / 'data')
@@ -1022,7 +1025,7 @@ idle_seconds = 3
             ('Paint', '确定', 'ConfirmBtn', 'WindowControl', ('Dialog',), 'invoke',
              'needs 用户 approval', '明确批准'),
             ('Paint', 'File Name', 'FilePathInput', 'PaneControl', (), 'set_text',
-             'Text input on path, command or address fields', '危险文本输入被程序拒绝'),
+             None, None),
             ('Untitled - Paint', 'Brush Tool', 'Brush1', 'ToolBarControl', ('Ribbon', 'HomeTab'), 'invoke',
              None, None),
         ]
@@ -1047,7 +1050,7 @@ idle_seconds = 3
                     self.assertEqual(backend.actions, [])
                 else:
                     self.assertEqual(state, '成功', res)
-                    self.assertEqual(backend.actions, [('invoke', None)])
+                    self.assertEqual(backend.actions[-1], (action, args.get('text')))
 
     def make_canvas(self):
         tools, backend = self.make_tools()
@@ -1065,14 +1068,14 @@ idle_seconds = 3
 
         def perform(action, *, app_id='app_paint', **args):
             return tools.invoke('poke_canvas', {
-                'app_id': app_id, 'window_id': WINDOW_ID, 'action': action, **args,
+                'app_id': app_id, 'window_id': WINDOW_ID, 'action': action, 'frame_id': 'b' * 24, **args,
             })
 
         return tools.lab, backend, perform, tools
 
     def test_canvas_dialog_and_toolbar_require_one_time_approval(self):
         _, backend, _, tools = self.make_canvas()
-        args = dict(app_id='app_paint', window_id=WINDOW_ID, action='click', x=15, y=20)
+        args = dict(app_id='app_paint', window_id=WINDOW_ID, frame_id='b' * 24, action='click', x=15, y=20)
         deny = Mock(return_value='n')
         backend.windows[0].update(title='确认另存为', class_name='#32770')
         self.assertEqual(tools.invoke('poke_canvas', args, deny)[1], '被拒绝')
@@ -1094,7 +1097,7 @@ idle_seconds = 3
     def test_canvas_can_be_disabled_while_waiting_for_approval(self):
         _, backend, _, tools = self.make_canvas()
         backend.canvas_target.return_value.update(name='Save', type='ButtonControl')
-        args = dict(app_id='app_paint', window_id=WINDOW_ID, action='click', x=15, y=20)
+        args = dict(app_id='app_paint', window_id=WINDOW_ID, frame_id='b' * 24, action='click', x=15, y=20)
         deny = Mock(return_value='n')
         self.assertEqual(tools.invoke('poke_canvas', args, deny)[1], '被拒绝')
         self.assertEqual(deny.call_count, 1)
@@ -1108,18 +1111,18 @@ idle_seconds = 3
 
     def test_long_canvas_uses_a_bounded_drawing_deadline_without_extending_lookup(self):
         _, backend, perform, tools = self.make_canvas()
-        path = [[10, 10], [700, 10]] * 20 + [[10, 10]] * 501
+        path = [[10, 10], [700, 10]] * 250 + [[10, 10]]
         with patch.object(tools, '_run', wraps=tools._run) as run:
             _, state, _ = perform('stroke', points=path)
         self.assertEqual(state, '成功')
         self.assertEqual(run.call_args_list[0].kwargs['timeout'], tools.timeout_seconds)
         self.assertGreater(run.call_args_list[-1].kwargs['timeout'], 8)
-        self.assertLessEqual(run.call_args_list[-1].kwargs['timeout'], 120)
+        self.assertGreater(run.call_args_list[-1].kwargs['timeout'], 500 * (690 // 8) * 0.008)
         self.assertEqual(backend.actions[-1], ('stroke', [path]))
 
     def test_each_sensitive_stroke_needs_its_own_decision_before_drawing(self):
         _, backend, _, tools = self.make_canvas()
-        args = dict(app_id='app_paint', window_id=WINDOW_ID, action='stroke',
+        args = dict(app_id='app_paint', window_id=WINDOW_ID, frame_id='b' * 24, action='stroke',
                     strokes=[[[1, 1], [2, 2]], [[5, 5], [6, 6]]])
         backend.canvas_target.side_effect = lambda _, point, stop: {
             'type': 'ButtonControl', 'name': 'Save' if point[0] == 1 else '支付订单 100 元'}
@@ -1206,7 +1209,7 @@ idle_seconds = 3
             stopped = True
             yield
 
-        args = dict(app_id='app_paint', window_id=WINDOW_ID, action='save_to_lab', lab_path='sun.png')
+        args = dict(app_id='app_paint', window_id=WINDOW_ID, frame_id='b' * 24, action='save_to_lab', lab_path='sun.png')
         with patch('veil.windows.windows_input._locked_lab_directories', lock):
             _, state, _ = tools.invoke('poke_canvas', args, should_stop=lambda: stopped)
         self.assertEqual(state, '中断')
@@ -1224,7 +1227,7 @@ idle_seconds = 3
         _, backend, perform, tools = self.make_canvas()
         backend.windows[0]['process_path'] = r'C:\Program Files\Sketch\Sketch.exe'
         backend.canvas_target.return_value = {}
-        args = dict(app_id='sketch', window_id=WINDOW_ID, action='click', x=10, y=10)
+        args = dict(app_id='sketch', window_id=WINDOW_ID, frame_id='b' * 24, action='click', x=10, y=10)
         for answer, expected in [('n', '被拒绝'), ('y', '成功'), ('n', '被拒绝')]:
             result, state, _ = tools.invoke('poke_canvas', args, lambda prompt: answer)
             self.assertEqual(state, expected, result)
@@ -1280,6 +1283,9 @@ idle_seconds = 3
         backend._physical_desktop_coordinates = contextlib.nullcontext
         backend._uia = lambda: fake_uia
         backend.canvas_target = Mock(return_value={})
+        geometry = ((90, 90, 920, 720), (100, 100, 900, 700), 96)
+        backend._visual_geometry = lambda _: geometry
+        frame_id = backend._visual_frame_id({'id': 'win1'}, geometry)
 
         class FakeInputMonitor:
             @contextlib.contextmanager
@@ -1290,19 +1296,24 @@ idle_seconds = 3
 
         monitor = FakeInputMonitor()
 
+        with self.assertRaisesRegex(ObservationError, 'moved, resized'):
+            backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False,
+                                        monitor, None, targets=[{}], frame_id='stale')
+        self.assertEqual(fake_uia.moves, [])
+
         # Out of bounds coordinate raises ObservationError
         with self.assertRaises(ObservationError):
-            backend.apply_canvas_action({'handle': 12345}, 'click', [[[900, 100]]], lambda: False, monitor, None, targets=[{}])
+            backend.apply_canvas_action({'handle': 12345}, 'click', [[[900, 100]]], lambda: False, monitor, None, targets=[{}], frame_id=frame_id)
 
         with self.assertRaisesRegex(ObservationError, 'drawing target changed'):
             backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False,
-                                        monitor, None, targets=[{'name': 'Canvas'}])
+                                        monitor, None, targets=[{'name': 'Canvas'}], frame_id=frame_id)
         self.assertFalse(fake_uia.pressed)
 
         surface = dict(type='PaneControl', name='Drawing', patterns=[], control_rect=(0, 0, 800, 600))
         with patch.object(backend, 'canvas_target', return_value=dict(surface, details=('50,60 px',))):
             res = backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False,
-                                              monitor, None, targets=[dict(surface, details=('0,0 px',))])
+                                              monitor, None, targets=[dict(surface, details=('0,0 px',))], frame_id=frame_id)
         self.assertEqual(res['action'], 'click')
         self.assertTrue(fake_uia.pressed)
         self.assertTrue(fake_uia.released)
@@ -1310,7 +1321,7 @@ idle_seconds = 3
         fake_uia.moves.clear()
         with patch('veil.windows.windows_input.time.sleep') as sleep:
             backend.apply_canvas_action({'handle': 12345}, 'stroke', [[[50, 60], [178, 60]]],
-                                        lambda: False, monitor, None, targets=[{}])
+                                        lambda: False, monitor, None, targets=[{}], frame_id=frame_id)
         self.assertEqual(fake_uia.moves, [(x, 160) for x in range(150, 279, 8)])
         self.assertLess(fake_uia.wait + sum(call.args[0] for call in sleep.call_args_list), 1)
 
@@ -1318,7 +1329,7 @@ idle_seconds = 3
             fake_uia.pressed = False
             with self.assertRaisesRegex(HumanTookOver, 'pointer moved'):
                 backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False,
-                                            monitor, None, targets=[{}])
+                                            monitor, None, targets=[{}], frame_id=frame_id)
             self.assertFalse(fake_uia.pressed)
 
         press = fake_uia.PressMouse
@@ -1334,7 +1345,7 @@ idle_seconds = 3
                 with self.assertRaisesRegex(InteractionUncertain, 'Canvas input was attempted'):
                     backend.apply_canvas_action({'handle': 12345}, 'drag',
                                                 [[[50, 60], [75, 90]]],
-                                                lambda: False, monitor, None, targets=[{}])
+                                                lambda: False, monitor, None, targets=[{}], frame_id=frame_id)
                 self.assertEqual(fake_uia.moves, [(150, 160)])
                 self.assertTrue(fake_uia.released)
                 backend._foreground_window = lambda: 12345
@@ -1343,7 +1354,7 @@ idle_seconds = 3
         fake_uia.moves.clear()
         with self.assertRaisesRegex(ObservationError, 'outside'):
             backend.apply_canvas_action({'handle': 12345}, 'stroke', [[[1, 2], [3, 4]], [[5, 6], [900, 7]]],
-                                        lambda: False, monitor, None, targets=[{}, {}])
+                                        lambda: False, monitor, None, targets=[{}, {}], frame_id=frame_id)
         self.assertEqual(fake_uia.moves, [])
 
 

@@ -18,7 +18,6 @@ from veil.windows.windows_discovery import (
     BROWSER_PROCESSES,
     PROTECTED_PROCESSES,
     SENSITIVE_WINDOW_TITLE,
-    is_file_dialog_control,
     safe_window_capture,
     sensitive_control_label,
 )
@@ -369,9 +368,8 @@ class WindowsDesktopBackend:
 
         import win32gui
         hwnd = selected['handle']
-        if (not selected.get('foreground') or selected.get('process') in BROWSER_PROCESSES
-                or is_file_dialog_control({}, selected)):
-            raise ObservationError('Visual clicks require a foreground non-browser app window, not a system dialog.')
+        if not selected.get('foreground') or selected.get('process') in BROWSER_PROCESSES:
+            raise ObservationError('Visual input requires a foreground non-browser app window.')
         rect = wt.RECT()
         dwm = ctypes.windll.dwmapi.DwmGetWindowAttribute
         dwm.argtypes, dwm.restype = (wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD), ctypes.c_long

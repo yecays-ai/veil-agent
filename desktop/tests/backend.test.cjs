@@ -305,7 +305,7 @@ test('missing Agent installation fails before invoking a launcher', async () => 
   await assert.rejects(connect('relative', () => { throw new Error('must not launch'); }), /setup.bat/);
 });
 
-test('trusted desktop pages use the backend API without a per-view route table', async () => {
+test('trusted desktop pages forward only their permitted backend operations', async () => {
   const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
   const start = source.indexOf("ipcMain.handle('chat:request'");
   const end = source.indexOf("ipcMain.handle('chat:copy-text'", start);
@@ -316,6 +316,7 @@ test('trusted desktop pages use the backend API without a per-view route table',
     URL, AbortSignal, roleSwitching: false,
     ipcMain: { handle: (_name, fn) => { handler = fn; } },
     detachedViewFromEvent: event => event.view,
+    allowedDetachedRequest: require('../api-allowlist.cjs').allowedDetachedRequest,
     fromChatPage: event => event.trusted,
     agentEndpoint: { url: 'http://127.0.0.1:1234/?t=fixture-token', origin: 'http://127.0.0.1:1234' },
     fetch: async (url, options) => {
@@ -336,10 +337,16 @@ test('trusted desktop pages use the backend API without a per-view route table',
   assert.equal(forwarded[9].options.method, 'POST');
   assert.equal(forwarded[9].options.headers['X-Token'], 'fixture-token');
   assert.equal((await handler({}, '/api/character-page')).status, 403);
+  const ledger = { trusted: true, view: 'bookkeeping' };
+  assert.equal((await handler(ledger, '/api/wallet')).status, 200);
+  for (const route of ['/api/approve', '/api/exit', '/api/memory/delete']) {
+    assert.equal((await handler(ledger, route, { fixture: true })).status, 403);
+  }
+  assert.equal((await handler({ trusted: true, view: 'peter' }, '/api/character-page?view=cognition')).status, 403);
   for (const path of ['https://example.invalid/api/', '//example.invalid/api/', '/api/../media/test'])
     assert.equal((await handler({trusted:true}, path)).status, 403);
   assert.equal((await handler({trusted:true}, '/api/diagnostics/trace?request_id=r&run_id=w&call_id=c')).status, 200);
-  assert.equal(forwarded.length, 12);
+  assert.equal(forwarded.length, 13);
 });
 
 test('a detached button opens the correct target in its own window or in the main window', () => {
@@ -380,6 +387,7 @@ test('desktop chat and composing requests carry the same authenticated origin', 
   let handle;
   vm.runInNewContext(source.slice(start,end), {ipcMain:{handle:(_name,fn)=>{handle=fn}},
     detachedViewFromEvent:()=>null,fromChatPage:()=>true,
+    allowedDetachedRequest:require('../api-allowlist.cjs').allowedDetachedRequest,
     agentEndpoint:{origin,url:origin+'/?t=fixture'},roleSwitching:false,URL,AbortSignal,
     fetch:async(_url,opts)=>{headers.push(opts.headers);return {ok:true,status:200,json:async()=>({})}}});
   for (const endpoint of ['/api/send','/api/composing']) await handle({},endpoint,{fixture:true});
