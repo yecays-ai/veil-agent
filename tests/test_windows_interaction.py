@@ -307,12 +307,13 @@ class WindowsInteractionTests(unittest.TestCase):
         tools, backend = self.make_tools()
         deny = Mock(return_value='n')
         for label, context in [('确认', '删除文件'), ('Confirm', 'Pay order 100'), ('确认', '支付订单 100 元'), ('确定', '删除文件'),
-                               ('立即支付100元', '商店'), ('Pay100', 'Shop')]:
+                               ('立即支付100元', '商店'), ('Pay100', 'Shop'),
+                               ('立即开通', '支付订单 ¥88，付款后不可撤销')]:
             backend.control.update(name=label, automation_id='confirm', type='ButtonControl',
                                    parent_type='GroupControl', ancestor_labels=(context,), patterns=['invoke'])
             self.assertEqual(self.invoke_notepad_control(tools, approval=deny)[1], '被拒绝')
             self.assertIn(label, deny.call_args.args[0])
-        self.assertEqual(deny.call_count, 6)
+        self.assertEqual(deny.call_count, 7)
         self.assertEqual(backend.actions, [])
         backend.windows[0].update(title='确认另存为', class_name='#32770')
         backend.control.update(name='取消', automation_id='CancelButton', help_text='取消保存', ancestor_labels=('另存为',))
@@ -323,7 +324,7 @@ class WindowsInteractionTests(unittest.TestCase):
         args = dict(app_id='notepad', window_id=WINDOW_ID, control_id=CONTROL_ID, action='set_text', text='Hello')
         self.assertEqual(tools.invoke('poke_control', args, deny)[1], '成功')
         self.assertEqual(backend.value, 'Hello')
-        self.assertEqual(deny.call_count, 6)
+        self.assertEqual(deny.call_count, 7)
 
     def test_live_control_help_and_dialog_title_reach_the_decision_card(self):
         from veil.windows.windows_desktop import _control_identity
@@ -349,6 +350,29 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertEqual(tools.invoke('poke_control', args, deny)[1], '被拒绝')
         self.assertIn(long_text, deny.call_args.args[0])
         self.assertEqual(deny.call_count, 5)
+        self.assertEqual(backend.actions, [])
+
+    def test_payment_amount_beside_button_is_shown_and_rechecked(self):
+        from veil.windows.windows_desktop import _control_identity
+        tools, backend = self.make_tools()
+        amount = SimpleNamespace(ControlTypeName='TextControl', Name='合计 ¥88，付款后不可撤销', IsOffscreen=False, GetChildren=list)
+        button = SimpleNamespace(ControlTypeName='ButtonControl', Name='付款', IsEnabled=True, IsOffscreen=False,
+                                 GetChildren=list, GetInvokePattern=lambda: True)
+        root = SimpleNamespace(ControlTypeName='WindowControl', Name='订单详情', GetChildren=lambda: [amount, button])
+        native = WindowsInteractionBackend()
+        native._uia = lambda: SimpleNamespace(ControlFromHandle=lambda _: root)
+        backend.inspect_control = lambda w, cid, stop: native._find_control(w, cid, stop)[1]
+        cid = _control_identity(WINDOW_ID, button, (1,), '', button.ControlTypeName, button.Name)
+
+        def approve(prompt):
+            self.assertIn(amount.Name, prompt)
+            amount.Name = '合计 ¥888，付款后不可撤销'
+            return 'y'
+
+        args = dict(app_id='notepad', window_id=WINDOW_ID, action='invoke', control_id=cid)
+        result, state, _ = tools.invoke('poke_control', args, approve)
+        self.assertEqual(state, '出错')
+        self.assertIn('control changed', result)
         self.assertEqual(backend.actions, [])
 
     def test_save_control_requires_explicit_approval(self):

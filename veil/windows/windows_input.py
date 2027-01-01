@@ -150,6 +150,11 @@ def _is_zoomed(hwnd):
     return win32gui.GetWindowPlacement(hwnd)[1] == win32con.SW_SHOWMAXIMIZED
 
 
+def _visible_details(siblings):
+    return tuple(_text(item.Name) for item in siblings
+                 if item.ControlTypeName == 'TextControl' and not item.IsOffscreen)
+
+
 class WindowsInteractionBackend(WindowsDesktopBackend):
     @staticmethod
     def _require_unchanged_input(input_monitor, snapshot):
@@ -161,10 +166,10 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         root = self._uia().ControlFromHandle(current['handle'])
         if not root:
             raise ObservationError('The selected window no longer has a UI Automation root.')
-        match, pending, count = None, [(root, (), None, ())], 0
+        match, pending, count = None, [(root, (), None, (), ())], 0
         while pending and count < MAX_SCAN_CONTROLS:
             self._cancelled(stopped)
-            control, path, parent_type, ancestors = pending.pop()
+            control, path, parent_type, ancestors, siblings = pending.pop()
             count += 1
             try:
                 kind = str(control.ControlTypeName or '')
@@ -177,7 +182,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                         raise ProtectedWindow('A protected security or credential input was detected.')
                     meta = {
                         'control_id': control_id, 'type': kind, 'name': name, 'automation_id': auto_id,
-                        'parent_type': parent_type, 'ancestor_labels': ancestors,
+                        'parent_type': parent_type, 'ancestor_labels': ancestors, 'details': _visible_details(siblings),
                         'help_text': _text(getattr(control, 'HelpText', '')),
                         'enabled': bool(control.IsEnabled), 'offscreen': bool(control.IsOffscreen),
                         'patterns': _control_patterns(control),
@@ -194,7 +199,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     labels = ancestors + ((name,) if match is None and name else ())
                     room = MAX_SCAN_CONTROLS - count - len(pending)
                     for idx in range(min(len(children), room) - 1, -1, -1):
-                        pending.append((children[idx], path + (idx,), kind, labels))
+                        pending.append((children[idx], path + (idx,), kind, labels, children))
             except (ProtectedWindow, ObservationPaused, ObservationError):
                 raise
             except Exception:
@@ -428,6 +433,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             name, auto_id = _control_labels(element)
             help_text = _text(getattr(element, 'HelpText', ''))
             parent, labels, parent_type = element.GetParentControl(), [], ''
+            details = _visible_details(parent.GetChildren()) if parent else ()
             if parent:
                 parent_type = str(parent.ControlTypeName or '')
             for _ in range(MAX_TREE_DEPTH):
@@ -445,7 +451,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     rect = (bounds.left, bounds.top, bounds.right, bounds.bottom)
             return {'name': name, 'help_text': help_text, 'automation_id': auto_id, 'type': kind, 'parent_type': parent_type,
                     **({'patterns': _control_patterns(element)} if canvas else {}),
-                    'ancestor_labels': tuple(labels), 'control_rect': rect,
+                    'ancestor_labels': tuple(labels), 'details': details, 'control_rect': rect,
                     'runtime_id': _safe_attr(lambda: tuple(element.GetRuntimeId() or ()), ())}
 
     def _check_visual_hit(self, selected, geometry, point, stopped):

@@ -176,13 +176,6 @@ class WindowsInteractionTools:
             stem = 'window_' + window['id'][2:]
         return {'app_id': stem, 'label': str(window.get('app') or window.get('process') or stem)[:60]}
 
-    def _candidate_window(self, app_id, window_id, stopped):
-        selected = next((w for w in self.backend.list_windows(stopped) if w.get('id') == window_id), None)
-        candidate = self.candidate_for_window(selected) if selected else None
-        if candidate and candidate['app_id'] == app_id:
-            return selected, candidate
-        return None, None
-
     def get_app(self, app_id):
         return self.discovered_applications.get(app_id) if isinstance(app_id, str) else None
 
@@ -316,18 +309,6 @@ class WindowsInteractionTools:
     @staticmethod
     def _valid_window_id(value):
         return isinstance(value, str) and bool(_WINDOW_ID.fullmatch(value))
-
-    def _selected_window(self, app_id, window_id, stopped):
-        if not self.get_app(app_id):
-            raise ObservationError('The requested app_id is not among discovered applications.')
-        if not self._valid_window_id(window_id):
-            raise ObservationError('Use an exact window_id returned by eye_window (view=list or foreground).')
-        selected = next((i for i in self.backend.list_windows(stopped) if i.get('id') == window_id), None)
-        if selected is None:
-            raise ObservationError('The selected window is closed or changed. List windows again; no title-based fallback is allowed.')
-        if self.application_id_for(selected) != app_id:
-            raise ObservationError('The selected window process path does not match the requested application.')
-        return selected
 
     def _wait_for_idle_after_approval(self, stopped):
         deadline = time.monotonic() + APPROVAL_IDLE_WAIT_SECONDS
@@ -526,19 +507,24 @@ class WindowsInteractionTools:
         return self._run_observed(op, summary, should_stop, observe)
 
     def _action_window(self, app_id, window_id, stopped, *, task_app=False):
+        if task_app and current_subagent_id():
+            raise ValueError('This window is outside the delegated desktop task.')
+        if stopped():
+            raise InteractionPaused('The desktop task was stopped.')
+        selected = next((w for w in self.backend.list_windows(stopped) if w.get('id') == window_id), None)
+        if selected is None:
+            raise ObservationError('The selected window is closed or changed. List windows again; no title-based fallback is allowed.')
         if task_app:
-            if current_subagent_id():
-                raise ValueError('This window is outside the delegated desktop task.')
-            if stopped():
-                raise InteractionPaused('The desktop task was stopped.')
-            selected, candidate = self._candidate_window(app_id, window_id, stopped)
-            if not candidate:
+            candidate = self.candidate_for_window(selected)
+            if not candidate or candidate['app_id'] != app_id:
                 raise ObservationError('The current window is not an eligible task application.')
             return selected, {**candidate, 'discovered': True}
         app = self.get_app(app_id)
         if not app or not app.get('can_interact', True):
-            raise ObservationError('This app or action is not authorized.')
-        return self._selected_window(app_id, window_id, stopped), app
+            raise ValueError('This app or action is not authorized.')
+        if self.application_id_for(selected) != app_id:
+            raise ObservationError('The selected window process path does not match the requested application.')
+        return selected, app
 
     def _manage(self, args, should_stop, summary):
         action, observe = args.get('action'), args.get('observe')
@@ -550,10 +536,6 @@ class WindowsInteractionTools:
             return WindowsToolResult('Use an app_id, exact window_id, and activate/minimize/restore action (observe is optional for activate/restore).', activity_detail='参数无效。'), '被拒绝'
         app_id, window_id = args['app_id'], args['window_id']
         task_app = not self.get_app(app_id)
-        if not task_app:
-            app = self.get_app(app_id)
-            if not app or not app.get('can_interact', True):
-                return WindowsToolResult('This app or window action is not authorized.', activity_detail=f'{summary} 窗口动作未授权。'), '被拒绝'
 
         def op(stop):
             sel, app = self._action_window(app_id, window_id, stop, task_app=task_app)
@@ -675,10 +657,6 @@ class WindowsInteractionTools:
             return WindowsToolResult('text is accepted only for set_text.', activity_detail='参数无效。'), '被拒绝'
         app_id, window_id, control_id = (args[k] for k in ('app_id', 'window_id', 'control_id'))
         task_app = not self.get_app(app_id)
-        if not task_app:
-            app = self.get_app(app_id)
-            if app is None or not app.get('can_interact', True):
-                return WindowsToolResult('This app or UIA action is not authorized.', activity_detail=f'{summary} UIA 动作未授权。'), '被拒绝'
         if should_stop and should_stop():
             return WindowsToolResult('The autonomous activity is paused; no desktop action was started.', activity_detail=f'{summary} 自主活动暂停；未操作。'), '中断'
 
@@ -727,8 +705,8 @@ class WindowsInteractionTools:
                 if not grant and needs_approval(action, fresh, current):
                     raise ObservationError('The action now requires approval. Observe the window again.')
                 if grant is not None:
-                    if current.get('title') != selected.get('title'):
-                        raise ObservationError('The window changed after approval; no action was performed.')
+                    if current.get('title') != selected.get('title') or fresh.get('details') != meta.get('details'):
+                        raise ObservationError('The window or control changed after approval; no action was performed.')
                     approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=stopped)
 
             before_title = cur.get('title')
