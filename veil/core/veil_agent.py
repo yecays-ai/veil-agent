@@ -120,7 +120,7 @@ class Chat:
         self.last_self = None
         self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
         self.mcp_services = MCPServices.for_character(cfg, store.root / cfg.id, files)
-        self.host_turn, self.paused_tasks = HostTurn(cfg.id), wake_recovery.PausedTasks(self.model_router, budget, cfg.id)
+        self.host_turn, self.paused_tasks = HostTurn(cfg.id), wake_recovery.PausedTasks(self)
         self.long_tasks = LongTaskStore(store, cfg.id)
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
         self.life_records = LifeRecords(store, cfg.id, cfg)

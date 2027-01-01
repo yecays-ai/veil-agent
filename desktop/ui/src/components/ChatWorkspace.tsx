@@ -87,7 +87,8 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
     const field = document.activeElement;
     const editing = field instanceof HTMLTextAreaElement && field.matches("[data-chat-draft]") &&
       (isEditingMobileDraft?.() ?? document.hasFocus()) && (ime.current || !!field.value.trim());
-    return lock.current || delivery.stickerPending() || (!document.hidden && (tray.current || editing));
+    const keyboard = mobile && document.documentElement.classList.contains("phone-keyboard-open");
+    return lock.current || delivery.stickerPending() || (!document.hidden && (keyboard || tray.current || editing));
   };
 
   function syncComposing(active = composerPresence(), reason?: "input" | "sent" | "renew") {

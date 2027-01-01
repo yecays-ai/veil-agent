@@ -1,19 +1,22 @@
-"""Authorized model selection, explicit modality/protocol checks, bounded failover, cooldowns, and output fitting."""
+"""Authorized model selection, failover, cooldowns and output fitting."""
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from inspect import getattr_static
+from ipaddress import ip_address
 import json
 import logging
 import re
+import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
 from veil.core.agent_types import BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now
 from veil.core.budget import token_calibration_key
 from veil.core.facts import is_deepseek_official, minimum_output_tokens, requires_user_wake_after_system, uses_official_responses
-from veil.core.model_client import SubscriptionLimit, complete_reserved_request, invalid_payload
+from veil.core.model_client import ModelConnectionFailed, SubscriptionLimit, complete_reserved_request, invalid_payload
 from veil.core.model_request import (
     _portable_history, fit_attempt_output, is_image_input_rejection, messages_have_images, planning_output, prepare_request, remaining_wake_budget,
 )
@@ -22,7 +25,7 @@ from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 
 _LOG = logging.getLogger(__name__)
-MAX_TOTAL_ATTEMPTS, TRANSIENT_COOLDOWN_BASE_SECONDS, RATE_LIMIT_COOLDOWN_BASE_SECONDS = 3, 60, 30
+TRANSIENT_COOLDOWN_BASE_SECONDS, RATE_LIMIT_COOLDOWN_BASE_SECONDS = 60, 30
 AUTH_COOLDOWN_SECONDS, MAX_COOLDOWN_SECONDS, MAX_RECENT_FAILURES, MAX_RECENT_LATENCIES = 900, 1800, 5, 10
 COOLDOWN_KINDS = ('rate_limit', 'timeout', 'unavailable', 'auth')
 TERMINAL_FAILURE_KINDS = ('provider_error', 'image_unsupported', 'invalid_payload')
@@ -90,9 +93,33 @@ def _retry_after_seconds(exc):
         return None
 
 
+def _internet_connected():
+    if sys.platform != 'win32':
+        return True
+    import pythoncom
+    from win32com.client import Dispatch
+
+    pythoncom.CoInitialize()
+    try:
+        return Dispatch('{DCB00C01-570F-4A9B-8D69-199FDBA5723B}').IsConnectedToInternet
+    except pythoncom.com_error:
+        return True  # Unknown connectivity leaves provider cooldowns in charge.
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def _local_endpoint(provider):
+    host = urlsplit(provider.get('base_url', '')).hostname or ''
+    try:
+        return ip_address(host).is_private
+    except ValueError:
+        return host == 'localhost' or host.endswith('.local')
+
+
 def _can_auto_resume(failures):
-    return not failures or any(item.get('reason', '') in ('rate_limit', 'timeout', 'unavailable') or str(item.get('reason', '')).startswith('in_cooldown:')
-                               for item in failures if isinstance(item, dict))
+    reasons = (item.get('reason') for item in failures or () if isinstance(item, dict))
+    return not failures or any(r in ('rate_limit', 'timeout', 'unavailable', 'offline')
+                               or str(r).startswith('in_cooldown:') for r in reasons)
 
 
 def classify_provider_error(exc):
@@ -180,7 +207,7 @@ def settle_model_call(budget, model, messages, cfg, role, reservation, **kwargs)
 
 
 class ModelRouter:
-    """Durable cooldowns, explicit capability checks, bounded failover, and per-step dispatch."""
+    """Durable cooldowns, explicit capability checks, authorized failover, and per-step dispatch."""
 
     def __init__(self, store, character_id, *, clock=None, models=None):
         self.store, self.character_id, self.clock = store, character_id, clock
@@ -313,7 +340,11 @@ class ModelRouter:
         usable = [c for c in self._candidates_for_role(chat.cfg, role) if c.get('key_set')]
         with self.store.mutex:
             state = read_routing_state(self.path)
-        return bool(usable) and all(self.candidate_health(c['provider'], state)['in_cooldown'] for c in usable)
+        return bool(usable) and not self.routes_ready(usable, state)
+
+    def routes_ready(self, candidates, state):
+        ready = [c['provider'] for c in candidates if not self.candidate_health(c['provider'], state)['in_cooldown']]
+        return bool(ready) and (any(map(_local_endpoint, ready)) or _internet_connected())
 
     def inspect_state(self, cfg, budget, *, role='peter', actual_model=None, find_paused_task=None):
         cands, spend = self._candidates_for_role(cfg, role), budget.spend_by_route()
@@ -356,7 +387,7 @@ class ModelRouter:
                          'capabilities': caps, 'pricing': pricing,
                          'health': self.candidate_health(p, state)})
         return {'role': role, 'configured': configured, 'active': active, 'candidates': rows, 'budget': budget_info,
-                'paused_task': find_paused_task(state) if find_paused_task else None}
+                'paused_task': find_paused_task() if find_paused_task else None}
 
     def _should_check_key(self, cfg, model, *, for_select=False):
         models = getattr(cfg, 'models', None)
@@ -488,10 +519,12 @@ class ModelRouter:
             run_id = str((chat.bg.run_id if chat.bg else '') or '') if autonomy else ''
             source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
             closing = autonomy and chat.turn.closing_wake
+            online = not autonomy or not has_real or _internet_connected()
             for cand in ordered:
-                if len(attempted) >= MAX_TOTAL_ATTEMPTS:
-                    break
                 cid = cand['id']
+                if not online and not _local_endpoint(cand['provider']):
+                    failed.append((cid, 'offline'))
+                    continue
                 resolved = self._candidate_cfg(chat.cfg, cand, role, tools, autonomy=chat.turn.autonomy)
                 route_key = billing_route_key(resolved.provider)
                 same = route_key == previous_route if previous_route else cand['is_default']
@@ -515,7 +548,7 @@ class ModelRouter:
                 route = (route_key, p.get('_request_options'), p.get('thinking'))
                 if route in attempted:
                     continue
-                self._check_dispatch(chat, autonomy, retry=bool(attempted))
+                self._check_dispatch(chat, autonomy, retry=bool(attempted or failed))
                 try:
                     reserved = chat.budget.matching_hold(hold, cand_cfg)
                     if hold and reserved is None:
@@ -551,13 +584,21 @@ class ModelRouter:
                         previous_usage=previous_usage if tool_turn and same else (None, None), accept_unknown_usage=not tool_turn, **opts)
                     if resp is None and err is None:
                         sent = None  # Stop can return while the worker is still deciding whether to send.
-                except RequestNotSent:
+                except RequestNotSent as exc:
                     sent = False
                     attempted.pop()
                     chat.turn.actual_model = previous_model
-                    if closing or not autonomy or not has_real or len(ordered) == 1:
+                    if closing or not autonomy or not has_real:
                         raise
-                    failed.append((cid, 'not_sent'))
+                    if isinstance(exc, ModelConnectionFailed):
+                        failed.append((cid, 'unavailable'))
+                        online = _internet_connected()
+                        if online or _local_endpoint(p):
+                            self.record_failure(cid, 'unavailable', exc, cfg=cand_cfg, source=source, run_id=run_id)
+                    elif len(ordered) == 1:
+                        raise
+                    else:
+                        failed.append((cid, 'not_sent'))
                     continue
                 finally:
                     if record_attempt:
@@ -590,11 +631,10 @@ class ModelRouter:
             raise budget_err
         if not_sent_err and all(reason == 'not_sent' for _, reason in failed):
             raise not_sent_err
-        raise _dispatch_failure(chat, role, failed, prov_fail, attempts=len(attempted),
-                                resumable=autonomy and not closing)
+        raise _dispatch_failure(chat, role, failed, prov_fail, resumable=autonomy and not closing)
 
 
-def _dispatch_failure(chat, role, failed, prov_fail, *, attempts, resumable):
+def _dispatch_failure(chat, role, failed, prov_fail, *, resumable):
     failed_reasons = [{'id': cid, 'reason': reason} for cid, reason in failed]
     if prov_fail and prov_fail[0] == 'image_unsupported':
         if role == 'glance':
@@ -620,8 +660,5 @@ def _dispatch_failure(chat, role, failed, prov_fail, *, attempts, resumable):
             err.chat_message = ('当前没有可用的模型。请在模型设置检查授权和接口。' if failed_reasons and not _can_auto_resume(failed_reasons)
                                 else '当前模型暂时不可用，可以稍后再点「请求回复」。')
     err.failed_candidates = failed_reasons
-    if attempts == MAX_TOTAL_ATTEMPTS:
-        err.chat_message = '已试过三条模型线路，本轮已停止。' + str(err)
-    err.all_candidates_unavailable = (resumable and attempts < MAX_TOTAL_ATTEMPTS
-                                      and not (failed and all(r in TERMINAL_FAILURE_KINDS for _, r in failed)))
+    err.all_candidates_unavailable = resumable and not all(r in TERMINAL_FAILURE_KINDS for _, r in failed)
     return err
