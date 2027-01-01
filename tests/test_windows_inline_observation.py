@@ -214,16 +214,18 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                 root, input_tokens=32768, persona='Persona',
                 config='[windows_observation]\nenabled = true\n[windows_interaction]\nenabled = true\napps_file = "legacy.toml"',
             )
+            launcher = r'C:\Program Files\FixtureLaunch\StartEditor.exe'
             (root / 'characters/test/legacy.toml').write_text(
-                f"[applications.local_editor]\nlabel = 'Local Editor'\nlaunch_path = '{NOTEPAD_PATH}'\n", encoding='utf-8')
+                f"[applications.local_editor]\nlabel = 'Local Editor'\nlaunch_path = '{launcher}'\nprocess_paths = ['{NOTEPAD_PATH}']\n", encoding='utf-8')
             cfg = replace(cfg, tools={'enabled': True, 'max_steps': 8})
             store, files = Store(root / 'data'), FilesystemTools(root, cfg, Store(root / 'data'))
             backend = FakeInteractionBackend()
             window = backend.windows.pop()
-            backend.read_controls = lambda _sel, _stop: [{'control_id': CONTROL_ID, 'type': 'PaneControl', 'name': 'Mini'}]
+            backend.read_controls = lambda _sel, _stop: [backend.control]
+            applied = {'type': 'ButtonControl', 'name': 'Apply', 'parent_type': 'PaneControl', 'ancestor_labels': ('Settings',)}
 
             def launch(app, *_):
-                self.assertEqual(app['launch_path'], NOTEPAD_PATH)
+                self.assertEqual(app['launch_path'], launcher)
                 backend.windows.append(window)
 
             backend.start_application = Mock(side_effect=launch)
@@ -234,8 +236,14 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                 return img
 
             backend.capture_window = capture
-            backend.visual_click_target = lambda _s, _f, pt, _st: ((), pt, {'type': 'ButtonControl', 'name': 'Play', 'automation_id': '', 'ancestor_labels': ()})
-            backend.apply_visual_input = lambda *_a, **_kw: backend.windows[0].update(title='Playing - Notepad')
+            backend.visual_click_target = lambda _s, _f, pt, _st: ((), pt, applied)
+
+            def apply_settings(selected, *_args, validate_control, **_kwargs):
+                validate_control(selected, applied)
+                window['title'] = 'Settings applied - Notepad'
+                backend.control.update(name='Pay', type='ButtonControl', patterns=['invoke'], details=('Total $88',))
+
+            backend.apply_visual_input = apply_settings
             stack = ExitStack()
             self.addCleanup(stack.close)
             from types import SimpleNamespace
@@ -246,7 +254,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                  patch('veil.windows.windows_interaction.DesktopInputMonitor', return_value=FakeInputMonitor()):
                 directory, windows, interaction, _ = open_tool_services(stack, files, None, None, None)
             interaction.discovery.discover_raw_candidates = lambda: []
-            interaction.discovery.backend.file_exists = lambda path: path == NOTEPAD_PATH
+            interaction.discovery.backend.file_exists = lambda path: path == launcher
             interaction.discovery.backend.resolve_executable = lambda path: path
             seen = []
 
@@ -269,7 +277,13 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                     args = {key: frame[key] for key in ('app_id', 'window_id')}
                     args.update(action='visual_click', frame_id=screenshot['frame_id'], x=10, y=10, observe='force')
                 elif turn == 4:
-                    self.assertIn('Playing - Notepad', receipts[-1])
+                    self.assertIn('Settings applied - Notepad', receipts[-1])
+                    control, = frame['observation']['controls']
+                    name = 'poke_control'
+                    args = {key: frame[key] for key in ('app_id', 'window_id')}
+                    args.update(action='invoke', control_id=control['control_id'])
+                elif turn == 5:
+                    self.assertIn('not approve', receipts[-1])
                     name = 'scribble'
                     args = {'path': 'drawing.svg', 'content': '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>'}
                 else:
@@ -278,10 +292,14 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                 self.assertIn(name, available)
                 return tool_response([_call(name, args, f'c{turn}')]), 120, 20, 0, 'stop'
 
-            chat = Chat(cfg, store, Budget(store), model, tools=directory, files=files, output=lambda _: None)
+            approval = Mock(return_value='n')
+            chat = Chat(cfg, store, Budget(store), model, tools=directory, files=files, approval=approval, output=lambda _: None)
             self.addCleanup(chat.mcp_services.close)
-            self.assertEqual(chat.send('Open the local editor, click Play, and save an SVG drawing'), 'Done.')
-            self.assertEqual(len(seen), 5)
+            self.assertEqual(chat.send('Open the local editor, apply display settings, ask before payment, and save an SVG drawing'), 'Done.')
+            self.assertEqual(len(seen), 6)
+            approval.assert_called_once()
+            self.assertIn('Total $88', approval.call_args.args[0])
+            self.assertEqual(backend.actions, [])
             backend.start_application.assert_called_once()
             self.assertIn('<circle cx="10" cy="10" r="8"/>', (files.workspace / 'drawing.svg').read_text(encoding='utf-8'))
             images = [p['image_url']['url'] for m in seen[2] if m.get('role') == 'user' and isinstance(m.get('content'), list)

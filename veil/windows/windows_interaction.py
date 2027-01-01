@@ -26,10 +26,10 @@ from veil.windows.windows_discovery import (
     APP_ID as _APP_ID,
 )
 from veil.windows.windows_discovery import (
-    UNTRUSTED_PATH_PATTERN,
+    BROWSER_PROCESSES,
     WindowsAppDiscovery,
     approval_control_label,
-    is_blocked_window_exe,
+    interactive_window_path,
     is_unsafe_text_input,
     needs_approval,
 )
@@ -147,7 +147,7 @@ class WindowsInteractionTools:
         if not path or self.application_id_for(window):
             return None
         norm = ntpath.normcase(ntpath.normpath(path))
-        if is_blocked_window_exe(norm) or UNTRUSTED_PATH_PATTERN.search(norm):
+        if not interactive_window_path(norm):
             return None
         stem = re.sub(r'[^a-z0-9_-]', '', ntpath.splitext(ntpath.basename(norm))[0].casefold())[:31]
         if not _APP_ID.fullmatch(stem) or stem in self.discovered_applications:
@@ -164,12 +164,18 @@ class WindowsInteractionTools:
         if not path:
             return None
         norm = ntpath.normcase(ntpath.normpath(path))
+        interactive = interactive_window_path(norm)
+        browser = ntpath.basename(norm) in BROWSER_PROCESSES
+        inferred = None
         for aid, app in self.discovered_applications.items():
-            for p in app['process_paths']:
-                np = ntpath.normcase(ntpath.normpath(p))
-                if fnmatch.fnmatchcase(norm, np) and (norm == np or (not is_blocked_window_exe(norm) and not UNTRUSTED_PATH_PATTERN.search(norm))):
-                    return aid
-        return None
+            if not (interactive or browser and not app.get('can_interact', True)):
+                continue
+            paths = tuple(ntpath.normcase(ntpath.normpath(p)) for p in app['process_paths'])
+            if norm in paths:
+                return aid
+            if interactive and inferred is None and any(fnmatch.fnmatchcase(norm, p) for p in paths):
+                inferred = aid
+        return inferred
 
     def preview_summary(self, name, args):
         if name == 'scout_desktop':
@@ -442,7 +448,7 @@ class WindowsInteractionTools:
             app = self.get_app(app_id)
         if app is None:
             return WindowsToolResult('That app_id was not discovered; no executable was started.', activity_detail=f'{summary} 未找到该应用。'), '被拒绝'
-        if not (app['can_launch'] and (app['can_interact'] or task_access)):
+        if not (app['can_interact'] or (app['can_launch'] and task_access)):
             return WindowsToolResult('This discovered application cannot be launched in the current desktop task; nothing was started.', activity_detail=f'{summary} 安全规则拒绝启动。'), '被拒绝'
 
         def op(stop):
@@ -459,6 +465,8 @@ class WindowsInteractionTools:
                 payload = {'app_id': app_id, 'application': app['label'], 'window_id': selected['id'],
                            'reused': True, 'confirmed': res['confirmed']}
                 return payload, None, '已有窗口已复用并切换到前台。', f'{app["label"]} 已复用现有窗口。'
+            if not app['can_launch']:
+                raise ValueError('No matching window is open and this app has no launch path. Open it first.')
             _, snap = self._run_action_with_input_guard(
                 lambda s, sn: self.backend.start_application(app, s, self.input_monitor, sn), stop)
             deadline = time.monotonic() + APP_WINDOW_WAIT_SECONDS
@@ -484,6 +492,8 @@ class WindowsInteractionTools:
         return self._run_observed(op, summary, should_stop, observe)
 
     def _action_window(self, app_id, window_id, stopped, *, task_app=False):
+        if not self.enabled:
+            raise ObservationError('Windows interaction is no longer enabled.')
         if task_app and current_subagent_id():
             raise ValueError('This window is outside the delegated desktop task.')
         if stopped():
@@ -557,13 +567,8 @@ class WindowsInteractionTools:
                 raise ValueError(refusal[0])
             return not needs_approval('invoke', meta, selected)
 
-        def action_window(stop):
-            if not self.enabled:
-                raise ObservationError('Windows interaction is no longer enabled.')
-            return self._action_window(app_id, window_id, stop, task_app=task_app)
-
         def target(stop):
-            selected, app = action_window(stop)
+            selected, app = self._action_window(app_id, window_id, stop, task_app=task_app)
             geometry, point, meta = self.backend.visual_click_target(selected, frame_id, (x, y), stop)
             return selected, app, geometry, point, meta, classify(selected, meta)
 
@@ -599,7 +604,7 @@ class WindowsInteractionTools:
                 nonlocal before_title
                 current_geometry, current_point = geometry, point
                 if grant is None:
-                    current, _ = action_window(stopped)
+                    current, _ = self._action_window(app_id, window_id, stopped, task_app=task_app)
                 else:
                     current, _, current_geometry, current_point, fresh, _ = target(stopped)
                     validate_control(current, fresh)
@@ -671,9 +676,6 @@ class WindowsInteractionTools:
 
         def op(stop):
             cur, _ = self._action_window(app_id, window_id, stop, task_app=task_app)
-            if not self.enabled:
-                raise ObservationError('This app or UIA action is no longer authorized.')
-
             def validate_control(current, fresh, stopped):
                 if any(fresh.get(k) != meta.get(k) for k in ('type', 'automation_id', 'name', 'parent_type', 'ancestor_labels', 'help_text')):
                     raise ObservationError('The selected control changed. Observe it again; no action was performed.')

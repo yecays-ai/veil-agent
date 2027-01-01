@@ -9,8 +9,8 @@ from veil.windows.windows_discovery import (
     WindowsAppDiscovery,
     WindowsAppDiscoveryBackend,
     _slugify,
-    is_ambiguous_confirmation,
     is_unsafe_text_input,
+    needs_approval,
 )
 
 
@@ -309,19 +309,15 @@ class WindowsAppDiscoveryTests(unittest.TestCase):
         self.assertFalse(is_safe)
         self.assertIn('does not exist', reason)
 
-    def test_ambiguous_confirmation_detection(self):
-        # Generic "OK" in a dialog
-        self.assertTrue(is_ambiguous_confirmation({'name': 'OK', 'ancestor_labels': ('Dialog',)}))
-        self.assertTrue(is_ambiguous_confirmation({'name': '确定', 'ancestor_labels': ('MessageBox',)}))
-        self.assertTrue(is_ambiguous_confirmation({'name': 'Yes', 'ancestor_labels': ('Confirm Action',)}))
-        self.assertTrue(is_ambiguous_confirmation({'name': 'OK', 'ancestor_labels': (), 'parent_type': 'WindowControl'}))
-
-        # Generic "OK" inside a warning/delete confirmation window title
-        self.assertTrue(is_ambiguous_confirmation({'name': 'OK', 'ancestor_labels': ()}, {'title': 'Confirm Delete'}))
-
-        # Safe toolbar button or non-confirmation button
-        self.assertFalse(is_ambiguous_confirmation({'name': 'Calculate', 'ancestor_labels': ()}))
-        self.assertFalse(is_ambiguous_confirmation({'name': 'Zoom In', 'ancestor_labels': ('ViewMenu',)}))
+    def test_confirmation_uses_consequences_and_keeps_ordinary_apply_direct(self):
+        window = {'title': 'Display settings', 'class_name': '#32770'}
+        for label in ('Apply', '应用'):
+            with self.subTest(label=label):
+                control = {'name': label, 'ancestor_labels': ('Settings dialog',), 'parent_type': 'PaneControl'}
+                self.assertFalse(needs_approval('invoke', control, window))
+                self.assertTrue(needs_approval('invoke', {**control, 'details': ('Pay order $88',)}, window))
+        self.assertTrue(needs_approval('invoke', {'name': 'OK', 'ancestor_labels': ('Confirm action',)}, window))
+        self.assertFalse(needs_approval('invoke', {'name': 'Zoom in'}, window))
 
     def test_unsafe_text_input_detection(self):
         self.assertFalse(is_unsafe_text_input({'name': 'File Path', 'automation_id': 'PathBox'}))

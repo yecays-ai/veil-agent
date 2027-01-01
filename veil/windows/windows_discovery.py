@@ -59,7 +59,8 @@ ACTION_CONTEXT_PATTERN = re.compile(
     r'|确认另存为|已存在|覆盖|支付|付款|结账|转账|不可撤销|不可退款|[¥￥$€£]\s*\d|\d\s*元'
     r'|\b(?:amount due|order total|total price|total cost)\b', re.I)
 _RISKY_ACTIONS = frozenset({'invoke', 'toggle', 'select'})
-GENERIC_CONFIRMATION_PATTERN = re.compile(r'^(?:ok|yes|confirm|确认|确定|是|apply|应用|continue|继续)(?:\s*\(&?[a-z]\))?$', re.I)
+GENERIC_CONFIRMATION_PATTERN = re.compile(
+    r'^(?:(?P<confirm>ok|yes|confirm|确认|确定|是|continue|继续)|apply|应用)(?:\s*\(&?[a-z]\))?$', re.I)
 UNSAFE_TEXT_INPUT_PATTERN = re.compile(r'(?<![a-z])(?:cmd|command)(?![a-z])|命令', re.I)
 _DIALOG_TITLE_RE = re.compile(r'(?i)(?:dialog|confirm|save|replace|delete|overwrite|warning|alert|确认|保存|替换|删除|覆盖|警告|提示|对话框)')
 _DIALOG_ANCESTOR_RE = re.compile(r'(?i)(?:dialog|messagebox|confirm|warning|alert|提示|确认|警告|对话框)')
@@ -105,6 +106,19 @@ def is_blocked_window_exe(path: str) -> bool:
     base = ntpath.basename(path or '').lower()
     return bool(base in DISALLOWED_EXECUTABLES or base in BROWSER_PROCESSES or base in PROTECTED_PROCESSES
                 or VERSIONED_SHELL_PATTERN.match(base) or DISALLOWED_NAME_PATTERNS.search(base))
+
+
+def interactive_window_path(path):
+    return bool(path and not is_blocked_window_exe(path) and not UNTRUSTED_PATH_PATTERN.search(path))
+
+
+def _configured_exe_path(value):
+    if not isinstance(value, str) or '\x00' in value:
+        return ''
+    path = ntpath.expandvars(value.strip())
+    if ntpath.isabs(path) and '%' not in path and path.lower().endswith('.exe'):
+        return ntpath.normpath(path)
+    return ''
 
 
 def _slugify(text: str, fallback_exe: str = '') -> str:
@@ -287,12 +301,15 @@ class WindowsAppDiscovery:
         for app_id, row in apps.items():
             if not APP_ID.fullmatch(app_id) or not isinstance(row, dict):
                 continue
-            if not isinstance(path := row.get('launch_path'), str):
+            target = _configured_exe_path(row.get('launch_path'))
+            paths = row.get('process_paths')
+            paths = paths if isinstance(paths, list) else ()
+            patterns = [p for value in paths if (p := _configured_exe_path(value)) and interactive_window_path(p)]
+            if not target and not patterns:
                 continue
-            target = ntpath.expandvars(path.strip())
-            if ntpath.isabs(target) and '%' not in target:
-                label = row.get('label')
-                yield {'name': label if isinstance(label, str) else app_id, 'target': target, 'app_id': app_id}
+            label = row.get('label')
+            yield {'name': label if isinstance(label, str) and label.strip() else app_id,
+                   'target': target, 'app_id': app_id, 'process_paths': patterns}
 
     def discover_raw_candidates(self) -> List[Dict[str, Any]]:
         candidates = list(self.backend.read_packaged_apps())
@@ -361,12 +378,14 @@ class WindowsAppDiscovery:
         for cand in [*self.configured_candidates(), *self.discover_raw_candidates()]:
             target = cand.get('target', '').strip()
             norm_target = _norm(target)
-            if norm_target in seen_targets:
-                continue
-            is_safe, _reason, caps = self.validate_candidate(cand)
-            if not is_safe:
-                continue
-            seen_targets.add(norm_target)
+            if target:
+                if norm_target in seen_targets:
+                    continue
+                is_safe, _reason, caps = self.validate_candidate(cand)
+                if not is_safe:
+                    continue
+            else:
+                caps = {'can_launch': False, 'can_observe': True, 'can_interact': True}
             clean_name = (cand.get('name') or os.path.splitext(ntpath.basename(target))[0]).strip()
             base_slug = app_id = cand.get('app_id') or _slugify(clean_name, fallback_exe=target)
             counter = 2
@@ -375,16 +394,20 @@ class WindowsAppDiscovery:
                 counter += 1
             seen_ids.add(app_id)
             base_name = ntpath.basename(target).lower()
-            process_paths = [norm_target]
-            resolved = self.backend.resolve_executable(target)
-            if _norm(resolved) != norm_target:
-                safe, _, resolved_caps = self.validate_candidate({**cand, 'target': resolved})
-                if not safe:
-                    continue
-                caps = {k: caps[k] and resolved_caps[k] for k in caps}
-                process_paths.append(_norm(resolved))
+            process_paths = [norm_target] if target else []
+            if target:
+                resolved = self.backend.resolve_executable(target)
+                if _norm(resolved) != norm_target:
+                    safe, _, resolved_caps = self.validate_candidate({**cand, 'target': resolved})
+                    if not safe:
+                        continue
+                    caps = {k: caps[k] and resolved_caps[k] for k in caps}
+                    process_paths.append(_norm(resolved))
+                seen_targets.add(norm_target)
             activation_id = cand.get('activation_id')
-            if caps['can_interact'] and not activation_id:
+            if caps['can_interact']:
+                process_paths.extend(cand.get('process_paths', ()))
+            if target and caps['can_interact'] and not activation_id:
                 if 'windowsapps' in norm_target:
                     process_paths.append(f'{prog_files}\\windowsapps\\*\\{base_name}')
                     if 'mspaint' in base_name or 'pbrush' in base_name:
@@ -393,12 +416,11 @@ class WindowsAppDiscovery:
                     process_paths.append(f'{prog_files}\\windowsapps\\*\\{alias}')
                 if base_name != 'calc.exe' and (vendor := _vendor_dir_pattern(target)):
                     process_paths.append(vendor)
-            process_paths = [_norm(p) for p in process_paths]
             results.append({
-                'app_id': app_id, 'label': clean_name, 'launch_path': target,
+                'app_id': app_id, 'label': clean_name, 'launch_path': target or None,
                 # Let the OS start the browser, but keep web actions on the Chrome Bridge.
                 'launch_args': (cand.get('args') or None) if caps['can_interact'] else None,
-                'process_paths': tuple(process_paths),
+                'process_paths': tuple(dict.fromkeys(_norm(p) for p in process_paths)),
                 **({'activation_id': activation_id} if activation_id else {}),
                 **caps,
             })
@@ -409,22 +431,13 @@ def _combined_text(metadata: Dict[str, Any]) -> str:
     return f"{metadata.get('name') or ''} {metadata.get('automation_id') or ''} {' '.join(metadata.get('ancestor_labels', ()))}"
 
 
-def is_ambiguous_confirmation(metadata: Dict[str, Any], window: Optional[Dict[str, Any]] = None) -> bool:
-    if not GENERIC_CONFIRMATION_PATTERN.match((metadata.get('name') or '').strip()):
-        return False
-    ancestors = metadata.get('ancestor_labels', ())
-    return bool(
-        re.match(r'^(?:确认|confirm)', metadata['name'].strip(), re.I)
-        or (window and (window.get('class_name') == '#32770' or _DIALOG_TITLE_RE.search(window.get('title') or '')))
-        or any(_DIALOG_ANCESTOR_RE.search(label) for label in ancestors)
-        or (metadata.get('parent_type') or '') in ('WindowControl', 'PaneControl', 'CustomControl')
-        or not ancestors
-    )
-
-
 def is_unsafe_text_input(metadata: Dict[str, Any]) -> bool:
     labels = re.sub(r'(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', ' ', _combined_text(metadata))
     return bool(UNSAFE_TEXT_INPUT_PATTERN.search(labels))
+
+
+def sensitive_action_label(value):
+    return bool(value and (ACTION_CONTEXT_PATTERN.search(value) or _RISKY_CONTROL.search(value)))
 
 
 def needs_approval(action, meta, window):
@@ -433,15 +446,22 @@ def needs_approval(action, meta, window):
     name = (meta.get('name') or '').strip()
     if action == 'invoke' and re.fullmatch(r'(?:取消|cancel)(?:\s*\(&?[a-z]\))?', name, re.I):
         return False
-    context = (*meta.get('ancestor_labels', ()), *meta.get('details', ()), window.get('title') or '')
     own = (name, meta.get('automation_id'), meta.get('help_text'))
-    if any(ACTION_CONTEXT_PATTERN.search(value) or _RISKY_CONTROL.search(value) for value in own if value):
+    if any(map(sensitive_action_label, own)):
         return True
-    confirmation = GENERIC_CONFIRMATION_PATTERN.fullmatch(name) or not re.search(r'\w', name)
-    if confirmation:
-        return is_ambiguous_confirmation(meta, window) or any(
-            ACTION_CONTEXT_PATTERN.search(label) or _RISKY_CONTROL.search(label) for label in context)
-    return False
+    generic = GENERIC_CONFIRMATION_PATTERN.fullmatch(name)
+    if not generic and re.search(r'\w', name):
+        return False
+    ancestors, title = meta.get('ancestor_labels', ()), window.get('title') or ''
+    if any(map(sensitive_action_label, (*ancestors, *meta.get('details', ()), title))):
+        return True
+    return bool(generic and generic['confirm'] and (
+        re.match(r'^(?:确认|confirm)', name, re.I)
+        or window.get('class_name') == '#32770' or _DIALOG_TITLE_RE.search(title)
+        or any(_DIALOG_ANCESTOR_RE.search(label) for label in ancestors)
+        or meta.get('parent_type') in ('WindowControl', 'PaneControl', 'CustomControl')
+        or not ancestors
+    ))
 
 
 def approval_control_label(meta, window):

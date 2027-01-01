@@ -32,8 +32,8 @@ from veil.windows.windows_desktop import (
     _text,
 )
 from veil.windows.windows_discovery import (
-    ACTION_CONTEXT_PATTERN,
     safe_window_capture,
+    sensitive_action_label,
     sensitive_control_label,
 )
 
@@ -171,7 +171,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             if (context is not None and kind in ('TextControl', 'GroupControl', 'PaneControl', 'CustomControl')
                     and not getattr(control, 'IsOffscreen', True)):
                 label = _text(control.Name)
-                if label and (kind == 'TextControl' or ACTION_CONTEXT_PATTERN.search(label) or any(c.isdigit() for c in label)):
+                if label and (kind == 'TextControl' or sensitive_action_label(label) or any(c.isdigit() for c in label)):
                     context.append(label)
             if control_id is not None and match is None:
                 name, auto_id = _control_labels(control)

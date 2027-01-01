@@ -451,9 +451,11 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const activity=await openView('activity','/api/pending-approvals','fixture-tool','自主活动');
   assert.equal(await activity.call('!!document.querySelector("[data-chat-scroll]")'),false);
   assert.equal(await activity.call('[...document.querySelectorAll("button")].some(b=>b.textContent.includes("\u505c\u6b62\u6267\u884c"))'),false);
-  assert.equal(await activity.call('window.veilDesktop.request("/api/health").then(r=>r.status)'),200);
-  assert.equal(await activity.call('window.veilDesktop.request("/api/chat/together").then(r=>r.status)'),200);
-  assert.equal(await activity.call('window.veilDesktop.request("/api/character-page",{action:"load_response_directive"}).then(r=>r.status)'),200);
+  const blockedActivity = new Set(['/api/health', '/api/chat/together', '/api/character-page']);
+  for (const route of blockedActivity) {
+    const body = route === '/api/character-page' ? { action: 'load_response_directive' } : null;
+    assert.equal(await activity.call(`window.veilDesktop.request(${JSON.stringify(route)}, ${JSON.stringify(body)}).then(r=>r.status)`),403,route);
+  }
   await activity.call('window.veilDesktop.windowControl("minimize")');await wait(()=>activity.detached.isMinimized(),'detached minimize did not affect source');assert.equal(win.isMinimized(),false);activity.detached.restore();
   await activity.call('document.querySelector("[aria-label=合回主窗口]").click()');
   await wait(()=>activity.detached.isDestroyed(),'merge-back did not close detached window');
@@ -641,7 +643,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const views=['activity','context','peter','my-profile','me','memory','workspace-events','brain-health','brain-recall','brain-cognition','life','more','mcp','chat'];
   for(const view of views){
     const calls=viewCalls(view);
-    const unexpected=calls.filter(c=>c.status!==200);
+    const unexpected=calls.filter(c=>c.status!==200 && !(view==='activity' && c.status===403 && blockedActivity.has(c.path)));
     assert.deepEqual(unexpected,[],'unexpected API failure over entire detached lifetime: '+view);
     console.log(view+': '+[...new Set(calls.filter(c=>c.status===200).map(c=>c.path.split('?')[0]))].join(', '));
   }

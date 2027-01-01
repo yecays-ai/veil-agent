@@ -974,6 +974,23 @@ idle_seconds = 3
         backend.start_application.assert_called_once()
         self.assertEqual(backend.actions, [('activate', None)])
 
+    def test_configured_process_only_app_can_reuse_its_window_without_launching(self):
+        from veil.windows.windows_discovery import WindowsAppDiscovery
+
+        tools, backend = self.make_tools()
+        tools.discovered_applications.clear()
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'windows-apps.toml'
+            config.write_text(f"[applications.editor]\nlabel = 'Editor'\nprocess_paths = ['{NOTEPAD_PATH}']\n", encoding='utf-8')
+            tools.discovery = WindowsAppDiscovery(apps_path=config)
+            tools.discovery.discover_raw_candidates = lambda: []
+            self.assertEqual(tools.invoke('open_app', {'app_id': 'editor'})[1], '成功')
+            self.assertEqual(tools.application_id_for(backend.windows[0]), 'editor')
+            self.assertEqual(backend.actions, [('activate', None)])
+            backend.windows.clear()
+            self.assertEqual(tools.invoke('open_app', {'app_id': 'editor'})[1], '被拒绝')
+            self.assertEqual(backend.launches, 0)
+
     def test_windows_launch_refuses_disallowed_or_unlaunchable_discovered_app(self):
         tools, backend = self.make_tools()
 
