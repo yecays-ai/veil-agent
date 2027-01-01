@@ -3,8 +3,8 @@ from copy import deepcopy
 
 from veil import prompts
 from veil.chat.turn import activity_status
-from veil.core.agent_types import identity_text
-from veil.core.budget import MAX_RUN_BUDGET_REQUEST, ActivityState
+from veil.core.agent_types import MAX_RUN_BUDGET_REQUEST, identity_text
+from veil.core.budget import ActivityState
 from veil.core.facts import decode_tool_arguments
 from veil.core.model_routing import MODEL_ROUTING_TOOL
 from veil.interaction import MESSAGE_INTERACT_TOOL

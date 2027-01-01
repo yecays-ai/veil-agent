@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 
 # Persisted model slot shared by every character, independent of character identity.
 CHAT_MODEL_SLOT = 'peter'
+MAX_RUN_BUDGET_REQUEST = Decimal('50')
 # Existing ledgers and desktop clients use these stable member IDs.
 MEMBER_IDS = {'user': 'lan', 'character': 'peter'}
 MEMBER_ROLES = {value: key for key, value in MEMBER_IDS.items()}

@@ -204,6 +204,8 @@ def open_groups(args, groups, directories, expanded):
             or any(not isinstance(group, str) for group in requested)):
         return 'expand_capability needs a list of group names.', '被拒绝'
 
+    args = {k: v for k, v in args.items()
+            if k not in ('query', 'after') or not isinstance(v, str) or v.strip()}
     missing = set(requested) - groups.keys()
     if not (opened := [g for g in dict.fromkeys(requested) if g and g in groups]):
         return 'No tools in those groups are currently available. Choose a group from the offered directory.', '被拒绝'
@@ -227,8 +229,8 @@ def open_groups(args, groups, directories, expanded):
             tools = {lookup[t] for t in tools}
     elif choices or 'query' in args or 'after' in args:
         query, after = args.get('query', ''), args.get('after', '')
-        if not choices or not isinstance(query, str) or not isinstance(after, str) or ('query' in args and not query.strip()):
-            return 'Search a directory with nonempty query text or list its names.', '被拒绝'
+        if not choices or not isinstance(query, str) or not isinstance(after, str):
+            return 'Search a directory with query text or list its names.', '被拒绝'
         matches = choices.keys()
         if query:
             words = query.casefold().split()

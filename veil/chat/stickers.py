@@ -18,8 +18,10 @@ from pathlib import Path
 
 from veil.chat.attachment_utils import decoded_image
 from veil.chat.attachment_utils import sniff_image as sniff
+from veil.core.facts import stable_hash
 from veil.core.url_requests import NoRedirect
 from veil.paths import atomic_write_bytes
+from veil.tools.job_control import detail_page
 from veil.tools.tool_access import STICKER_MANAGEMENT_ACTIONS, sticker_write_requested
 
 MAX_STICKERS = 30_000
@@ -514,18 +516,9 @@ class StickerLibrary:
             return [(p['name'], len(p['stickers'])) for p in self._load()['packs']]
 
 
-def _name_page(header, names, offset, capacity, prefix=''):
-    parts, used = [header], len(header.encode())
-    for i in range(offset, len(names)):
-        name = prefix + names[i]
-        tail = f'\n{len(names)-i-1} more names. offset: {i+1}' if i+1 < len(names) else ''
-        used += len(name.encode()) + 1
-        if used + len(tail) > capacity:
-            if i == offset:
-                return f'Name at offset {i} exceeds this result. Next offset: {i+1}.'
-            return '\n'.join(parts) + f'\n{len(names)-i} more names. offset: {i}'
-        parts.append(name)
-    return '\n'.join(parts)
+def _name_page(header, names, args, capacity, prefix=''):
+    raw = '\n'.join([header, *(prefix + name for name in names)])
+    return detail_page(args, TOOL_NAME, raw, stable_hash(raw), 'directory', TOOL_NAME, capacity=capacity)[:2]
 
 
 def not_found_hint(library, pack_ref, name=None, *, capacity=8192):
@@ -533,23 +526,24 @@ def not_found_hint(library, pack_ref, name=None, *, capacity=8192):
         pack_name, names = library.names(pack_ref)
         if pack_name is None:
             packs = [f'{p} ({c})' for p, c in library.catalog()]
-            return _name_page('No such pack. Packs:', packs or ['(no sticker packs yet)'], 0, capacity)
+            return _name_page('No such pack. Packs:', packs or ['(no sticker packs yet)'], {}, capacity)[0]
     except (StickerError, OSError):
         return 'The sticker library could not be read.'
     problem = f'No sticker "{name}" in pack {pack_name}.' if name else f'No sticker name given in pack {pack_name}.'
-    return _name_page(problem + ' Names:', names, 0, capacity, pack_name + '/') if names else problem + ' (this pack is empty)'
+    return _name_page(problem + (' Names:' if names else ' (this pack is empty)'),
+                      names, {}, capacity, pack_name + '/')[0]
 
 
 def tool_schema():
     schema = {'type': 'function', 'function': {
         'name': TOOL_NAME,
         'description': (
-            '{} lists packs. List names by pack; look shows a sticker. Send via bubble_up sticker=pack/name. '
+            '{} lists packs. List names by pack; continue with next_offset as offset and version. Look shows a sticker. Send via bubble_up sticker=pack/name. '
             'To add, supply pack, a short sticker name in add, and svg or Lab file. New pack names create packs. '
             'Rename/delete only your own stickers, or packs you made containing only yours. Past messages stay.'),
         'parameters': {'type': 'object', 'properties': {
             'pack': {'type': 'string'}, 'look': {'type': 'string'},
-            'offset': {'type': 'integer', 'minimum': 0},
+            'offset': {'type': 'integer', 'minimum': 0}, 'version': {'type': 'string'},
             'rename': {'type': 'string', 'description': 'Your sticker’s current name.'},
             'delete': {'type': 'string', 'description': 'Your sticker to remove.'},
             'name': {'type': 'string', 'description': 'New name for rename.'},
@@ -593,14 +587,14 @@ def _manage(library, pack_ref, args, action, author):
 def run_tool(library, args, lab_reader=None, *, send_tool='bubble_up', author='character', capacity=8192):
     if library is None:
         return 'The sticker library is not available.', '被拒绝'
-    allowed = {'pack', 'look', 'add', 'svg', 'file', 'offset', 'name', *STICKER_MANAGEMENT_ACTIONS}
+    allowed = {'pack', 'look', 'add', 'svg', 'file', 'offset', 'version', 'name', *STICKER_MANAGEMENT_ACTIONS}
     if not isinstance(args, dict) or not set(args) <= allowed:
         return 'Give a pack and one sticker action.', '被拒绝'
     if type(offset := args.get('offset', 0)) is not int or offset < 0:
         return 'offset must be a non-negative integer.', '被拒绝'
     try:
-        if args.keys() <= {'offset'}:
-            return _name_page('Packs:', [f'{p} ({n})' for p, n in library.catalog()], offset, capacity), '成功'
+        if args.keys() <= {'offset', 'version'}:
+            return _name_page('Packs:', [f'{p} ({n})' for p, n in library.catalog()], args, capacity)
         if not isinstance(pack_ref := args.get('pack'), str) or not pack_ref.strip():
             return 'Give the pack name.', '被拒绝'
         if action := next((k for k in STICKER_MANAGEMENT_ACTIONS if k in args), None):
@@ -649,7 +643,7 @@ def run_tool(library, args, lab_reader=None, *, send_tool='bubble_up', author='c
         if pack_name is None:
             return not_found_hint(library, pack_ref, capacity=capacity), '被拒绝'
         hint = f' Send one with {send_tool} sticker: "{pack_name}/name".' if send_tool else ''
-        return _name_page(f'Pack {pack_name}, {len(names)} stickers.{hint}', names, offset, capacity), '成功'
+        return _name_page(f'Pack {pack_name}, {len(names)} stickers.{hint}', names, args, capacity)
     except StickerError as exc:
         return str(exc), '被拒绝'
     except OSError:

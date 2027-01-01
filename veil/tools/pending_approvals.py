@@ -8,7 +8,7 @@ from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from veil.core.agent_types import UserError, format_cny, identity_text, timeline_time
+from veil.core.agent_types import MAX_RUN_BUDGET_REQUEST, UserError, format_cny, identity_text, timeline_time
 from veil.tools import approvals
 
 TTL_HOURS = 24
@@ -459,7 +459,6 @@ def request(chat, args):
                 amount = Decimal(str(args.get('amount_cny')))
             except (ArithmeticError, ValueError):
                 return 'amount_cny must be a number for a budget request.', '被拒绝', 'request_approval'
-            from veil.core.budget import MAX_RUN_BUDGET_REQUEST
             if not amount.is_finite() or not Decimal(0) < amount <= MAX_RUN_BUDGET_REQUEST:
                 return f'amount_cny must be greater than 0 and at most {MAX_RUN_BUDGET_REQUEST}.', '被拒绝', 'request_approval'
             labels = {'autonomy': '自主活动', 'glance': '瞄一眼', 'chat': '聊天'}

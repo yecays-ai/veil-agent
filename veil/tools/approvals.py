@@ -8,13 +8,13 @@ from decimal import Decimal
 from pathlib import Path
 
 from veil.core.agent_types import (
+    MAX_RUN_BUDGET_REQUEST,
     NOT_ASKED,
     NOT_ASKED_TEXT,
     UserError,
     identity_text,
     not_asked,
 )
-from veil.core.budget import MAX_RUN_BUDGET_REQUEST
 from veil.paths import atomic_write_bytes
 from veil.tools.host_turn import current_execution_task
 

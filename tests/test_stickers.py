@@ -240,35 +240,37 @@ class StickerToolTests(unittest.TestCase):
         self.assertIn('空包 (0)', text)
 
     def test_large_pack_lists_names_beyond_the_first_page(self):
-        from unittest.mock import patch
-
-        names = [f'贴纸{i}' + '猫' * 20 for i in range(311)]
+        names = [f'贴纸{i}' + '猫' * 20 for i in range(311)] + ['猫' * 4000]
         with patch.object(self.library, 'names', return_value=('丑猫', names)):
             hint, state = run_tool(self.library, {'pack': '丑猫', 'look': '没有'})
             self.assertEqual(state, '被拒绝')
-            self.assertIn('offset:', hint)
-            seen = []
-            while len(seen) < len(names):
-                text, state = run_tool(self.library, {'pack': '丑猫', 'offset': len(seen)}, capacity=1024)
+            self.assertIn('next_offset', hint)
+            args, seen = {'pack': '丑猫'}, ''
+            while True:
+                text, state = run_tool(self.library, args, capacity=1024)
                 self.assertEqual(state, '成功')
                 self.assertLessEqual(len(text.encode()), 1024)
-                page = [line for line in text.splitlines() if line.startswith('贴纸')]
-                self.assertTrue(page)
-                seen.extend(page)
-                if len(seen) < len(names):
-                    self.assertTrue(text.endswith(f'offset: {len(seen)}'))
-            self.assertEqual(seen, names)
+                page = json.loads(text)
+                seen += page['text']
+                if page['next_offset'] is None:
+                    break
+                args.update(offset=page['next_offset'], version=page['version'])
+            self.assertEqual(seen.splitlines()[1:], names)
 
     def test_long_catalog_can_be_read_without_filling_the_tool_description(self):
-        from unittest.mock import patch
-
-        catalog = [('猫' * 50 + str(i), i) for i in range(20)]
+        catalog = [('猫' * 50 + str(i), i) for i in range(20)] + [('长' * 4000, 0)]
         with patch.object(self.library, 'catalog', return_value=catalog):
-            first, state = run_tool(self.library, {}, capacity=400)
-            self.assertEqual(state, '成功')
-            self.assertTrue(first.endswith('offset: 2'))
-            second, _ = run_tool(self.library, {'offset': 2}, capacity=400)
-            self.assertIn(catalog[2][0], second)
+            args, seen = {}, ''
+            while True:
+                text, state = run_tool(self.library, args, capacity=400)
+                self.assertEqual(state, '成功')
+                self.assertLessEqual(len(text.encode()), 400)
+                page = json.loads(text)
+                seen += page['text']
+                if page['next_offset'] is None:
+                    break
+                args.update(offset=page['next_offset'], version=page['version'])
+            self.assertEqual(seen.splitlines()[1:], [f'{name} ({count})' for name, count in catalog])
 
     def test_empty_library_is_not_a_read_error(self):
         library = StickerLibrary(self.library.root / 'empty-library')

@@ -448,6 +448,8 @@ class InteractionAwarenessTests(unittest.TestCase):
             return _tool_message(lookup), 20, 10, 0, 'tool_calls'
 
         chat, calls = _make_chat(self.root, history_rounds=2, model_reply=response)
+        # Exercise round-based visibility rather than the separate token-clipping limit.
+        chat.cfg.provider['max_input_tokens'] = 8192
         base = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
         # Round 1 (old voice message that will scroll out of the 2-round window)
         chat.store.append(chat.path, {
