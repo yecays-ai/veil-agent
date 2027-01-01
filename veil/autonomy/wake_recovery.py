@@ -24,10 +24,9 @@ DEFAULT_MAX_RESUME_ATTEMPTS = 3
 class PausedTasks:
     """Own paused records; persist atomically alongside candidate cooldowns."""
 
-    def __init__(self, router, budget, character_id):
-        self.router, self.store = router, budget.store
-        self.budget, self.character_id = budget, character_id
-        self.path = router.path
+    def __init__(self, chat):
+        self.chat, self.router, self.store = chat, chat.model_router, chat.store
+        self.path = self.router.path
         self._claimed_task_id = None
 
     def paused_task(self, task_id=None):
@@ -38,7 +37,7 @@ class PausedTasks:
     def _charges(self, run_id):
         if not run_id:
             return {}
-        return self.budget.wake_receipts(self.character_id, [run_id]).get(run_id, {})
+        return self.chat.budget.wake_receipts(self.chat.cfg.id, [run_id]).get(run_id, {})
 
     def find(self, state, task_id=None):
         task = self._find(state, task_id)
@@ -106,7 +105,9 @@ class PausedTasks:
             else:
                 pending[:] = [task for task in pending if task['status'] in ('waiting', 'resuming')]
                 pending.append(record)
-            save_routing_state(self.path, state)
+            self._save(state)
+            if record.get('alarm_ids'):
+                chat.autonomy_controller.claimed_alarm_ids = set()
             return record
 
     @staticmethod
@@ -126,10 +127,15 @@ class PausedTasks:
         return next((task for task in tasks if task['status'] == 'resuming'),
                     next((task for task in tasks if task['status'] == 'waiting'), tasks[-1] if tasks else None))
 
-    def alarm_tasks(self):
-        with self.store.mutex:
-            tasks = self._records(read_routing_state(self.path))
-        return {key: task['id'] for task in tasks if task['status'] in ('waiting', 'resuming')
+    def _save(self, state):
+        ended = [key for task in self._records(state) if task['status'] not in ('waiting', 'resuming')
+                 for key in task.pop('alarm_ids', ())]
+        save_routing_state(self.path, state)
+        if ended:
+            self.chat.autonomy_controller._transition_alarms(ended, 'missed', 'wake recovery ended before model input')
+
+    def waiting_alarm_ids(self):
+        return {key for task in self._records(read_routing_state(self.path)) if task['status'] in ('waiting', 'resuming')
                 for key in task.get('alarm_ids', ())}
 
     def has_paused_tasks(self):
@@ -139,7 +145,7 @@ class PausedTasks:
             return False
         return any(task['status'] in ('waiting', 'resuming') for task in self._records(state))
 
-    def cancel_paused_task(self, reason='user_cancelled', task_id=None, request_id=None):
+    def cancel_paused_task(self, reason='user_cancelled', task_id=None, request_id=None, remaining_alarms=None):
         """Cancel all pending runs unless a particular task or request was selected."""
         with self.store.mutex:
             state = read_routing_state(self.path)
@@ -149,6 +155,8 @@ class PausedTasks:
                     continue
                 if request_id is not None and task.get('request_id') != request_id:
                     continue
+                if remaining_alarms is not None and (not task.get('alarm_ids') or remaining_alarms.intersection(task['alarm_ids'])):
+                    continue
                 if task['status'] in ('waiting', 'resuming'):
                     task.update(status='cancelled', cancel_reason=str(reason or 'user_cancelled')[:100],
                                 updated_at=self.router._now().isoformat())
@@ -156,7 +164,7 @@ class PausedTasks:
                         self._claimed_task_id = None
                     changed = True
             if changed:
-                save_routing_state(self.path, state)
+                self._save(state)
             return changed
 
     def is_paused_task_cancelled(self, task_id=None):
@@ -175,7 +183,7 @@ class PausedTasks:
                 return task
             if suspended:
                 task.update(status='waiting', resume_attempts=max(0, task['resume_attempts'] - 1))
-                save_routing_state(self.path, state)
+                self._save(state)
                 return task
             failures = getattr(failure, 'failed_candidates', ()) if failure is not None else ()
             retry = failure is None or (getattr(failure, 'all_candidates_unavailable', False)
@@ -188,7 +196,7 @@ class PausedTasks:
                 task['failed_candidates'] = list(failures)[:10]
             if not completed and task['status'] == 'waiting':
                 task['resume_after'] = (self.router._now() + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS)).isoformat()
-            save_routing_state(self.path, state)
+            self._save(state)
             return task
 
     @staticmethod
@@ -200,11 +208,6 @@ class PausedTasks:
         return goal['status']
 
     def claim_due_paused_task(self, chat):
-        """Claim a waiting paused task when cooldown expired and an authorized candidate is ready.
-
-        Never probes any provider. Stops immediately if user cancelled, revoked authorization,
-        exceeded max resume attempts, or ledger is unverified.
-        """
         with self.store.mutex:
             state = read_routing_state(self.path)
             previous = next((item for item in self._records(state) if item['status'] == 'resuming'), None)
@@ -212,7 +215,7 @@ class PausedTasks:
                 if previous['id'] == self._claimed_task_id:
                     return None
                 previous['status'] = 'waiting'
-                save_routing_state(self.path, state)
+                self._save(state)
             now_dt = self.router._now()
             waiting = [item for item in self._records(state) if item['status'] == 'waiting' and item.get('autonomy')]
             if not waiting:
@@ -227,7 +230,7 @@ class PausedTasks:
                 elif status == 'active' and task is None and (_parse_iso(item.get('resume_after')) or now_dt) <= now_dt:
                     task = item
             if changed:
-                save_routing_state(self.path, state)
+                self._save(state)
             if task is None:
                 return None
             if chat.autonomy_controller:
@@ -239,13 +242,13 @@ class PausedTasks:
                 task['status'] = 'cancelled'
                 task['cancel_reason'] = 'user_stop'
                 task['updated_at'] = self.router._now().isoformat()
-                save_routing_state(self.path, state)
+                self._save(state)
                 return None
             if (task.get('role') == 'glance' or not _can_auto_resume(task.get('failed_candidates'))
                     or int(task.get('resume_attempts') or 0) >= int(task.get('max_resume_attempts') or DEFAULT_MAX_RESUME_ATTEMPTS)):
                 task['status'] = 'exhausted'
                 task['updated_at'] = now_dt.isoformat()
-                save_routing_state(self.path, state)
+                self._save(state)
                 return None
             if ledger_recovery.is_unverified(chat.store.root):
                 return None
@@ -259,18 +262,18 @@ class PausedTasks:
                 task['status'] = 'cancelled'
                 task['cancel_reason'] = 'authorization_or_key_revoked'
                 task['updated_at'] = now_dt.isoformat()
-                save_routing_state(self.path, state)
+                self._save(state)
                 return None
             ready = [c for c in eligible_any if not self.router.candidate_health(c['provider'], state)['in_cooldown']]
             if not ready:
                 task['resume_after'] = self._earliest_resume_after(chat, role, state)
                 task['updated_at'] = now_dt.isoformat()
-                save_routing_state(self.path, state)
+                self._save(state)
                 return None
             task['resume_attempts'] = int(task.get('resume_attempts') or 0) + 1
             task['status'] = 'resuming'
             task['updated_at'] = now_dt.isoformat()
-            save_routing_state(self.path, state)
+            self._save(state)
             self._claimed_task_id = task['id']
         return task
 
@@ -318,7 +321,7 @@ class PausedTasks:
                 if not batch:
                     self.cancel_paused_task('alarm_cancelled', task_id=task_id)
                     return
-                task = {**task, 'wake_reason': runner.alarm_notes(batch), 'alarm_ids': [a['alarm_id'] for a in batch]}
+                task = {**task, 'wake_reason': runner.claim_alarm_batch(batch, recovering=True)}
             self._resume_wake(chat, task, send, output, runner, suspended)
         except (TooLong, RequestFailed, UserError) as exc:
             terminal = self._finish_claim(task, False, exc, suspended=(was_suspended or suspended()) and not chat.turn.closing_wake)
@@ -331,6 +334,9 @@ class PausedTasks:
             raise
         else:
             self._finish_claim(task, True, suspended=(was_suspended or suspended()) and not chat.turn.closing_wake)
+        finally:
+            if runner:
+                runner.claimed_alarm_ids = set()
 
     @staticmethod
     def _resume_wake(chat, task, send, output, runner, suspended):
@@ -351,7 +357,7 @@ class PausedTasks:
             try:
                 with chat.budget.granted(grant):
                     if runner:
-                        answer = runner.send_wake(alarm_ids=task.get('alarm_ids'), **send)
+                        answer = runner.send_wake(**send)
                     else:
                         text = task.get('input_text') or task.get('goal') or 'continue'
                         answer = chat.send(text, autonomy=True, **send)
@@ -369,7 +375,7 @@ class PausedTasks:
     def resume_context(self, task):
         task = {**task, **self._charges(task.get('autonomy_run_id'))}
         wake_id = task.get('autonomy_run_id')
-        actions = wake_actions(self.store, self.character_id, wake_id) if wake_id else []
+        actions = wake_actions(self.store, self.chat.cfg.id, wake_id) if wake_id else []
         return json.dumps({
             'resume_request_id': task.get('request_id') or '',
             'task_id': task.get('task_id') or None,

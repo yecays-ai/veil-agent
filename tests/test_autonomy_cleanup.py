@@ -95,7 +95,7 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
         self.assertIn('night quiet hours', context)
         self.assertIn('send piece 4', context)
         self.assertIn('send piece 4', self.controller._context().text)  # until a wake request succeeds
-        self.controller._mark_missed_reported()
+        self.controller._confirm_alarm_delivery()
         self.assertNotIn('send piece 4', self.controller._context().text)
 
     def test_set_next_wake_refuses_quiet_hours_and_reports_remaining_wakes(self):

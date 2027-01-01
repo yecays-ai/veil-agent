@@ -274,7 +274,7 @@ def load_character(root, character_id):
         autonomy = dict(cfg.get('autonomy', {}))
         interval = positive_int(autonomy.get('interval_minutes', 180))
         daily_runs = positive_int(autonomy.get('daily_max_runs', 6))
-        min_alarm_gap = positive_int(autonomy.get('min_alarm_gap_minutes', 15))
+        min_alarm_gap = step_limit(autonomy.get('min_alarm_gap_minutes', 0))
         autonomy_daily = price(autonomy.get('daily_budget_cny', '2'))
         quiet_hours = parse_quiet_hours(autonomy.get('quiet_hours', ''))
         quiet_enabled = autonomy.get('quiet_hours_enabled', quiet_hours is not None)

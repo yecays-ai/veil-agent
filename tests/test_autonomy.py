@@ -1615,10 +1615,10 @@ daily_budget_cny = "2"
         self.assertEqual(len([row for row in stored_records(chat.life_records) if row['title'] == create['title']]), 1)
 
 
-    def test_next_wake_rejects_too_soon_without_rewriting_and_allows_long_range(self):
+    def test_next_wake_allows_near_and_long_range_but_not_past(self):
         self.activity.set(True)
         result, state, _ = self.controller.set_my_alarm({
-            'at': (datetime.now().astimezone() + timedelta(minutes=14)).isoformat(), 'reason': 'Continue research.'})
+            'at': (datetime.now().astimezone() + timedelta(minutes=-1)).isoformat(), 'reason': 'Continue research.'})
         self.assertEqual(state, '被拒绝')
         self.assertIn('No alarm was saved', result)
         self.assertEqual(self.controller._pending_alarms(), [])
@@ -1627,8 +1627,8 @@ daily_budget_cny = "2"
         self.assertEqual(state, '成功', result)
         self.assertEqual(len(AutonomyController(self.chat, self.hub)._pending_alarms()), 1)
         _, state, _ = self.controller.set_my_alarm({
-            'at': (datetime.now().astimezone() + timedelta(minutes=16)).isoformat(),
-            'reason': 'Finish what I was saying.'})
+            'at': (datetime.now().astimezone() + timedelta(minutes=1)).isoformat(),
+            'reason': 'Finish what I was saying.' * 20})
         self.assertEqual(state, '成功')
 
     def test_next_wake_cancellation_and_late_claim_are_at_most_once(self):

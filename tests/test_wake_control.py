@@ -65,6 +65,28 @@ class WakeControlTests(unittest.TestCase):
         call = SimpleNamespace(function=SimpleNamespace(name='set_my_alarm', arguments=args))
         return chat_dispatch._execute_tool_call(self.chat, call, 'request', 'call', False).result
 
+    def test_explicit_gap_and_context_size_are_respected(self):
+        self.reservation_clock()
+        self.assertIn('No alarm was saved', self.schedule_alarm(self.current + timedelta(minutes=1), 'Soon'))
+        self.assertIn('exceed', self.schedule_alarm(self.current + timedelta(hours=1), '字' * 1500))
+        self.assertFalse(self.controller._read_alarms())
+        self.assertEqual(self.controller.adjust_my_clock(dict(mode='silent', minutes=1))[1], '成功')
+
+    def test_status_does_not_retire_an_unconfirmed_alarm(self):
+        self.controller._save_alarms([dict(self.past_alarm('one', 1, 'Note'), state='claimed')])
+        with patch.object(self.controller, '_save_alarms', side_effect=AssertionError):
+            self.controller.status()
+        self.assertEqual(self.controller._read_alarms()[0]['state'], 'claimed')
+
+    def test_due_reuses_alarm_and_daily_count_reads(self):
+        self.reservation_clock()
+        self.schedule_alarm(self.current + timedelta(hours=1), 'Later')
+        with patch.object(self.controller, '_read_alarms', wraps=self.controller._read_alarms) as alarms, \
+                patch.object(self.controller, '_eligible_count', wraps=self.controller._eligible_count) as count:
+            self.assertFalse(self.controller.due())
+            alarms.assert_called_once()
+            count.assert_called_once()
+
     def test_last_ordinary_slot_is_reserved_until_alarm_rings(self):
         self.reservation_clock()
         at = self.current + timedelta(hours=8)
@@ -226,7 +248,9 @@ class WakeControlTests(unittest.TestCase):
         waits = [self.controller._natural_wait(start + timedelta(minutes=7 * i), 90) for i in range(400)]
         self.assertGreater(len(set(waits)), 20)
         self.assertTrue(70 <= sum(waits) / len(waits) <= 110)
-        self.assertTrue(all(20 <= wait <= 270 for wait in waits))
+        self.assertTrue(all(wait > 0 for wait in waits))
+        self.assertLess(min(waits), 20)
+        self.assertGreater(max(waits), 270)
         self.assertEqual(self.controller._natural_wait(start, 90), self.controller._natural_wait(start, 90))
 
     def test_quieter_and_custom_change_the_pace_and_expire_back_to_normal(self):
@@ -427,7 +451,7 @@ class WakeControlTests(unittest.TestCase):
         self.assertEqual(text.count('daily wake limit reached'), 2)
         self.assertIn('Tell Lan good morning.', text)
         self.assertEqual(self.controller._missed_alarm_text(), text)  # not told yet: request may still fail
-        self.controller._mark_missed_reported()
+        self.controller._confirm_alarm_delivery()
         self.assertEqual(self.controller._missed_alarm_text(), '')
 
     def test_alarm_inside_quiet_hours_does_not_ring_late_after_they_end(self):

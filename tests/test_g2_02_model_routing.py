@@ -1331,10 +1331,20 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertFalse(chat.paused_tasks.has_paused_tasks())
         self.assertEqual(runner._read_alarms()[0]['state'], 'cancelled')
 
+    def test_snapshot_and_restart_preserve_claim_when_routing_is_unreadable(self):
+        _, _, _, chat, runner, _ = self._paused_alarm()
+        chat.paused_tasks.path.write_text('{', encoding='utf-8')
+        runner.hub.autonomy = runner
+        with patch.object(runner, '_save_alarms', side_effect=AssertionError):
+            runner.hub.snapshot(0, context='brief')
+            self.assertFalse(runner.due())
+        restarted = type(runner)(chat, runner.hub)
+        self.assertEqual(restarted._read_alarms()[0]['state'], 'claimed')
+
     def test_cancelled_alarm_recovery_marks_missed_only_after_terminal_state(self):
         _, _, _, chat, runner, task = self._paused_alarm()
         chat.paused_tasks.cancel_paused_task(task_id=task['id'])
-        self.assertEqual(runner._read_alarms()[0]['state'], 'missed')
+        self.assertEqual(json.loads(runner.alarm_path.read_text(encoding='utf-8'))['alarms'][0]['state'], 'missed')
         self.assertIn('wake recovery ended before model input', runner._missed_alarm_text())
         self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
 
