@@ -350,8 +350,8 @@ class RecallLifecycle:
     def finish_recall(self, *, space=None, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
                       calibration=0.4, request_id='', read_tools=None):
         debug = self.last_recall_debug
-        read_tools = {'read_memory', 'memory_timeline'} if read_tools is None else read_tools
-        debug['read_tools'] = sorted(read_tools)
+        read_tools = {'read_memory': 'read_memory', 'memory_timeline': 'memory_timeline'} if read_tools is None else read_tools
+        debug['read_tools'] = list(read_tools.values())
         messages, groups, dropped, plan = recall_budget.assemble(
             self._blocks, self._include_opening, space=space, history_tokens=history_tokens,
             protected_tokens=protected_tokens, auxiliary_tokens=auxiliary_tokens, calibration=calibration, read_tools=read_tools)

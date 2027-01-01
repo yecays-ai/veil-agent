@@ -562,13 +562,23 @@ class BoundaryTests(unittest.TestCase):
         self.assertTrue(body.endswith('。'))
         self.assertNotIn('第三句', body)
 
+    def test_tight_budget_without_tools_keeps_the_matching_sentence(self):
+        ending = 'I changed my mind.'
+        block = {'id': 'a', 'group': 'recall', 'matches': ['changed'], 'limit': 0,
+                 'text': '[bucket_id:a] Night\nFirst sentence. ' + 'Many more words. ' * 40 + ending}
+        messages, _, dropped, _ = assemble(
+            [block], False, space=72, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
+            calibration=0.4, read_tools={})
+        self.assertFalse(dropped)
+        self.assertIn(ending, messages['recall']['content'])
+
     def test_unbroken_text_without_a_literal_match_keeps_a_marked_preview(self):
         text = 'one very long sentence without punctuation that keeps going and going ' * 40
         messages, groups, dropped, plan = assemble(
             [{'id': 'x', 'group': 'recall', 'text': '[bucket_id:x]\n' + text,
               'limit': 0, 'priority': 1}],
             False, space=180, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
-            calibration=0.4, read_tools={'read_memory'})
+            calibration=0.4, read_tools={'read_memory': 'read_memory'})
         selected = groups['recall']
         self.assertEqual(1, len(selected))
         self.assertFalse(selected[0]['not_shown'])

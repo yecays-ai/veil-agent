@@ -48,10 +48,10 @@ def split(space, history_need, memory_need, protected, auxiliary_need=0):
 
 def reading_tools(schemas):
     offered = {t.get('function', {}).get('name'): t.get('function', {}) for t in schemas or ()}
-    tools = {'read_memory', 'memory_timeline'}.intersection(offered)
+    tools = {n: n for n in ('read_memory', 'memory_timeline') if n in offered}
     groups = offered.get('expand_capability', {}).get('parameters', {}).get('properties', {}).get('groups', {}).get('items', {}).get('enum', ())
     if 'memory_timeline' not in tools and 'memory_admin' in groups:
-        tools.add('memory_admin')
+        tools['memory_timeline'] = 'memory_admin'
     return tools
 
 
@@ -105,8 +105,7 @@ def project(block, tools, fits=None):
     header, _, body = block['text'].partition('\n')
     related, directory = block.get('related', ''), block.get('directory', '')
     event = block.get('event_id')
-    timeline = 'memory_timeline' in tools or 'memory_admin' in tools
-    reference = f'[event_id:{event}]' if event and timeline else ''
+    reference = f'[event_id:{event}]' if event and 'memory_timeline' in tools else ''
     can_excerpt = 'read_memory' in tools or reference or block.get('kind') == 'suggestion'
     limit = block.get('limit') if can_excerpt and not block.get('pinned') else None
     full = body + ('\n\n' + related if related else '')
@@ -114,7 +113,8 @@ def project(block, tools, fits=None):
         return dict(block, text='\n'.join(filter(None, (header, full, reference, directory))))
 
     pointer = f'read_memory(memory_id="{block["id"]}")' if 'read_memory' in tools else ''
-    suffix = ' '.join(filter(None, ('(Excerpt)', pointer, reference, directory)))
+    marker = '(Excerpt)' if pointer or reference else ''
+    suffix = ' '.join(filter(None, (marker, pointer, reference, directory)))
 
     def render(part):
         return '\n'.join(filter(None, (header, part, suffix)))
