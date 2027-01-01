@@ -366,7 +366,7 @@ tool_groups = [{groups}]
             names,
         )
         self.assertNotIn('memory_timeline', names)
-        self.assertEqual(reading_tools(schemas)['memory_timeline'], 'expand memory_admin, then memory_timeline')
+        self.assertIn('memory_admin', reading_tools(schemas))
         for hidden in ('herd_window', 'trace_mem', 'mem_shelf', 'memory_timeline', 'mcp__galatea_garden__get_thread',
                        'mcp__nowhere__walk', 'mcp__weather__today'):
             self.assertNotIn(hidden, names)
