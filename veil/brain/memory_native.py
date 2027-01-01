@@ -13,7 +13,7 @@ from veil.brain.experience_memory import chat_source_version, visible_chat
 from veil.brain.memory_agent import record_memory
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
 from veil.brain.memory_tool_protocol import (
-    CONTENT_LIMIT, MEMORY_TIMELINE, MEMORY_TOOLS,
+    CONTENT_LIMIT, MEMORY_TOOLS,
     MERGED_MEMORY_LIMIT_BYTES, PINNED_LIMIT, TITLE_LIMIT, WHY_LIMIT,
     MemoryToolResult, turn_provenance,
 )
@@ -100,12 +100,11 @@ class NativeMemoryTools:
         self.autonomy_mode = False
         self.events = memory.event_memory()
         self.sidecar = memory.sidecar
-        if self.events is not None:
-            try:
-                self.events.recover_interrupted()
-            except Exception as exc:
-                logging.getLogger(__name__).warning('startup event recovery failed (%s)', type(exc).__name__)
-        self.tools = [tool for tool in MEMORY_TOOLS if self.events is not None or tool is not MEMORY_TIMELINE]
+        try:
+            self.events.recover_interrupted()
+        except Exception as exc:
+            logging.getLogger(__name__).warning('startup event recovery failed (%s)', type(exc).__name__)
+        self.tools = list(MEMORY_TOOLS)
 
     def _memory_limit(self):
         vals = []
@@ -253,7 +252,7 @@ class NativeMemoryTools:
         content = fields.get('content', '')
         if len(content) > CONTENT_LIMIT:
             previous = self.memory.content_for(memory_id) or ''
-            if not (self.events and self.events.event_for_memory(memory_id)) and len(content) > len(previous):
+            if not self.events.event_for_memory(memory_id) and len(content) > len(previous):
                 too_long.append('content')
         if too_long:
             names = {'title': '标题', 'content': '内容', 'why_remembered': '为什么记'}
@@ -311,7 +310,7 @@ class NativeMemoryTools:
         move_stage, move_to, split_stages = args.get('move_stage'), args.get('move_to'), args.get('split_stages')
         if move_stage and split_stages:
             return 'Use either move_stage+move_to or split_stages, not both.', '被拒绝', summary
-        if self.events is None or not (event_id := self.events.event_for_memory(memory_id)):
+        if not (event_id := self.events.event_for_memory(memory_id)):
             return 'This memory has no experience stages to move or split.', '被拒绝', summary
         if self.memory.surfaced_versions.get(memory_id) != card_revision(card):
             return 'This memory changed or has not been read. Read it again before moving or splitting stages.', '被拒绝', summary
@@ -493,7 +492,7 @@ class NativeMemoryTools:
             return 'Closing an event requires edit_reason explaining what confirmed it ended.', '被拒绝', summary
         if self.memory.surfaced_versions.get(memory_id) != card_revision(card):
             return 'This memory changed or has not been read. Read it again before closing its event.', '被拒绝', summary
-        if self.events is None or not (event_id := self.events.event_for_memory(memory_id)):
+        if not (event_id := self.events.event_for_memory(memory_id)):
             return 'This memory has no open experience event to close.', '被拒绝', summary
         outcome = self.events.close_event(event_id, edit_reason.strip())
         if outcome == 'closed':
@@ -656,7 +655,7 @@ class NativeMemoryTools:
             'link_to': link_to, 'why': why, 'explicit_sources': explicit_sources,
         }, None
 
-    def _format_hold_result(self, saved, fields, link_to, summary):
+    def _format_hold_result(self, saved, link_to, summary):
         memory_id = saved['memory_id']
         if saved.get('duplicate') and not saved.get('changed'):
             return MemoryToolResult(f'This entry is already saved (memory {memory_id}). Nothing changed.', memory_id), '成功', summary
@@ -664,25 +663,20 @@ class NativeMemoryTools:
             before, after = versions
             if before is None or self.memory.surfaced_versions.get(memory_id) == before:
                 self.memory.mark_surfaced({memory_id: after})
-        elif not saved.get('event_id'):
-            self.memory.mark_surfaced({memory_id: card_revision({**fields, 'body': fields['content']})})
-        if event_id := saved.get('event_id'):
-            stage_id = saved.get('stage_id') or ''
-            if saved.get('duplicate'):
-                msg = f'Updated interpretation for stage {stage_id} in memory {memory_id}.'
-                return MemoryToolResult(msg, memory_id, edited=True), '成功', f'修订理解：{summary}'
-            note = self._event_note(saved)
-            if saved.get('separate_linked'):
-                msg = f'Target memory {link_to} is locked; saved as a separate linked memory {memory_id} (event {event_id}, stage {stage_id}).{note}'
-                return MemoryToolResult(msg, memory_id), '成功', f'新建：{summary}（接着 {link_to}）'
-            if link_to:
-                msg = f'Updated memory {memory_id} (event {event_id}, stage {stage_id}): appended new progress.{note}'
-                return MemoryToolResult(msg, memory_id, edited=True), '成功', f'续记：{summary}'
-            msg = f"Saved memory {memory_id} 《{saved['title']}》 (event {event_id}, stage {stage_id}).{note}"
-            return MemoryToolResult(msg, memory_id), '成功', f'新建：{summary}'
-        linked = f'，接着「{self.memory.title_for(link_to) or link_to}」' if link_to and link_to != memory_id else ''
-        text = f'Memory saved. memory_id: {memory_id}' + (f' It continues {link_to}.' if linked else '')
-        return MemoryToolResult(text, memory_id), '成功', f'新建：{summary}{linked}'
+        event_id = saved['event_id']
+        stage_id = saved.get('stage_id') or ''
+        if saved.get('duplicate'):
+            msg = f'Updated interpretation for stage {stage_id} in memory {memory_id}.'
+            return MemoryToolResult(msg, memory_id, edited=True), '成功', f'修订理解：{summary}'
+        note = self._event_note(saved)
+        if saved.get('separate_linked'):
+            msg = f'Target memory {link_to} is locked; saved as a separate linked memory {memory_id} (event {event_id}, stage {stage_id}).{note}'
+            return MemoryToolResult(msg, memory_id), '成功', f'新建：{summary}（接着 {link_to}）'
+        if link_to:
+            msg = f'Updated memory {memory_id} (event {event_id}, stage {stage_id}): appended new progress.{note}'
+            return MemoryToolResult(msg, memory_id, edited=True), '成功', f'续记：{summary}'
+        msg = f"Saved memory {memory_id} 《{saved['title']}》 (event {event_id}, stage {stage_id}).{note}"
+        return MemoryToolResult(msg, memory_id), '成功', f'新建：{summary}'
 
     def _hold(self, args):
         summary = self.preview_summary('hold', args)
@@ -709,8 +703,8 @@ class NativeMemoryTools:
         }
         fields = {k: v for k, v in raw_fields.items() if v}
         source = _merge_provenance(self.memory, parsed['explicit_sources'])
-        saved = record_memory(self.memory, fields, events=self.events, via='hold', source=source)
-        return self._format_hold_result(saved, fields, link_to, summary)
+        saved = record_memory(self.memory, fields, events=self.events, source=source)
+        return self._format_hold_result(saved, link_to, summary)
 
     def _validate_search_args(self, args):
         query = args.get('query')
@@ -822,7 +816,7 @@ class NativeMemoryTools:
             if key not in rows:
                 continue
             title = rows[key]['title'] or rows[key]['name'] or '标题未登记'
-            event_id = rows[key].get('event_id') if self.events else None
+            event_id = rows[key].get('event_id')
             timeline = f' | event_id: {event_id} (memory_admin)' if event_id else ''
             header = f'[Memory ID: {key} | Title: {title}{timeline}]'
             rendered.append((pos, key, header, recall_text(rows[key])))

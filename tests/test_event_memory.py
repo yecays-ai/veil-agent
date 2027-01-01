@@ -575,16 +575,15 @@ class EventMemoryTests(EventFixture):
             self.assertEqual('locked', self.events.close_event(saved['event_id']))
         self.assertEqual('open', self.events.events()[saved['event_id']]['status'])
 
-    def test_events_off_keeps_the_old_save_path(self):
+    def test_event_write_is_the_only_path_without_legacy_settings(self):
         cfg = replace(self.cfg, memory={k: v for k, v in self.cfg.memory.items() if k != 'events'})
         memory = Memory(cfg, self.base_store, self.budget)
         memory.embedder = lambda: None
         self.addCleanup(memory.__exit__, None, None, None)
         native = NativeMemoryTools(memory, 8192)
-        self.assertIsNone(native.events)
-        self.assertNotIn('memory_timeline', [tool.name for tool in native.tools])
-        native.invoke('hold', {'content': 'A standalone fictional memory.', 'title': 'Standalone'})
-        self.assertEqual(len(fixture_event_read(memory, 'events')), 0)
+        self.assertIn('memory_timeline', [tool.name for tool in native.tools])
+        native.invoke('hold', {'content': 'A fictional memory.', 'title': 'Experience'})
+        self.assertEqual(len(fixture_event_read(memory, 'events')), 1)
 
     def test_split_only_moves_committed_stages_and_rolls_back_as_one_change(self):
         first = self.events.record('The lantern started glowing.', 'Lantern')

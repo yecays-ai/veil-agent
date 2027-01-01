@@ -34,12 +34,16 @@ def memory_dir(root, character):
     return directory
 
 
-def record_memory(memory, fields, *, events, via, source=None, source_key=''):
+def record_memory(memory, fields, *, events, source=None, source_key=''):
     """Write a new experience or append new progress directly onto an existing memory."""
-    link, settings = fields.get('link_to'), (memory.cfg.memory or {}).get('events')
-    if not events or not isinstance(settings, dict) or not settings.get('enabled', True):
-        return {'memory_id': memory.created_id(memory.call('hold', fields, via=via))}
-
+    link = fields.get('link_to')
+    fingerprint = memory.write_fingerprint(fields)
+    legacy = memory.write_fingerprint({k: v for k, v in fields.items() if k not in ('link_to', 'meaning')})
+    with BrainRead(memory.brain_authority.db_path) as reader:
+        receipt = memory.brain_authority._find_pending_claim(reader.connection, 'hold', fingerprint, legacy)
+    if receipt:
+        memory.brain_authority.acknowledge(receipt.seq, receipt.operation_id)
+        return {'memory_id': receipt.memory_id, 'duplicate': True, 'changed': False}
     locked = False
     if link:
         with BrainRead(memory.brain_authority.db_path) as reader:
@@ -78,9 +82,6 @@ class Memory(RecallLifecycle):
     def event_memory(self):
         config = self.cfg.memory or {}
         settings = config.get('events')
-        explicit = isinstance(settings, dict)
-        if not explicit and config.get('experience') is None:
-            return None
         with self.mutex:
             if not hasattr(self, '_event_memory'):
                 from veil.brain.event_memory import EventMemory
