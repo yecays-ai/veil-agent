@@ -666,6 +666,57 @@ class InteractionAwarenessTests(unittest.TestCase):
         result, _ = query_chat_history(chat, {'message_id': ref}, wrap_untrusted_tool_data)
         self.assertIn(f'[{ref}] {original}', result)
 
+    def test_dated_search_converts_only_candidates_and_keeps_original_context_and_order(self):
+        from veil.chat import chat_search
+
+        chat, _ = _make_chat(self.root, model_reply=lambda *args: response(*args))
+        chat.cfg.tools['max_result_bytes'] = 12000
+        for i in range(40):
+            day = '23' if i in (10, 30) else '22'
+            record = {'role': 'user', 'content': f'row-{i}', 'time': f'2026-12-{day}T12:00:00+08:00',
+                      'media': {'id': f'voice-{i}', 'kind': 'voice'}}
+            if i != 9:  # Preserve a legacy ID in the neighbouring context.
+                record['message_id'] = f'm{i}'
+            if i in (8, 11):
+                record['delivery_rejected'] = True
+            if i == 31:
+                record['recalled'] = True
+            if i == 28:
+                record.update(print_receipt=True, delivery_rejected=True)
+            if i == 29:
+                record['content'] = '[悄悄话]{"secret":"hidden badge","hint":"sealed note"}'
+            chat.store.append(chat.path, record)
+        chat.voice_info = lambda mid: {'transcript': 'ribbon clasp' if mid == 'voice-10' else 'ribbon' if mid == 'voice-30' else 'context'}
+        rows = [processing.chat_event(r) for r in chat.store.read_incremental(chat.path)]
+        rows = [r for r in rows if chat_search.character_can_read_chat(r)]
+        for record in rows:
+            record['content'] = chat_search.character_chat_text(record['content'], record['message_id'])
+            if chat_search._visible(record):
+                chat_search._append_transcript(chat, record)
+        args = {'keywords': ['ribbon', 'clasp'], 'since': '2026-12-23', 'until': '2026-12-23'}
+        first, last = chat_search.date_range(args['since'], args['until'])
+        expected = chat_search.search_chat(rows, args['keywords'], first, last, reader='Lan', limit=12000)[0]
+        def response(index, messages, tools):
+            schema = next(t['function'] for t in tools if t['function']['name'] == 'dig_back')
+            self.assertNotIn('pending_only', schema['parameters']['properties'])
+            if index == 1:
+                return _tool_message(('search', schema['name'], args)), 20, 10, 0, 'tool_calls'
+            self.assertEqual(messages[-1]['content'], expected)
+            self.assertLess(expected.index('row-10'), expected.index('row-30'))
+            self.assertIn('row-7', expected)
+            self.assertIn('row-12', expected)
+            self.assertNotIn('hidden badge', expected)
+            return _text_message('Found it.'), 20, 5, 0, 'stop'
+        # Count only work inside the search, then exercise the offered tool through chat.
+        with patch.object(processing, 'chat_event', wraps=processing.chat_event) as convert, \
+                patch.object(chat, 'voice_info', wraps=chat.voice_info) as transcript:
+            result, state = query_chat_history(chat, args, wrap_untrusted_tool_data)
+            self.assertEqual((result, state), (expected, '成功'))
+            self.assertEqual(convert.call_count, 11)
+            self.assertLessEqual(transcript.call_count, 10)
+        self.assertEqual(chat.store.read(chat.path)[9]['content'], 'row-9')
+        chat.send('Find the ribbon and clasp conversation from December 23.')
+
     def test_recent_reuses_chat_rows_for_interaction_notice(self):
         chat, _ = _make_chat(self.root)
         _save_message(chat, 'snapshot', 'user')

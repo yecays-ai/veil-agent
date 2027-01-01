@@ -7,11 +7,15 @@ if not exist ".local-tmp" mkdir ".local-tmp"
 set "TEMP=%CD%\.local-tmp"
 set "TMP=%TEMP%"
 if exist ".venv\Scripts\python.exe" goto check_existing_python
-py -3 -c "import sys; assert (3, 11) <= sys.version_info[:2] < (3, 13)" >nul 2>&1
-if errorlevel 1 goto no_python
-py -3 -m venv .venv
-if errorlevel 1 goto failed
-goto install
+for %%V in (3.12 3.11) do (
+    py -%%V -c "import sys; assert (3, 11) <= sys.version_info[:2] < (3, 13)" >nul 2>&1
+    if not errorlevel 1 (
+        py -%%V -m venv .venv
+        if errorlevel 1 goto failed
+        goto install
+    )
+)
+goto no_python
 :check_existing_python
 ".venv\Scripts\python.exe" -c "import sys; assert (3, 11) <= sys.version_info[:2] < (3, 13)" >nul 2>&1
 if errorlevel 1 goto no_python
