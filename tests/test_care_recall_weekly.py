@@ -83,16 +83,16 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             self.assertNotIn('快递发货', brief_cancelled)
             listed = json.loads(records.invoke({'action': 'list', 'kind': 'note'})[0])
             self.assertEqual(next(r for r in listed if r['id'] == ship['id'])['occurrence']['followup'], 'cancelled')
-            res = records.invoke({'action': 'followup', 'id': ship['id'], 'occurrence_day': '2026-12-26', 'followup_status': 'active'})
+            res = records.invoke({'action': 'update', 'id': ship['id'], 'occurrence_day': '2026-12-26', 'state': 'active'})
             self.assertEqual(res[1], '成功', res)
             brief_restored = state_brief(life_rows=rows, today='2026-12-26', reference='2026-12-26T16:05:00+08:00',
                                          checks=records.daily_checks())
             self.assertIn('🚚 快递发货 [today]', brief_restored)
 
             # 4. completed via real tool invoke -> clears completely
-            res = records.invoke({'action': 'followup', 'id': pack['id'], 'occurrence_day': '2026-12-25', 'followup_status': 'completed'})
+            res = records.invoke({'action': 'update', 'id': pack['id'], 'occurrence_day': '2026-12-25', 'state': 'completed'})
             self.assertEqual(res[1], '成功', res)
-            res = records.invoke({'action': 'followup', 'id': ship['id'], 'occurrence_day': '2026-12-26', 'followup_status': 'completed'})
+            res = records.invoke({'action': 'update', 'id': ship['id'], 'occurrence_day': '2026-12-26', 'state': 'completed'})
             self.assertEqual(res[1], '成功', res)
             rows = stored_records(records)
             fmap_done = records.daily_checks()
@@ -120,7 +120,7 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             self.assertEqual(records.daily_checks()['days']['2026-12-25'][pack['id']]['state'], 'completed')
             records.write({'id': pack['id'], 'state': 'active'}, 'user')
             self.assertEqual(records.daily_checks()['days']['2026-12-25'][pack['id']]['state'], 'unchecked')
-            records.invoke({**args, 'followup_status': 'completed'})
+            records.invoke({'action': 'update', 'id': ship['id'], 'state': 'completed'})
             records.write({'id': ship['id'], 'state': 'active'}, 'user')
             self.assertIn('Ship [today]', state_brief(life_rows=stored_records(records), today='2026-12-26', checks=records.daily_checks()))
             clock.return_value = '2027-01-02T10:00:00+08:00'
@@ -154,6 +154,10 @@ class CareRecallAndWeeklyTests(unittest.TestCase):
             self.assertIn('Pack updated', brief)
             self.assertNotIn('unconfirmed from yesterday', brief)
             self.assertEqual(stored_records(records)[0]['date'], '2026-12-25')
+            clock.return_value = '2027-01-05T10:00:00+08:00'
+            records = LifeRecords(records.store, 'fixture')
+            records.write({**args, 'state': 'active'}, 'user')
+            self.assertEqual(records.daily_checks()['days']['2026-12-25'][row['id']]['state'], 'unchecked')
 
     @patch('veil.life.life_records.now', return_value='2026-12-25T10:00:00+08:00')
     def test_same_day_undo_after_reopen_is_not_reconstructed_as_done(self, clock):

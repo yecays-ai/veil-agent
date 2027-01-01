@@ -115,7 +115,6 @@ tool_groups = [{groups}]
         chat.attachment_reader = chat.attachment_saver = chat.publish_timeline = Mock()
         chat.user_notices = Mock()
         chat.sticker_library = Mock()
-        chat.sticker_library.pack_summary.return_value = ''
         chat.mcp_services.schemas.return_value = []
         chat.mcp_services.has_stateful_services.return_value = True
         (chat.store.root / chat.cfg.id / 'health-reports' / 'archive').mkdir(parents=True)
@@ -125,7 +124,7 @@ tool_groups = [{groups}]
             report = chat.tool_inventory_snapshot
         sizes = {row['name']: row['bytes'] for row in report['rows']}
         self.assertFalse(tool_access.LOCAL_TOOL_POLICIES.keys() - sizes.keys())
-        self.assertTrue({'quest_check', 'ledger', 'stickers', 'peek_phone_screen', 'minime'} <= sizes.keys())
+        self.assertTrue({'quest_check', 'ledger', 'stickers', 'minime'} <= sizes.keys())
         self.assertEqual([name for name in sizes if group_of(name) == 'other'], [])
         if large := {name: size for name, size in sizes.items() if size > BUDGET['tool']}:
             warnings.warn(f"Tool definitions above advisory {BUDGET['tool']} bytes: {large}")
@@ -172,7 +171,6 @@ tool_groups = [{groups}]
         from veil.phone_activity import activity
         directory = self.chat.store.root / self.cfg.id
         self.assertNotIn('check_phone', self.names())
-        self.assertNotIn('peek_phone_screen', self.names())
         key = activity(directory, 'pair', device='demo')['key']
         activity(directory, 'report', device='demo', key=key, body={'event': '打开 相册\n电量 50\n已锁定\n开始充电'})
 
@@ -182,14 +180,9 @@ tool_groups = [{groups}]
             return _execute_tool_call(self.chat, request, 'probe', name, False, offered=offered)
 
         self.assertIn('check_phone', self.names())
-        self.assertIn('peek_phone_screen', self.names())
+        self.assertNotIn('peek_phone_screen', self.names())
         self.assertNotIn('ask_phone_screen', self.names())
         self.assertNotIn('check_phone', str(next(t for t in chat_tools.tool_schemas(self.chat) if t['function']['name']=='expand_capability')))
-        self.assertEqual(call('peek_phone_screen', reason='May I see your screen?').state, '被拒绝')
-        self.assertFalse(self.chat.pending_approvals.screen_share_request())
-        with patch('veil.autonomy.phone_push.has_subscription', return_value=True):
-            self.assertEqual(call('peek_phone_screen', reason='May I see your screen?').state, '成功')
-        self.assertTrue(self.chat.pending_approvals.screen_share_request())
         result = call('check_phone', app='相册')
         self.assertEqual(result.state, '成功')
         self.assertIn('打开 相册（🔋 50% · 未收到离开记录）', result.result)
@@ -203,7 +196,6 @@ tool_groups = [{groups}]
         self.assertIn('🔋 50%', closed)
         activity(directory, 'disable', device='demo')
         self.assertNotIn('check_phone', self.names())
-        self.assertNotIn('peek_phone_screen', self.names())
         self.assertEqual(call('check_phone').state, '被拒绝')
 
     def test_my_log_daily_tool_rankings(self):
@@ -239,7 +231,7 @@ tool_groups = [{groups}]
                 self.assertNotIn('样例相册', str(messages))
                 self.assertNotIn('31.222200', str(messages))
                 self.assertIn('check_phone', tools)
-                self.assertIn('peek_phone_screen', tools)
+                self.assertNotIn('peek_phone_screen', tools)
                 reply = tool_response([_call('check_phone', {}, 'read'),
                                    _call('check_phone', {'topic': '睡眠', 'day': 'today'}, 'sleep')])
             else:

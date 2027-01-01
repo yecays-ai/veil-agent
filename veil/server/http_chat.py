@@ -12,7 +12,6 @@ from starlette.responses import FileResponse
 from veil.autonomy import phone_push
 from veil.chat.attachment_utils import (
     MAX_ATTACHMENT_BYTES,
-    MAX_PHOTO_BYTES,
     MAX_VOICE_UPLOAD_BYTES,
     MEDIA_ID_PATTERN,
     VOICE_MIME,
@@ -24,6 +23,7 @@ from veil.phone_activity import activity_revision
 from veil.server import chat_timeline
 from veil.server.chat_translation import translate_bubble
 from veil.server.http_transport import (
+    MAX_BODY,
     MAX_GENERATED_VOICE_BYTES,
     MAX_MEDIA_BYTES,
     SECURITY_HEADERS,
@@ -186,44 +186,6 @@ class ChatRoutes:
             return http_response(200, {'ok': True, 'item': self.hub.decide_pending(body)})
         except UserError as exc:
             return http_response(409 if '已经' in str(exc) or '不在了' in str(exc) else 400, {'error': str(exc)})
-
-    def _phone_screen_share(self, body=None):
-        if self.chat_device() != 'phone':
-            return http_response(403, {'error': 'phone share only'})
-        hub = self.hub
-        if not hub.chat or hub.stopping or hub.stopped:
-            return http_response(503, {'error': 'chat unavailable'})
-        try:
-            with hub.cond:
-                current = hub.chat.pending_approvals.screen_share_request()
-                if body is None:
-                    return http_response(200, {'request_id': current['id'] if current else '',
-                                               'prompt': current['prompt'] if current else ''})
-                if not current or body.get('request_id') != current['id']:
-                    return http_response(409, {'error': '截图申请已处理或过期'})
-                if set(body) != {'request_id', 'data'} or not isinstance(body['data'], str):
-                    raise ValueError
-                raw = base64.b64decode(body['data'].replace('\r', '').replace('\n', ''), validate=True)
-                if not 0 < len(raw) <= MAX_PHOTO_BYTES:
-                    raise ValueError
-                request_id = 'phone-screen-' + current['id']
-                # A crash after chat admission must not send a second image for the same request.
-                saved = hub._saved_user_row(request_id)
-                if saved and (saved.get('delivery_rejected') or not saved.get('media')):
-                    return http_response(409, {'error': '原截图未送达，请发起新申请'})
-                if not saved and request_id not in hub.input_coordinator.submissions:
-                    media = hub.media.save_media('image/jpeg', raw, 'phone-screen.jpg')
-                    if not media:
-                        raise ValueError
-                    result, _ = hub.submit('我主动分享的图片（回应手机截图申请）', request_id, media['id'], source='phone')
-                    if result not in ('accepted', 'duplicate'):
-                        return http_response(409, {'error': '截图未确认送达，请查看聊天记录'})
-                hub.decide_pending({'id': current['id'], 'decision': 'approved'}, shared_screen=True)
-                return http_response(200, {'ok': True})
-        except (ValueError, TypeError, base64.binascii.Error):
-            return http_response(400, {'error': '请选择一张不超过 5 MB 的 JPEG 图片'})
-        except (OSError, UserError):
-            return http_response(503, {'error': '此次截图分享结果未确认，请查看聊天记录'})
 
     def _post_approve(self, body):
         answer = body.get('answer')
@@ -538,10 +500,7 @@ class ChatRoutes:
         try:
             if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
                 raise ValueError('JSON is required.')
-            length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= 2048:
-                raise ValueError('Score body exceeds the limit.')
-            raw_body = await self._read_body_async(2048)
+            raw_body = await self._read_body_async(MAX_BODY)
         except ValueError as exc:
             return http_response(400, {'error': str(exc)})
         try:

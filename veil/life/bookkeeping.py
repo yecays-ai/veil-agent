@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+from calendar import monthrange
 from collections import Counter
 from contextlib import closing
 from datetime import date, datetime
@@ -49,8 +50,8 @@ def cents(value, positive=False):
     return value
 
 
-def string(value, length=240):
-    require(isinstance(value, str) and len(value) <= length)
+def string(value, length=None):
+    require(isinstance(value, str) and (length is None or len(value) <= length))
     return value
 
 
@@ -185,7 +186,7 @@ def merge_prefs(existing, data, *, expected):
         require(type(data['allowComments']) is bool)
         result['allowComments'] = data['allowComments']
     if 'monthStartDay' in data:
-        require(type(data['monthStartDay']) is int and 1 <= data['monthStartDay'] <= 28)
+        require(type(data['monthStartDay']) is int and 1 <= data['monthStartDay'] <= 31)
         result['monthStartDay'] = data['monthStartDay']
     if 'walletPrefs' in data:
         require(isinstance(data['walletPrefs'], dict) and not set(data['walletPrefs']) - MEMBER_ROLES.keys())
@@ -254,17 +255,6 @@ def import_data(data, state):
         account['opening_cents'] = opening
     result['prefs'] = merge_prefs(state['prefs'], data.get('prefs', {}), expected=None)
     return result, restore
-
-
-def linked_transaction(chat, key):
-    path = chat.store.root / chat.cfg.id / 'bookkeeping.sqlite3'
-    if not path.is_file():
-        return None
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-        row = db.execute('SELECT data FROM transactions WHERE id=?', (key,)).fetchone()
-        if row:
-            tx = json.loads(row[0])
-            return {'title': tx['title'], 'date': tx['dateKey'], 'commented': bool(tx.get('comment'))}
 
 
 def execute(chat, body=None, *, actor='user', record_id=None):
@@ -411,7 +401,7 @@ BOOKKEEPING_TOOL = {'type':'function','function':{
     'parameters':{'type':'object','properties':{
         'action':{'type':'string','enum':['view','add_transaction','comment']},
         'memberId':{'type':'string','enum':list(MEMBER_IDS)},
-        'id':{'type':'string','maxLength':120}, 'comment':{'type':'string','maxLength':240},
+        'id':{'type':'string','maxLength':120}, 'comment':{'type':'string'},
         'month':{'type':'string','description':'YYYY-MM or current.'},
         'offset':{'type':'integer','minimum':0},
         'data':{'type':'object','description':'Required for add_transaction.','properties':{
@@ -426,17 +416,25 @@ BOOKKEEPING_TOOL = {'type':'function','function':{
 }}
 
 
+def period_start(year, month, start_day):
+    return date(year, month, min(start_day, monthrange(year, month)[1]))
+
+
 def period_key(key, start_day):
-    if int(key[8:]) >= start_day:
+    day = date.fromisoformat(key)
+    if day >= period_start(day.year, day.month, start_day):
         return key[:7]
-    year, month = int(key[:4]), int(key[5:7])
-    return f'{year - (month == 1):04d}-{month - 1 or 12:02d}'
+    return f'{day.year - (day.month == 1):04d}-{day.month - 1 or 12:02d}'
 
 
 def period_keys(state):
-    start = state['prefs']['monthStartDay']
+    start, today = state['prefs']['monthStartDay'], date.today()
+    current = period_key(today.isoformat(), start)
+    year, month = map(int, current.split('-'))
+    begin = period_start(year, month, start)
+    end = period_start(year + (month == 12), month % 12 + 1, start)
     dates = {row['dateKey'] for row in state['transactions']}
-    return {'current': period_key(date.today().isoformat(), start),
+    return {'current': current, 'start': begin.isoformat(), 'end': end.isoformat(), 'daysLeft': (end - today).days,
             **{key: period_key(key, start) for key in dates}}
 
 
@@ -461,18 +459,16 @@ def invoke(chat, args, record_id):
         record_id = record_id or uuid4().hex
     result = execute(chat, args, actor='character', record_id=record_id)
     result.pop('wallet')
-    if args['action'] == 'comment' or (args['action'] == 'view' and 'id' in args):
-        tx = next((t for t in result['transactions'] if t['id'] == args['id']), None)
-        require(tx, 'Transaction no longer exists.')
-        chat.turn.ledger_seen[tx['id']] = stable_hash(tx)
-        return dump({'transaction': model_row(tx)}), '成功', 'ledger'
-    if args['action'] == 'add_transaction':
-        receipt = next((row for row in result['transactions'] if row['id'] == record_id), None)
-        if receipt is None:
+    adding = args['action'] == 'add_transaction'
+    if adding or args['action'] == 'comment' or (args['action'] == 'view' and 'id' in args):
+        key = record_id if adding else args['id']
+        tx = next((row for row in result['transactions'] if row['id'] == key), None)
+        if adding and tx is None:
             raise RuntimeError('Transaction receipt unavailable.')
-        chat.turn.ledger_seen[record_id] = stable_hash(receipt)
-        response = {'transaction': model_row(receipt)}
-        if 'warning' in result:
+        require(tx, 'Transaction no longer exists.')
+        chat.turn.ledger_seen[key] = stable_hash(tx)
+        response = {'transaction': model_row(tx)}
+        if adding and 'warning' in result:
             response['warning'] = result['warning']
         return dump(response), '成功', 'ledger'
     member, month, offset = args.get('memberId'), args.get('month'), args.get('offset', 0)

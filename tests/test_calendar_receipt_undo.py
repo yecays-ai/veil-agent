@@ -99,7 +99,7 @@ class CalendarReceiptUndoTests(unittest.TestCase):
             row = self.records.write(dict(id=key, title=str(i)), 'user')
         row = stored_records(self.records)[0]
         args = dict(action='update', id=key, title='Changed', expected_revision=row['revision'])
-        result, state, _ = self.records.invoke(args, revisions={})
+        result, state, _ = self.records.invoke(args, revisions={}, approval=lambda _: 'y')
         self.assertEqual(state, '成功')
         self.assertNotIn('history', json.loads(result))
         latest = json.loads(self.records.invoke(dict(action='list', id=key))[0])[0]

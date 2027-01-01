@@ -2,7 +2,7 @@
 import json
 import threading
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from veil.core.agent_types import UserError
 from veil.core.facts import stable_hash
@@ -14,12 +14,11 @@ from veil.tools.job_control import (
     directory_page,
 )
 
-CLOSED_FORGOTTEN_AFTER = timedelta(days=30)
 STATES = ('passing', 'kept', 'done', 'dropped')
 
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
-    'description': 'Private ideas. Touch edits/reopens. Query open or recently closed. Page via next_offset + version. Detail includes links.',
+    'description': 'Private ideas. Touch edits/reopens. Query open or closed. Page via next_offset + version. Detail includes links.',
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['create', 'touch', 'keep', 'done', 'drop', 'list', 'list_closed', 'detail']},
         'text': {'type': 'string'},
@@ -39,10 +38,6 @@ def _preview(text):
 
 def _now():
     return datetime.now().astimezone()
-
-
-def _parse(value):
-    return datetime.fromisoformat(value)
 
 
 class ThoughtIndex:
@@ -68,18 +63,14 @@ class ThoughtIndex:
         try:
             return (isinstance(item, dict) and isinstance(item.get('id'), str)
                     and isinstance(item.get('text'), str) and item.get('state') in STATES
-                    and _parse(item['created_at'])
-                    and _parse(item['last_touched']) and isinstance(item.get('memory_ids'), list))
+                    and datetime.fromisoformat(item['created_at'])
+                    and datetime.fromisoformat(item['last_touched']) and isinstance(item.get('memory_ids'), list))
         except (KeyError, TypeError, ValueError):
             return False
 
     def _save(self, thoughts):
         data = (json.dumps({'thoughts': thoughts}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
         atomic_write_bytes(self.path, data, mode=None, sync_parent=False)
-
-    def _settle(self, stamp):
-        return [item for item in self._read() if item['state'] in ('passing', 'kept')
-                or stamp - _parse(item['last_touched']) <= CLOSED_FORGOTTEN_AFTER]
 
     @staticmethod
     def _visible(item, sources):
@@ -93,7 +84,7 @@ class ThoughtIndex:
         action = args.get('action')
         with self.lock:
             stamp = self.clock()
-            thoughts = self._settle(stamp)
+            thoughts = self._read()
             active = [item for item in thoughts if self._visible(item, sources)]
             if action in ('list', 'list_closed'):
                 query = args.get('query', '')
@@ -129,8 +120,7 @@ class ThoughtIndex:
                     return 'The idea needs text.', '被拒绝', 'thought'
                 text = text.strip()
             memory_id = args.get('memory_id')
-            if memory_id is not None and (not isinstance(memory_id, str) or not memory_id.strip()
-                                          or len(memory_id) > 80):
+            if memory_id is not None and (not isinstance(memory_id, str) or not memory_id.strip()):
                 return 'memory_id must be a valid memory ID.', '被拒绝', 'thought'
             if 'keep' in args and (action not in ('create', 'touch') or type(args['keep']) is not bool):
                 return 'Use keep=true with create or touch.', '被拒绝', 'thought'

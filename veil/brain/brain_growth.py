@@ -24,8 +24,6 @@ def _bounds(period, start, end, today):
             lo, hi = sorted(datetime.strptime(v[:10], '%Y-%m-%d').date() for v in (start, end))
         except ValueError as exc:
             raise ValueError('日期格式无效，应为 YYYY-MM-DD。') from exc
-        if (hi - lo).days >= 366:
-            raise ValueError('自定义日期范围不能超过 366 天。')
         return lo, hi
     return today - timedelta(days={'today': 0, '30d': 29}.get(period, 6)), today
 
@@ -99,12 +97,8 @@ def _growth_statistics(con, range_key, from_date='', to_date=''):
     today = datetime.now().date()
     lo, hi = _bounds(range_key, from_date, to_date, today)
     bounds = lo.isoformat(), hi.isoformat()
-    stats = {}
-    for i in range((hi - lo).days + 1):
-        day = lo + timedelta(days=i)
-        key = day.strftime('%Y-%m-%d')
-        stats[day] = dict(date=key, label='今天' if day == today else key[5:].replace('-', '/'),
-                         **dict.fromkeys(_COUNTS, 0), net_growth=0, cumulative=0, cumulative_created=0, by_type={})
+    stats = defaultdict(lambda: dict.fromkeys(_COUNTS, 0))
+    sparse = (hi - lo).days >= 366
     stamp = datetime.now().isoformat(timespec='seconds')
     counts, kinds, buckets = Counter(), Counter(), Counter()
     day_kinds = defaultdict(Counter)
@@ -125,9 +119,9 @@ def _growth_statistics(con, range_key, from_date='', to_date=''):
             for change in moves:
                 if day < lo:
                     pre_delta += 1 if change == 'restored' else -1
-                elif day in stats:
+                elif day <= hi:
                     stats[day][change] += 1
-            if op == 'state' and not moves and day in stats:
+            if op == 'state' and not moves and lo <= day <= hi:
                 stats[day]['other_state'] += 1
         rows = con.execute('SELECT id,created,type,bucket,is_tombstone,is_deleted,pinned IS TRUE,vector_state FROM memories')
         for key, time, kind, bucket, tombstone, deleted, pinned, vector_state in rows:
@@ -144,29 +138,34 @@ def _growth_statistics(con, range_key, from_date='', to_date=''):
             day = _day(time)
             if day and day < lo:
                 pre_created += 1
-            elif day in stats:
+            elif day and day <= hi:
                 stats[day]['added'] += 1
                 day_kinds[day][kind] += 1
         for _, time, event in _events(con):
             counts['events'] += 1
             counts['events_pending_story'] += bool(event.get('story_pending'))
             counts['events_pending_review'] += bool(event.get('pending_review'))
-            if (day := _day(time)) in stats:
+            if (day := _day(time)) and lo <= day <= hi:
                 stats[day]['events_created'] += 1
         for time, in con.execute(*_dated('versions', 'time', 'time', bounds)):
-            if (day := _day(time)) in stats:
+            if (day := _day(time)) and lo <= day <= hi:
                 stats[day]['updated'] += 1
         for time, in _event_updates(con, bounds, 'at'):
-            if (day := _day(time)) in stats:
+            if (day := _day(time)) and lo <= day <= hi:
                 stats[day]['events_updated'] += 1
 
     stock, total = pre_created + pre_delta - unlogged, pre_created
-    for day, row in stats.items():
+    days = []
+    dates = sorted(stats) if sparse else (lo + timedelta(days=i) for i in range((hi - lo).days + 1))
+    for day in dates:
+        row = stats[day]
+        key = day.isoformat()
+        row.update(date=key, label='今天' if day == today else key[5:].replace('-', '/'))
         net = row['added'] + row['restored'] - row['archived'] - row['deleted']
         stock, total = stock + net, total + row['added']
         row.update(net_growth=net, cumulative=max(0, stock), cumulative_created=max(0, total),
                    by_type=dict(day_kinds[day]))
-    days = list(stats.values())
+        days.append(row)
     summary = dict(total_created=counts['active'] + counts['archived'] + counts['deleted'],
                    **{f'total_{k}': counts[k] for k in ('active', 'archived', 'deleted', 'events')},
                    history_incomplete=bool(unlogged),
@@ -174,7 +173,7 @@ def _growth_statistics(con, range_key, from_date='', to_date=''):
                        f'有 {unlogged} 条历史归档或删除记忆缺少写入账本流水，无法精确重建其状态变更时间'
                        if unlogged else ''), by_type=dict(kinds), by_bucket=dict(buckets),
                    last_updated_at=stamp)
-    summary.update(from_date=days[0]['date'], to_date=days[-1]['date'])
+    summary.update(from_date=bounds[0], to_date=bounds[1], sparse=sparse)
     for key in _COUNTS[:5]:
         summary[f'actual_{key}'] = sum(row[key] for row in days)
     for key in ('events_created', 'events_updated', 'net_growth'):
@@ -216,7 +215,7 @@ def memory_changes(db, start, end, *, snapshot=None):
             return records, maintenance
         # Walk backward from the live card. A later edit holds the previous edit's result,
         # even when that later edit falls outside the requested report window.
-        original, event_original = {}, {}
+        event_original = {}
         original = {mid: (title, text) for mid, title, text in con.execute(
             'SELECT id,title,body FROM memories WHERE id IN '
             '(SELECT memory_id FROM versions WHERE substr(time,1,10)>=?)', (start,))}

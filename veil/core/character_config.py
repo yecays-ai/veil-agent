@@ -187,9 +187,6 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             if 'desktop_file_read' in cfg else False,
             'lab': tools.get('lab', 'lab'),
             'lab_max_write_bytes': positive_int(tools.get('lab_max_write_bytes', 200000)),
-            'reply_later_max_hours': positive_int(tools.get('reply_later_max_hours', 24)),
-            'reply_later_max_deferrals': positive_int(tools.get('reply_later_max_deferrals', 2)),
-            'reply_later_max_pending': positive_int(tools.get('reply_later_max_pending', 3)),
             'reply_later_daily_wakes': positive_int(tools.get('reply_later_daily_wakes', 20)),
         }
         groups = tuple(raw_tools.get('tool_groups', ()))

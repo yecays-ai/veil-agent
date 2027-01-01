@@ -1,5 +1,6 @@
 """Record bounded recent experiences for this role and combine them with autonomous activity for the next turn."""
 import json
+from bisect import bisect_right
 from datetime import timedelta
 
 from veil import prompts
@@ -75,7 +76,7 @@ def _glance_entry(activity, cfg):
     return {
         'id': 'glance:' + activity['started_at'], 'kind': 'glance', 'time': activity['started_at'],
         'foreground': {k: str(activity.get('foreground', {}).get(k) or '')[:200] for k in ('application', 'title')},
-        'account': str(activity.get('note') or activity.get('decision') or '')[:600],
+        'account': str(activity.get('note') or activity.get('decision') or ''),
         'actions': [{k: str(a.get(k) or '')[:lim] for k, lim in (('tool', 80), ('path', 120), ('state', 40))}
                     for a in activity.get('tools', [])[:4] if isinstance(a, dict)],
         'result': activity.get('result', ''),
@@ -87,19 +88,21 @@ def _glance_entry(activity, cfg):
 
 
 def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOMY_LIMIT):
+    ref = aware_record_time(now_stamp) if now_stamp else None
+    cutoff = ref - timedelta(hours=RECENT_AUTONOMY_HOURS) if ref else None
+
+    def eligible(row):
+        return (isinstance(row, dict) and aware_record_time(row.get('started_at'))
+                and (not ref or not (end := aware_record_time(row.get('finished_at') or row.get('time'))) or end <= ref))
+
     try:
-        rows = store.read_tail(f'{cfg.id}/autonomy.jsonl', 12)
+        rows = store.read_tail(f'{cfg.id}/autonomy.jsonl', limit, where=eligible)
     except (OSError, UserError):
         return []
-    ref = aware_record_time(now_stamp) if now_stamp else None
-    cutoff = (ref - timedelta(hours=RECENT_AUTONOMY_HOURS)) if ref is not None else None
     picked = []
     for row in activity_deliveries(store, cfg, reversed(rows)):
-        if not isinstance(row, dict) or (when := aware_record_time(started := row.get('started_at'))) is None:
-            continue
-        if ref is not None and (fin := aware_record_time(row.get('finished_at') or row.get('time'))) is not None and fin > ref:
-            continue
-        if cutoff is not None and when < cutoff and picked:
+        started = row['started_at']
+        if cutoff and picked and aware_record_time(started) < cutoff:
             continue
         note = short_text(activity_note(row), 220)
         picked.append({
@@ -110,8 +113,6 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
             **({'unsent_thought': short_text(row['deferred_thought'], 240)}
                if isinstance(row.get('deferred_thought'), str) and row['deferred_thought'].strip() else {}),
         })
-        if len(picked) >= limit:
-            break
     return list(reversed(picked))
 
 
@@ -149,10 +150,23 @@ def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False)
     if not combined:
         return None
     combined.sort(key=lambda it: str(it.get('time') or ''))
-    while combined and len(json.dumps(combined, ensure_ascii=False).encode('utf-8')) > MAX_CONTEXT_BYTES - 1200:
-        combined.pop(0)
-    return (prompts.text('memory.recent_experiences.frame').rstrip('\n') + '\nRecords: '
-            + json.dumps(combined, ensure_ascii=False, separators=(',', ':'))) if combined else None
+    frame = prompts.text('memory.recent_experiences.frame').rstrip('\n') + '\nRecords: '
+
+    def render(rows):
+        return frame + json.dumps(rows, ensure_ascii=False, separators=(',', ':'))
+
+    while combined:
+        text = render(combined)
+        if len(text.encode()) <= MAX_CONTEXT_BYTES:
+            return text
+        first = combined.pop(0)
+        if note := first.get('account'):
+            def preview(n):
+                return render([{**first, 'account': note[:n] + '…'}, *combined])
+
+            size = bisect_right(range(len(note)), False, key=lambda n: len(preview(n).encode()) > MAX_CONTEXT_BYTES)
+            if size:
+                return preview(size - 1)
 
 
 def experience_health(status):

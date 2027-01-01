@@ -43,7 +43,7 @@ export type LiveContext = {
   work_checkpoint?: Checkpoint | null;
 };
 
-const STATUS_LABEL: Record<string, string> = { open: "进行中", closed: "已结束", expired: "已失效" };
+const STATUS_LABEL: Record<string, string> = { open: "进行中", closed: "已结束" };
 const kb = (n?: number) => (typeof n === "number" ? (n / 1024).toFixed(1) + " KB" : "未记录");
 
 export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveContext | undefined>; readOnly: boolean }) {

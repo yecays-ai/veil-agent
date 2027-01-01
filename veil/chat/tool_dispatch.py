@@ -72,8 +72,11 @@ def local_mcp_tool(chat, arguments, autonomy):
 def _tool_approval(chat, name, autonomy):
     approval, should_stop = turn_approval(chat, autonomy), _stop_check(chat, autonomy)
     bg = chat.bg if autonomy else None
+    personal_edit = name in ('profile_edit', 'ongoing', 'hold', 'trace_mem', 'life_record', 'quest_update')
+    if autonomy and personal_edit:
+        approval = None  # A deferred intent cannot approve a specific edit.
     if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
-            and not chat.turn.dream and (name in ('poke_control', 'shell') or (name.startswith('mcp__')
+            and not chat.turn.dream and (personal_edit or name in ('poke_control', 'shell') or (name.startswith('mcp__')
             and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge')))):
         wake_stop = should_stop
         def should_stop():
@@ -106,38 +109,6 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy, *, expected
             name, args, approval, should_stop=should_stop,
             host_task=not autonomy and chat.host_turn.host_access(),
             **({'expected_read_only': True} if expected_read_only else {}))
-
-
-def _approve_profile(chat, autonomy, op, section, preview):
-    approval = turn_approval(chat, autonomy)
-    if autonomy or approval is None:
-        return "User approval required. Nothing changed.", '被拒绝'
-    prompt = f"Change user-authored {section}?\n{preview['diff']}\nAllow this one change? y/N"
-    try:
-        approvals.authorize_now(
-            approval, kind='action', summary=(preview.get('summary') or op)[:200],
-            scope={'op': op, 'section': section, 'change': preview['base']},
-            prompt=prompt, should_stop=lambda: bool(getattr(chat, 'user_stop', None) and chat.user_stop.is_set()))
-        return None
-    except approvals.ApprovalDenied as exc:
-        return approvals.refusal(exc.reason, chat.cfg, 'Nothing changed: the user did not approve changing her text.')
-    except UserError as exc:
-        return str(exc), '被拒绝'
-
-
-def execute_profile_tool(chat, name, arguments, *, autonomy, request_id, tool_call_id):
-    try:
-        args = decode_tool_arguments(arguments)
-    except ValueError:
-        return 'arguments must be an object.', '被拒绝', name
-    operation = f'{request_id}:{tool_call_id}' if tool_call_id else None
-    result = chat.profile.invoke(name, args, operation_id=operation, approval_preview=True)
-    if not isinstance(result, dict):
-        return result
-    section = 'ongoing' if name == 'ongoing' else args['section']
-    if refusal := _approve_profile(chat, autonomy, name, section, result):
-        return *refusal, name
-    return chat.profile.invoke(name, args, operation_id=operation, approved_base=result['base'])
 
 
 def _invoke_generate_image(chat, args, autonomy):
@@ -240,6 +211,7 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
         return (*stickers.run_tool(
             chat.sticker_library, args, chat.attachment_reader,
             send_tool=send_name if has_send else None, author=chat.cfg.id,
+            capacity=(chat.cfg.tools or {}).get('max_result_bytes', 8192),
         ), name)
     if name == 'memory_checkup':
         from veil.brain.checkups import role_checkup
@@ -248,20 +220,29 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
         from veil.chat.chat_search import query_chat_history
         return (*query_chat_history(chat, args, wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
     if chat.profile and name in ('profile_sheet', 'profile_edit', 'ongoing'):
-        return execute_profile_tool(chat, name, args, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
+        operation = f'{request_id}:{tool_call_id}' if tool_call_id else None
+        plan = chat.profile.invoke(name, args, operation_id=operation, approval_preview=True)
+        if not isinstance(plan, dict):
+            return plan
+        section = 'ongoing' if name == 'ongoing' else args['section']
+        approval, should_stop = _tool_approval(chat, name, autonomy)
+        try:
+            approvals.authorize_edit(approval, section, plan['diff'], should_stop)
+        except approvals.ApprovalDenied as exc:
+            return *approvals.refusal(exc.reason, chat.cfg, 'User approval required. Nothing changed.'), name
+        return chat.profile.invoke(name, args, operation_id=operation, approved_base=plan['base'])
     if name == 'life_record':
         if (args.get('kind') == 'care' and args.get('action') != 'list'
                 and (autonomy or not chat.host_turn.owner_job_controls())):
             return 'Only an explicit owner request can change sleep care.', '被拒绝', '睡眠约定'
-        return chat.life_records.invoke(args, revisions=chat.turn.life_revisions)
+        approval, should_stop = _tool_approval(chat, name, autonomy)
+        return chat.life_records.invoke(args, revisions=chat.turn.life_revisions, approval=approval, should_stop=should_stop)
     if name == 'decorate_chat':
         from veil.chat.chat_appearance import invoke
         return invoke(chat, args)
     if name == 'check_phone':
         from veil.phone_activity import query_history
         return query_history(chat.store.root / chat.cfg.id, args, autonomy=autonomy)
-    if name == 'peek_phone_screen':
-        return approval_requests.request_screen_share(chat, args)
     if name == 'ledger':
         from veil.life.bookkeeping import invoke
         return invoke(chat, args, f'{request_id}:{tool_call_id}' if request_id and tool_call_id else None)
@@ -324,9 +305,10 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                 if private_browser and isinstance(result, tool_failures.Refusal):
                     activity_detail = result.detail
             elif chat.long_tasks.handles(name):
+                approval, should_stop = _tool_approval(chat, name, autonomy)
                 result, state, summary = chat.long_tasks.invoke(
                     name, args, **chat_tools.task_access(chat, autonomy), turn=chat.bg if autonomy else chat.turn,
-                    should_stop=_stop_check(chat, autonomy),
+                    approval=approval, should_stop=should_stop,
                 )
             elif chat.tools:
                 if name == 'mem_shelf':

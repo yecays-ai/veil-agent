@@ -393,7 +393,7 @@ class LocalMCPTest(unittest.TestCase):
                 change_local(manager, args, Event())
             old.thread.is_alive.return_value = False
             manager.save({'enabled': True, 'services': [
-                dict(id=f'old{i}', command='python', args=['not-run.py'], enabled=False) for i in range(20)
+                dict(id=f'old{i}', command='python', args=['not-run.py'], enabled=True) for i in range(20)
             ]})
             with self.assertRaises(MCPConfigError):
                 change_local(manager, {**args, 'revision': manager.revision}, Event())

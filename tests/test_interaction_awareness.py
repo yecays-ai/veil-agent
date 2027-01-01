@@ -448,6 +448,8 @@ class InteractionAwarenessTests(unittest.TestCase):
             return _tool_message(lookup), 20, 10, 0, 'tool_calls'
 
         chat, calls = _make_chat(self.root, history_rounds=2, model_reply=response)
+        # Exercise round-based visibility rather than the separate token-clipping limit.
+        chat.cfg.provider['max_input_tokens'] = 8192
         base = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
         # Round 1 (old voice message that will scroll out of the 2-round window)
         chat.store.append(chat.path, {
@@ -793,7 +795,7 @@ class InteractionAwarenessTests(unittest.TestCase):
               color: var(--veil-accent); text-shadow: 0 0 4px #ddd;
             }
         }"""
-        self.assertEqual(invoke(chat, {'css': css, 'reset': False})[1], '成功')
+        self.assertEqual(invoke(chat, {'css': css, 'minutes': 90, 'reset': False})[1], '成功')
         saved = current(chat)
         for bad in ('body, .veil-bubble-ai {display:none}', '.veil-bubble-ai { & + button {opacity:0} }',
                     '@import "theme.css";', '@media all { .veil-bubble-ai { background: url(image.png) } }',
@@ -847,7 +849,6 @@ class InteractionAwarenessTests(unittest.TestCase):
     def test_mobile_gateway_validates_reactions_and_voice_states(self):
         self.assertTrue(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': '❤️'}))
         self.assertTrue(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': ''}))
-        self.assertFalse(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': 'x' * 20}))
         self.assertTrue(valid_message_action({'action': 'voice_state', 'message_id': 'a1', 'state': 'played_complete'}))
         self.assertFalse(valid_message_action({'action': 'voice_state', 'message_id': 'a1', 'state': 'bogus'}))
 

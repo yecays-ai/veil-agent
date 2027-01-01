@@ -12,6 +12,71 @@ from veil.tools.tool_facts import requires_replay_guard
 
 
 class LifeRecordsTest(unittest.TestCase):
+    def test_handwritten_text_approval_survives_restart_and_checks_the_live_version(self):
+        with temporary_calendar('fixture') as records:
+            row = records.write(dict(kind='note', title='Original', content='Character text'), 'character')
+            key = row['id']
+            self.assertEqual(records.invoke(dict(action='update', id=key, title='Own edit'))[1], '成功')
+            for decision in ('n', 'stopped', 'stale', 'y'):
+                records.write(dict(id=key, content='Handwritten ' * 30), 'user')
+                records.invoke(dict(action='update', id=key, state='paused'))
+                records = LifeRecords(records.store, 'fixture')
+                revisions = {}
+                visible = json.loads(records.invoke(dict(action='list', id=key), revisions=revisions)[0])[0]
+                prompts, stopped = [], []
+
+                def approve(prompt):
+                    self.assertIsNone(records._active)
+                    self.assertIn(key, prompt)
+                    self.assertIn(visible['content'], prompt)
+                    self.assertIn('Replacement', prompt)
+                    prompts.append(prompt)
+                    if decision == 'stale':
+                        records.write(dict(id=key, content='Newer user save'), 'user')
+                    if decision == 'stopped':
+                        stopped.append(True)
+                    return 'n' if decision == 'n' else 'y'
+
+                _, state, _ = records.invoke(dict(action='update', id=visible['id'], content='Replacement'),
+                                              revisions=revisions, approval=approve, should_stop=lambda: bool(stopped))
+                self.assertEqual(len(prompts), 1)
+                self.assertEqual(state, '成功' if decision == 'y' else '被拒绝')
+                current = json.loads(records.invoke(dict(action='list', id=key))[0])[0]
+                expected = 'Replacement' if decision == 'y' else 'Newer user save' if decision == 'stale' else visible['content']
+                self.assertEqual(current['content'], expected)
+                self.assertEqual(records.invoke(dict(action='update', id=key, content='No approval'))[1], '被拒绝')
+
+    def test_deletion_approval_keeps_user_edits_until_granted(self):
+        with temporary_calendar('fixture') as records:
+            for author in ('user', 'character'):
+                for decision in ('n', 'stopped', 'stale', 'y'):
+                    row = records.write(dict(kind='event', title='Original'), author)
+                    records.write(dict(id=row['id'], content='Handwritten'), 'user')
+                    records = LifeRecords(records.store, 'fixture')
+                    revisions = {}
+                    visible = json.loads(records.invoke(dict(action='list', id=row['id']), revisions=revisions)[0])[0]
+                    prompts, stopped = [], []
+
+                    def approve(prompt):
+                        self.assertIsNone(records._active)
+                        self.assertIn(visible['id'], prompt)
+                        self.assertIn('Handwritten', prompt)
+                        prompts.append(prompt)
+                        if decision == 'stale':
+                            records.write(dict(id=visible['id'], content='Newer user save'), 'user')
+                        if decision == 'stopped':
+                            stopped.append(True)
+                        return 'n' if decision == 'n' else 'y'
+
+                    result = records.invoke(dict(action='delete', id=visible['id']), revisions=revisions,
+                                            approval=approve, should_stop=lambda: bool(stopped))
+                    self.assertEqual(len(prompts), 1)
+                    self.assertEqual(result[1], '成功' if decision == 'y' else '被拒绝')
+                    remaining = json.loads(records.invoke(dict(action='list', id=visible['id']))[0])
+                    self.assertEqual(bool(remaining), decision != 'y')
+                    if remaining:
+                        self.assertEqual(remaining[0]['content'], 'Newer user save' if decision == 'stale' else 'Handwritten')
+
     def test_calendar_reads_can_repeat_but_edits_need_replay_protection(self):
         for action in LIFE_TOOL.inputSchema['properties']['action']['enum']:
             self.assertEqual(requires_replay_guard('life_record', dict(action=action), None),
@@ -87,6 +152,22 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual(retry['revision'],first['revision'])
             self.assertNotEqual(separate['id'],first['id'])
             self.assertEqual(len(stored_records(records)),2)
+
+    def test_deadline_can_notify_days_early_and_remains_queryable(self):
+        with temporary_calendar('peter') as records:
+            with patch('veil.life.life_records.now', return_value='2026-11-20T19:00:00+08:00'):
+                row = records.write(dict(kind='deadline', title='Submit', date='2026-11-26', time='20:00',
+                                         remind=True, remind_before=3 * 1440 + 7), 'Lan')
+            at = datetime.fromisoformat('2026-11-23T19:53:00+08:00')
+            self.assertIsNone(records.claim_due_reminder(at - timedelta(seconds=1)))
+            due = records.claim_due_reminder(at)
+            self.assertEqual(records.current_due_reminder(due)['id'], row['id'])
+            records.complete_due_reminder(due)
+            self.assertIsNone(records.claim_due_reminder(at))
+            for field in ('id', 'date'):
+                found = json.loads(records.invoke({'action': 'list', 'kind': 'deadline', field: row[field]})[0])[0]
+                self.assertEqual((found['id'], found['time'], found['remind'], found['remind_before']),
+                                 (row['id'], '20:00', True, 3 * 1440 + 7))
 
     def test_reminder_claims_once_and_skips_inactive_events(self):
         with temporary_calendar('peter') as records:
@@ -214,7 +295,7 @@ class LifeRecordsTest(unittest.TestCase):
             migrated = LifeRecords(store, 'peter')
             with migrated.transaction() as db:
                 db.execute("UPDATE checks SET body=json_set(body,'$.reconstructed',json('true'))")
-            chat = SimpleNamespace(life_records=migrated, long_tasks=SimpleNamespace(read_all=dict, history=lambda: []))
+            chat = SimpleNamespace(life_records=migrated, long_tasks=SimpleNamespace(read_all=dict, history=lambda current: []))
             page = desktop_records(chat, '2026-11')
             self.assertEqual(page['records'][0]['id'],todo['id'])
             self.assertEqual(page['periods'][0]['start'],'2026-11-24')
@@ -255,8 +336,7 @@ class LifeRecordsTest(unittest.TestCase):
             history = json.loads(records.invoke(dict(action='history', id=edited['id']))[0])
             self.assertEqual((edited['created_by'], history[0]['date'], history[0]['title']),
                              ('user', private['date'], 'Lan diary'))
-            with self.assertRaises(ValueError):
-                records.delete(private['id'],'Peter')
+            self.assertEqual(records.invoke(dict(action='delete', id=private['id']))[1], '被拒绝')
             # Ticket 427: plans are calendar records now; Peter creates and converts them here.
             self.assertEqual(records.write({'kind':'plan','title':'Duplicate plan'},'Peter')['kind'],'plan')
             self.assertEqual(records.write({'id':private['id'],'kind':'plan'},'Peter')['kind'],'plan')
@@ -281,7 +361,7 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertTrue(again['completed_at'].startswith('2099-01-01'))
             self.assertEqual(effective(again, '2099-01-01')['state'], 'completed')
             with self.assertRaises(ValueError):
-                records.write({'kind':'event','title':'x','repeat':'daily'},'Lan')
+                records.write({'kind':'deadline','title':'x','repeat':'daily'},'Lan')
             with self.assertRaises(ValueError):
                 records.write({'kind':'diary','title':'new diary'},'Lan')
             # Ticket 385: moods moved to the two daily slots; a record no longer takes one, old text is kept.
@@ -311,7 +391,7 @@ class LifeRecordsTest(unittest.TestCase):
                 records.write({'id':note['id'],'kind':'diary'},'Lan')
             self.assertEqual([r['title'] for r in json.loads(records.invoke({'action':'list'})[0])],['Visible'])
 
-    def test_life_list_filters_and_peter_can_delete_only_own_plan_and_deadline(self):
+    def test_life_list_filters_and_deletion_protects_user_text(self):
         with temporary_calendar('peter') as records:
             plan = records.write({'kind': 'plan', 'title': 'Own plan'}, 'character')
             other = records.write({'kind': 'plan', 'title': 'Lan plan'}, 'user')

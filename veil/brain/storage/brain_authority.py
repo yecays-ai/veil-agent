@@ -38,6 +38,7 @@ from veil.brain.storage.primitives import (
     reopened,
 )
 
+review_user_edit = ContextVar('review_user_edit', default=None)
 dream_writes = ContextVar('dream_writes', default=None)
 
 
@@ -68,6 +69,10 @@ class WriteReceipt(NamedTuple):
 
 class EditedMemoryBody(str):
     """The write transaction archived a version and changed the body."""
+
+
+class _ReviewRequired(Exception):
+    """Roll back the preview before waiting for the owner."""
 
 
 class ProjectionConflict(RuntimeError):
@@ -245,6 +250,28 @@ class BrainAuthority:
         with write_lock(self.store, self.cfg.id, timeout=timeout), closing(brain_writer.connect_write(self.db_path)) as db:
             yield db
 
+    def _checked_write(self, write, *, review=True):
+        """Preview the exact transaction, release SQLite before asking, then verify it again."""
+        def attempt(approved=None):
+            with self._writer() as db, brain_writer._write_tx(db):
+                db.user_edits = [] if review else None
+                result = write(db)
+                if approved is not None and db.user_edits != approved:
+                    raise ProjectionConflict('The proposed changes are stale. Read the memory again.')
+                if db.user_edits and approved is None:
+                    raise _ReviewRequired(db.user_edits)
+                return result
+
+        try:
+            return attempt()
+        except _ReviewRequired as preview:
+            changes = preview.args[0]
+        ask = review_user_edit.get()
+        if not ask:
+            raise ProjectionLocked('User approval required. Nothing changed.')
+        ask('\n'.join(text for _, text in changes))
+        return attempt(changes)
+
     def embedding_model(self):
         return str(((getattr(self.cfg, 'memory', {}) or {}).get('model')) or '').strip()
 
@@ -307,12 +334,6 @@ class BrainAuthority:
     def _commit_claimed_write(db, key, result, claim, via, last):
         if via and via != 'edit':
             brain_writer.apply_sidecar(db, {'memory_id': key, 'kind': 'source', 'via': via})
-        edited_by_user = (
-            via in ('edit', 'rewrite', 'experience-rewrite')
-            and db.execute('SELECT 1 FROM sidecar_state WHERE memory_id=? AND lan_edited IS NOT NULL', (key,)).fetchone()
-        )
-        if edited_by_user:
-            brain_writer.apply_sidecar(db, {'memory_id': key, 'kind': 'peter_after_lan'})
         row = None
         if claim:
             operation_id, fingerprint, _ = claim
@@ -338,34 +359,37 @@ class BrainAuthority:
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
         key, old_s, new_s = args.get('bucket_id'), args.get('old_str'), args.get('new_str')
         replace = isinstance(old_s, str) and bool(old_s) and isinstance(new_s, str)
-        vector = snapshot = None
-        while True:
-            with self._writer() as db:
-                if claim and (receipt := self._find_pending_claim(db, name, fingerprint, legacy_fp)) is not None:
-                    return receipt
-                current = None
-                if key:
-                    cursor = db.cursor()
-                    cursor.row_factory = sqlite3.Row
-                    current = cursor.execute(
-                        'SELECT body,title,why_remembered,importance,pinned,bucket,type,is_deleted,is_tombstone '
-                        'FROM memories WHERE id=?',
-                        (key,),
-                    ).fetchone()
-                if (vector is not None and current != snapshot) or (if_current and not if_current()):
-                    conflict = brain_writer.WriteConflict(key)
-                    conflict.not_sent = True
-                    raise conflict
+        vector = snapshot = body = None
+
+        def apply(db):
+            nonlocal vector, snapshot, body, args
+            if claim and (receipt := self._find_pending_claim(db, name, fingerprint, legacy_fp)) is not None:
+                return receipt
+            cursor = db.cursor()
+            cursor.row_factory = sqlite3.Row
+            current = cursor.execute(
+                'SELECT body,title,why_remembered,importance,pinned,bucket,type,is_deleted,is_tombstone '
+                'FROM memories WHERE id=?', (key,),
+            ).fetchone() if key else None
+            if (vector is not None and current != snapshot) or (if_current and not if_current()):
+                conflict = brain_writer.WriteConflict(key)
+                conflict.not_sent = True
+                raise conflict
+            if vector is None:
+                snapshot = current
+                args, body, vector = self._prepare_write_body(db, args, current, replace)
                 if vector is None:
-                    snapshot = current
-                    args, body, vector = self._prepare_write_body(db, args, current, replace)
-                if vector is not None:
-                    with brain_writer._write_tx(db):
-                        last = db.execute('SELECT coalesce(max(seq),0) FROM write_journal').fetchone()[0] if claim else 0
-                        result, ready, key = self._trace(db, args, vector, brain_writer.embedding_model_of(embed))
-                        row = self._commit_claimed_write(db, key, result, claim, via, last)
-                    break
+                    return None
+            last = db.execute('SELECT coalesce(max(seq),0) FROM write_journal').fetchone()[0] if claim else 0
+            result, ready, written = self._trace(db, args, vector, brain_writer.embedding_model_of(embed), via)
+            row = self._commit_claimed_write(db, written, result, claim, via, last)
+            return result, ready, written, row
+
+        while (saved := self._checked_write(apply, review=not args.get('_panel_edit'))) is None:
             vector = brain_writer._vector(body, None, embed)
+        if isinstance(saved, WriteReceipt):
+            return saved
+        result, ready, key, row = saved
         if ready and embed is not None:
             self._retry_pending(embed)
         return WriteReceipt(result, row, operation_id, key) if claim else result
@@ -426,10 +450,6 @@ class BrainAuthority:
     def _apply_trace_changes(self, conn, memory_id, args, current, changes, vector, model, *, panel_edit, archive, restore):
         status, body_changed, changed = 'saved', False, False
         event = memory_story(conn, memory_id) if panel_edit or changes.keys() & {'title', 'why_remembered', 'body'} else None
-        if event and not panel_edit:
-            event_row = brain_events.read_rows(conn, 'events', event[0])[0]
-            if event_edit_state(current.get(memory_id), event_row) == 'edited':
-                raise ProjectionLocked('This event was edited on the memory page; nothing was changed.')
         if changes:
             effective = (
                 effective_memory_body(conn, memory_id, current[memory_id]['body'], archived=current[memory_id]['bucket'] == 'archive')
@@ -480,14 +500,13 @@ class BrainAuthority:
         if not all(recall_visible(cards.get(k)) for k in keys):
             raise ProjectionLocked('Merge needs active memories. Nothing changed. Search again.')
         events = linked_events(conn, keys, 'status', include_retired=True)
-        if (any(cards[k]['locked'] or cards[k]['lan_edited'] for k in keys)
-                or any(status in ('closed', 'merged') for _, status in events.values())):
-            raise ProjectionLocked('Cannot merge a locked, user-edited, closed or merged memory.')
+        if any(status in ('closed', 'merged') for _, status in events.values()):
+            raise ProjectionLocked('Cannot merge a closed or merged memory.')
         if events and brain_events.has_unfinished_stages(conn, [eid for eid, _ in events.values()]):
             raise ProjectionLocked('Cannot merge an unfinished experience.')
         return events
 
-    def _trace(self, conn, args, vector, model):
+    def _trace(self, conn, args, vector, model, via):
         memory_id = args.get('bucket_id')
         if not isinstance(memory_id, str) or not memory_id:
             raise LocalWriteNotSent('missing bucket_id')
@@ -501,10 +520,16 @@ class BrainAuthority:
         current = memory_edit_guards(conn, {memory_id, *sources})
         if not panel_edit and any(row['locked'] for row in current.values()):
             raise ProjectionLocked('This memory was locked on the memory page; nothing was changed.')
+        if not panel_edit and archive and current.get(memory_id, {}).get('lan_edited'):
+            conn.user_edits.append((current[memory_id]['lan_edited'], f"归档 #{memory_id}：{current[memory_id]['body']}"))
         if sources:
             if memory_id not in seen_revisions or not changes.get('body') or archive or restore or panel_edit:
                 raise LocalWriteNotSent('Merge needs complete versions of target and sources, with combined content.')
             merge_events = self._merge_events(conn, current, memory_id, sources)
+            for key in sorted(sources):
+                if current[key]['lan_edited']:
+                    original = effective_memory_body(conn, key, current[key]['body'])
+                    conn.user_edits.append((current[key]['lan_edited'], f"合并并归档 #{key}：{original} → #{memory_id}：{changes['body']}"))
             for key, revision in seen_revisions.items():
                 effective = effective_memory_body(conn, key, current[key]['body'])
                 brain_writer._check_expected_sha(conn, key, revision, story=effective, require_full=True)
@@ -528,15 +553,16 @@ class BrainAuthority:
             else:
                 for src in sources:
                     brain_writer.apply_merge_into(conn, src, memory_id, 'memory merge')
+        if changed and via in ('edit', 'rewrite', 'experience-rewrite') and current[memory_id]['lan_edited']:
+            brain_writer.apply_sidecar(conn, {'memory_id': memory_id, 'kind': 'peter_after_lan'})
         reply = (f'已更新→{memory_id}{self._pending_notice(status)}' if changed or sources
                  else f'Memory {memory_id} is unchanged; nothing was written.')
         if sources:
             reply += f' Merged and archived {len(sources)} source memories.'
         return (EditedMemoryBody(reply) if body_changed else reply), status == 'saved' and vector[1] == 'ready', memory_id
 
-    def write_event_rows(self, write):
-        with self._writer() as db, brain_writer._write_tx(db):
-            return write(db)
+    def write_event_rows(self, write, *, review=False):
+        return self._checked_write(write, review=review)
 
     @staticmethod
     def _verify_bundle_preconditions(conn, event, stage, memory_id, seen_event, seen_body, body):
@@ -551,9 +577,8 @@ class BrainAuthority:
             if already:
                 raise ProjectionConflict('stage already resolved')
         target = memory_edit_guards(conn, (memory_id,)).get(memory_id) if memory_id else None
-        reviewed = seen_event if isinstance(seen_event, dict) else {}
-        if memory_id and event_edit_state(target, reviewed):
-            raise ProjectionLocked('This experience is locked or edited on the memory page; nothing was changed.')
+        if memory_id and event_edit_state(target):
+            raise ProjectionLocked('This experience is locked; nothing was changed.')
         live = None
         if target is not None and (seen_body is not None or body):
             live = effective_memory_body(conn, memory_id, target['body'], archived=target['bucket'] == 'archive')
@@ -566,7 +591,7 @@ class BrainAuthority:
                            importance, pinned, vector, state, embed_model, operation_reason, archive_raw):
         changes = {
             'body': body,
-            **({'title': title[:100]} if title else {}),
+            **({'title': title} if title else {}),
             **({'why_remembered': why_remembered} if why_remembered else {}),
         }
         if memory_id:
@@ -577,7 +602,7 @@ class BrainAuthority:
             )
         else:
             changes.update(
-                title=(title or event.get('title') or 'Event')[:100],
+                title=(title or event.get('title') or 'Event'),
                 importance=10 if pinned is True else importance,
                 pinned=pinned is True,
             )
@@ -612,12 +637,14 @@ class BrainAuthority:
         if_current=None,
     ):
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
-        memory_id, result, versions = event.get('memory_id'), None, None
+        memory_id = event.get('memory_id')
         needs_vector = body and body != seen_body
         stale = needs_vector and if_current and not if_current()
         vector, state = brain_writer._vector(body, None, embed) if needs_vector and not stale else (None, None)
         embed_model = brain_writer.embedding_model_of(embed)
-        with self._writer() as conn, brain_writer._write_tx(conn):
+
+        def apply(conn, event=event, memory_id=memory_id):
+            result = versions = None
             if stale or (if_current and not if_current()):
                 if stage is None:
                     raise ProjectionConflict('source messages changed')
@@ -649,6 +676,12 @@ class BrainAuthority:
             for kind, row in ledger_rows:
                 brain_events.append_ledger(conn, kind, row)
             _record_dream_write(conn, memory_id)
+            return event, memory_id, result, versions
+
+        saved = self._checked_write(apply)
+        if not saved:
+            return None
+        event, memory_id, result, versions = saved
         if embed is not None and (result or {}).get('vector_state') == 'ready':
             self._retry_pending(embed)
         return {

@@ -5,8 +5,7 @@ from pathlib import Path
 
 from veil.paths import atomic_write_bytes
 
-LIMITS = {'items': 3, 'characters': 1500, 'chunk': 700, 'chunks_per_paragraph': 2,
-          'keywords': 30, 'keyword_characters': 40}
+LIMITS = {'characters': 1500, 'chunk': 700}
 CONTEXT_LOG_KEEP = 500
 MARKER = re.compile(r'^\s*[\[【]\s*(?:常驻|core)\s*[\]】]\s*', re.I)
 KEYWORD_LINE = re.compile(r'^[ \t]*(?:关键词|关键字|keywords?)[ \t]*[:：][ \t]*(.*)$', re.I | re.M)
@@ -74,9 +73,9 @@ def parse_paragraph(raw):
     for line in KEYWORD_LINE.findall(text):
         for part in re.split(r'[,，、;；]+', line):
             key = normalize_keyword(part)
-            if key and len(key) <= LIMITS['keyword_characters']:
+            if key:
                 keywords.setdefault(key, part.strip())
-    return marked, KEYWORD_LINE.sub('', text).strip(), list(keywords.values())[:LIMITS['keywords']]
+    return marked, KEYWORD_LINE.sub('', text).strip(), list(keywords.values())
 
 
 def split_background(text):
@@ -161,13 +160,10 @@ def select_background(retrievable, current, recent):
                              'via': 'keyword+text' if keyword_band >= band else 'text', 'keywords': keywords})
         if not hits and keyword_band:
             hits.append({'chunk': chunks[0], 'band': keyword_band, 'score': 0, 'via': 'keyword', 'keywords': keywords})
-        hits.sort(key=lambda item: (-item['band'], -item['score']))
-        ranked.extend(hits[:LIMITS['chunks_per_paragraph']])
+        ranked.extend(hits)
     ranked.sort(key=lambda item: (-item['band'], -item['score'], item['chunk']['order']))
     chosen, characters = [], 0
     for item in ranked:
-        if len(chosen) == LIMITS['items']:
-            break
         if any(other['chunk']['text'] == item['chunk']['text'] for other in chosen):
             continue
         added = len(item['chunk']['text']) + (2 if chosen else 0)

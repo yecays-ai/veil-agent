@@ -111,7 +111,7 @@ class PeterPageTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(self.hub.chat.cfg.persona, 'Old persona')
                 for invalid in ({'action': 'save_response_directive', 'text': 42},
-                                {'action': 'save_response_directive', 'text': 'x' * 501},
+                                {'action': 'save_response_directive', 'text': 'x' * (persona_versions.DIRECTIVE_BYTES + 1)},
                                 {'action': 'save_response_directive', 'text': 'x', 'role': 'other'}):
                     self.assertEqual(request(phone, path, {**invalid, 'previous_text': ''})[0], 400)
                 self.assertEqual(request(phone, path, {'action': 'save_response_directive', 'text': 'x'}, key=None)[0], 403)
@@ -127,13 +127,13 @@ class PeterPageTests(unittest.TestCase):
         cfg.models.save({'builtin_overrides': {'fake': {'max_input_tokens': 32000, 'requires_user_wake': True}}})
 
         text = 'Think independently. Choose your own tools.'
-        self.assertEqual(persona_versions.save_peter_page(base, {'action': 'load_response_directive'}), {'text': '', 'max_chars': 500})
+        self.assertEqual(persona_versions.save_peter_page(base, {'action': 'load_response_directive'}), {'text': '', 'max_bytes': persona_versions.DIRECTIVE_BYTES})
         persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': text, 'previous_text': ''})
         other = SimpleNamespace(store=base.store, cfg=SimpleNamespace(id='another'))
         self.assertEqual(persona_versions.read_response_directive(other), '')
         original = base.cfg.persona
         with self.assertRaises(UserError):
-            persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': 'x' * 501, 'previous_text': text})
+            persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': '中' * (persona_versions.DIRECTIVE_BYTES // 3 + 1), 'previous_text': text})
         with self.assertRaises(UserError):
             persona_versions.save_peter_page(base, {'action': 'save_response_directive', 'text': 'No', 'role': 'another', 'previous_text': text})
         self.assertEqual(persona_versions.read_response_directive(base), text)
@@ -246,13 +246,13 @@ class PeterPageTests(unittest.TestCase):
                 self.assertGreater(len(raw), 250_000)
                 status, _, body = request(phone, '/api/character-page', {
                     'action': 'save_identity_reference',
-                    'description': 'short dark hair, warm eyes',
+                    'description': 'short dark hair, warm eyes' * 25,
                     'image_data_uri': 'data:image/png;base64,' + base64.b64encode(raw).decode('ascii'),
                 })
                 self.assertEqual(status, 200)
                 saved = json.loads(body)['identity_reference']
                 self.assertTrue(saved['has_image'])
-                self.assertEqual(saved['description'], 'short dark hair, warm eyes')
+                self.assertEqual(saved['description'], 'short dark hair, warm eyes' * 25)
 
     def test_profile_text_saves_keep_the_old_json_bound(self):
         request = phone_test.MobileLanTest().request

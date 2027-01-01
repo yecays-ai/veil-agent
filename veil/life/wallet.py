@@ -22,7 +22,7 @@ WALLET_TOOL = {'type': 'function', 'function': {
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['view', *SHARED_ACTIONS]},
         'amount_cents': {'type': 'integer', 'description': 'Positive; 100 = 1 yuan.'},
-        'reason': {'type': 'string', 'maxLength': 240, 'description': 'Reason, or the goal name.'},
+        'reason': {'type': 'string', 'description': 'Reason, or the goal name.'},
         'offset': {'type': 'integer', 'minimum': 0, 'description': 'Newest 20 first.'},
     }, 'required': ['action'], 'additionalProperties': False},
 }}
@@ -95,7 +95,7 @@ def update(chat, args, *, actor, record_id=None):
     if action != 'delete':
         amount, reason = args.get('amount_cents'), args.get('reason')
         reason = reason.strip() if isinstance(reason, str) else ''
-        if type(amount) is not int or not 0 < amount <= MAX_CENTS or len(reason) > 240:
+        if type(amount) is not int or not 0 < amount <= MAX_CENTS:
             raise ToolRejected('Enter a positive amount in whole cents.')
         event.update(amount_cents=amount, reason=reason)
     with chat.store.mutex:

@@ -205,7 +205,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertTrue(tools.panel_edit(key, {'content': 'The roses moved to the balcony.'})[0])
         self.assertNotEqual(tools.invoke('trace_mem', stale)[1], '成功')
         self.assertIn('balcony', tools.invoke('read_memory', read)[0])
-        self.assertEqual(tools.invoke('trace_mem', {'bucket_id': key, 'content': 'Roses on the balcony.'})[1], '成功')
+        self.assertEqual(tools.invoke('trace_mem', {'bucket_id': key, 'content': 'Roses on the balcony.'}, lambda _: 'y')[1], '成功')
         self.assertIn('Roses on the balcony.', tools.invoke('read_memory', read)[0])
 
     def test_panel_edit_reaches_the_actual_chat_request_and_only_then_grants_access(self):

@@ -51,7 +51,7 @@ def _parse(line, now, yesterday):
     if kind == '离开' and not value:
         value = '前台'
     if kind in _NAMES:
-        if not 1 <= len(value) <= 48 or not value.isprintable() or '|' in value:
+        if not value or not value.isprintable() or '|' in value:
             raise ValueError
     elif kind == '电量':
         parts = value.split()
@@ -69,7 +69,7 @@ def _parse(line, now, yesterday):
                 value += ' · 已接入电源'
     elif kind == '记录':
         label, _, content = value.partition(' ')
-        if not 1 <= len(label) <= 32 or not content.strip() or len(content) > 240 or not value.isprintable():
+        if not label or not content.strip() or not value.isprintable():
             raise ValueError
     elif kind == '位置':
         if not re.fullmatch(r'-?[0-9]{1,3}(?:[.][0-9]+)?[,， ] *-?[0-9]{1,3}(?:[.][0-9]+)?', value):
@@ -461,11 +461,6 @@ def _key(directory, device, phone):
         return base64.urlsafe_b64encode(hmac.digest(device.encode(), scope, 'sha256')).decode().rstrip('=')
 
 
-def report_key(directory, device):
-    with metrics.database(directory) as db:
-        return _key(directory, device, metrics.binding(db))
-
-
 def verify_report_key(token, key):
     if not key:
         raise PairingError('没有收到 X-Token，请检查快捷指令的头部名称。')
@@ -492,7 +487,7 @@ def _report_rows(lines, locked, now, yesterday, snapshots):
         for title, *rest in sections:
             label, _, text = title.partition(' ')
             content = '；'.join(filter(None, [text.strip(), *rest]))
-            if (not 1 <= len(label) <= 32 or not (label + content).isprintable()
+            if (not label or not (label + content).isprintable()
                     or len(content.partition('睡眠心率样本')[0]) > 4096):
                 raise ValueError
             value = phone_health.snapshot(label, content, now) if label in metrics.SNAPSHOTS else (label, [], content)

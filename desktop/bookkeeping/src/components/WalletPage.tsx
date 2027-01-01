@@ -73,7 +73,7 @@ function AccountEditor({initial, onClose, onAddAccount, onDeleteAccount}:
       <form className={sheetPanelClass} onSubmit={e => { e.preventDefault(); void save(false); }}>
         <SheetHeader title={title} onClose={close} />
         <fieldset className="space-y-2.5" disabled={saving}>
-          <input aria-label="账户名称" required maxLength={24} value={account.name} className={inputClass}
+          <input aria-label="账户名称" required value={account.name} className={inputClass}
             onChange={e => setAccount({...account, name: e.target.value})} placeholder="账户名称（如：信用卡、外币卡）" />
           <select aria-label="账户类型" disabled={fixed} value={account.kind} className={inputClass}
             onChange={e => setAccount({...account, kind: e.target.value as RealAccount['kind']})}>

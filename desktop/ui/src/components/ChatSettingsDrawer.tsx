@@ -7,7 +7,7 @@ import { ConfirmDialog, DrawerShell } from "./OverlayShells";
 import { AppearanceControls } from "./AppearanceControls";
 import { errorMessage, HairlineSwitch, useAsyncTask } from "./uiPrimitives";
 
-type Directive = { text: string; max_chars: number };
+type Directive = { text: string; max_bytes: number };
 const loadDirective = () => api<Directive>("/api/character-page", { action: "load_response_directive" });
 
 interface ChatSettingsDrawerProps extends Pick<ChatWorkspaceProps,
@@ -155,19 +155,19 @@ export function ChatSettingsDrawer(props: ChatSettingsDrawerProps) {
             aria-label="Response Directive"
             value={directiveDraft}
             onChange={(e) => directive && setDirective({ ...directive, draft: e.target.value })}
-            maxLength={directive?.max_chars}
             disabled={!directive || busy}
             rows={4}
             placeholder="留空关闭"
             className="w-full rounded-[14px] px-3 py-2 text-[13px] leading-relaxed resize-y veil-card-strong text-ink"
           />
+          {directive && <small>{new TextEncoder().encode(directiveDraft.trim()).length} / {directive.max_bytes} 字节 · 每轮占用上下文</small>}
           {directive?.conflict && <div role="alert" className="text-[12px] text-ink-secondary space-y-1">
             <p>另一端已更新。上方保留了你的草稿，当前生效的内容如下。</p>
             <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{directive.text || "已清空"}</p>
           </div>}
           <div className="flex justify-end gap-3">
             {directive?.conflict && <button type="button" disabled={busy} className="text-[12px] text-accent cursor-pointer"
-              onClick={() => setDirective({ text: directive.text, max_chars: directive.max_chars })}>使用最新内容</button>}
+              onClick={() => setDirective({ text: directive.text, max_bytes: directive.max_bytes })}>使用最新内容</button>}
             <button
               type="button"
               disabled={busy || !directive || directiveDraft.trim() === directive.text}

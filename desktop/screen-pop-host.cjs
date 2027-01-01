@@ -144,7 +144,7 @@ function createScreenPopHost({
       if (requestedGeneration !== generation || endpoint.url !== getEndpoint()?.url) return;
       const command = claimed?.command;
       if (!command || command.id !== popId || typeof command.text !== 'string'
-        || command.text.length < 1 || command.text.length > 500 || Buffer.byteLength(command.text, 'utf8') > 2000
+        || !command.text.trim() || Buffer.byteLength(command.text, 'utf8') > 2000
         || !['popup', 'danmaku'].includes(command.style)
         || typeof command.name !== 'string' || command.name.length > 100
         || !/^#[0-9a-f]{6}$/i.test(command.color || '')

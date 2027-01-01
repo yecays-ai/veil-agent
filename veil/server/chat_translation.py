@@ -22,7 +22,6 @@ from veil.core.model_settings import (
 from veil.system.ledger_recovery import is_unverified
 
 _SLOT, _LOCK, _ACTIVE = BoundedSemaphore(3), Lock(), {}
-MAX_BUBBLE_CHARS = 3000
 _CACHE = OrderedDict()
 _REQUEST_TIMEOUT = 25
 _LITERAL = re.compile(
@@ -59,8 +58,6 @@ def _translate(text, chat, cfg):
 def translate_bubble(text, chat, revision=None):
     if not eligible(text):
         return 200, {'translation': ''}
-    if len(text) > MAX_BUBBLE_CHARS:
-        return 413, {'code': 'translation_too_long'}
     models = chat.cfg.models if chat else None
     unconfigured = 503, {'code': 'translation_not_configured', 'error': '请先在模型设置 → 场景分配中选择翻译模型。'}
     if models is None:
@@ -71,7 +68,7 @@ def translate_bubble(text, chat, revision=None):
         if not models.selected('translation'):
             return unconfigured
         try:
-            cfg = request_config(chat.cfg, 'translation', 2500, ceiling=True, chat_limit=False)
+            cfg = request_config(chat.cfg, 'translation', 2500, chat_limit=False)
             credential = None
             if cfg.provider.get('protocol') != PLAN_PROTOCOL:
                 key = read_request_key(models.root, models, cfg.provider)

@@ -2,7 +2,7 @@ import { installMobileTransport, type MobilePushState } from "./mobileTransport"
 import { phoneUrl } from "../phone/lib/phone-url";
 import { useEffect, useMemo, useRef, useState, lazy, Suspense, startTransition, type CSSProperties } from "react";
 import { NativeWindowControls } from "./components/NativeWindowControls";
-import type { ChatMessage, NavId, ReasoningEffort, ThemeId } from "./types/veil";
+import type { ChatMessage, LifeTarget, NavId, ReasoningEffort, ThemeId } from "./types/veil";
 import { LeftNavigationRail } from "./components/LeftNavigationRail";
 import { TopModelIsland } from "./components/TopModelIsland";
 import { BookkeepingView } from "./components/BookkeepingView";
@@ -131,7 +131,7 @@ function useNavigation() {
   const [initialPhoneAppearance, setInitialPhoneAppearance] = useState(() => params.get("view") === "appearance");
   const [navTarget, setNavTarget] = useState<{
     instruction?: string;
-    life?: {id: string};
+    life?: LifeTarget;
     ledger: "home" | "wallet" | "api_budget";
     cognition: MemoryTab;
     engine: EngineTab;
@@ -177,7 +177,7 @@ function useNavigation() {
       bridge.onShowActivity?.(() => open("activity")),
       bridge.onShowSettings?.(() => open("more")),
       bridge.onOpenApprovals?.(openNotification),
-      bridge.onOpenLifeRecord?.((id) => { if (open("life")) setNavTarget((t) => ({ ...t, life: { id } })); }),
+      bridge.onOpenLifeRecord?.((life) => { if (open("life")) setNavTarget((t) => ({ ...t, life })); }),
       bridge.onOpenInstruction?.((id) => open("instructions", id)),
     ];
     const offPush = phone?.setPushRouteHandler((route) => openNotification(route.startsWith("approval=") ? route.slice(9) : undefined));
@@ -426,10 +426,10 @@ export default function App() {
       onChangeChatWallpaper={updateChatWallpaper}
       intent={chatIntent}
       onNavigate={nav}
-      onOpenLifeRecord={(id) => {
+      onOpenLifeRecord={(life) => {
         if (window.veilDesktop.openLifeRecord) {
-          void window.veilDesktop.openLifeRecord(id).then((opened) => { if (!opened) setError("无法打开生活记录"); }).catch(fail);
-        } else if (nav("journal")) setNavTarget((t) => ({ ...t, life: { id } }));
+          void window.veilDesktop.openLifeRecord(life).then((opened) => { if (!opened) setError("无法打开生活记录"); }).catch(fail);
+        } else if (nav("journal")) setNavTarget((t) => ({ ...t, life }));
       }}
       onToggleFavorite={toggleFavorite}
       phonePush={phone ? pushState : undefined}

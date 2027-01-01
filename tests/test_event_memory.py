@@ -22,7 +22,6 @@ from veil.brain.event_memory import facts
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import MemoryToolResult, NativeMemoryTools
 from veil.brain.storage import brain_events, brain_writer
-from veil.brain.storage.brain_authority import ProjectionLocked
 from veil.brain.storage.brain_events import (
     belief_history,
     ordered_stages,
@@ -480,13 +479,13 @@ class EventMemoryTests(EventFixture):
         self.assertTrue(fixture_event_read(self.memory, 'event-op'))
         self.assertEqual(len(self.events.event_map(self.rows())), 2)
 
-        # Lan's manual edit protects against later automatic append.
         self.save_sidecar({'kind': 'lan_edit', 'memory_id': key, 'time': '2099-01-01T00:00:00+00:00'})
         before = self.memory.content_for(key)
+        from veil.brain.storage.brain_authority import ProjectionLocked
         with self.assertRaises(ProjectionLocked):
             self.events.record('A fourth note arrives after Lan fixed the story.', 'The charcoal note',
                                at='2026-11-21T12:00:00+08:00', event_id=event_id)
-        self.assertEqual(self.memory.content_for(key), before)
+        self.assertEqual(before, self.memory.content_for(key))
 
         # Restart keeps both memories intact.
         self.open_memory(self.budget)
@@ -617,10 +616,9 @@ class EventMemoryTests(EventFixture):
             self.native.sidecar.set_locked(key, False)
 
         self.save_sidecar({'kind': 'lan_edit', 'memory_id': old_key, 'time': '2099-01-01T00:00:00+00:00'})
-        self.assertFalse(self.events.move_stage(stages[1]['stage_id'], new_id))
-        self.assertEqual(self.events.stages(event_id)[0]['stage_id'], stages[1]['stage_id'])
-        self.save_sidecar({'kind': 'lan_edit', 'memory_id': old_key, 'time': '2000-01-01T00:00:00+00:00'})
-
+        from veil.brain.storage.brain_authority import review_user_edit
+        approve = unittest.mock.Mock()
+        self.addCleanup(review_user_edit.reset, review_user_edit.set(approve))
         with patch.object(brain_writer, 'apply_set_state', side_effect=RuntimeError('archive boom')):
             with self.assertRaisesRegex(RuntimeError, 'archive boom'):
                 self.events.move_stage(stages[1]['stage_id'], new_id)
@@ -628,7 +626,9 @@ class EventMemoryTests(EventFixture):
         self.assertEqual(len(self.events.stages(event_id)), 1)
         self.assertTrue(self.memory.refresh_visibility(old_key))
 
+        approve.assert_not_called()
         self.assertTrue(self.events.move_stage(stages[1]['stage_id'], new_id))
+        approve.assert_called_once()
         old_event = self.events.events()[event_id]
         self.assertEqual(old_event['status'], 'closed')
         self.assertEqual(old_event['closed_reason'], 'emptied')

@@ -208,16 +208,11 @@ def reopened(event, **fields):
     return row
 
 
-def event_edit_state(row, event, *, all_panel_edits=False):
+def event_edit_state(row):
     if not recall_visible(row):
         return 'unknown'
     if row['locked']:
         return 'locked'
-    if event is not None and row['lan_edited']:
-        edited = record_time(row['lan_edited'])
-        saved = record_time(event.get('last_story_at') or event.get('updated_at'))
-        if all_panel_edits or event.get('story_source') == 'panel' or not edited or not saved or edited.astimezone() >= saved.astimezone():
-            return 'edited'
     return None
 
 

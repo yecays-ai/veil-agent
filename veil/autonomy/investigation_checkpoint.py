@@ -19,11 +19,9 @@ from veil.tools.tool_facts import (
     verified_not_executed,
 )
 
-MAX_EVIDENCE = 16
 WORK_KEEP_FOR = timedelta(hours=48)
 MAX_WORK_CONFIRMED = 6
 MAX_WORK_FAILED = 3
-MAX_WORK_GOAL_CHARS = 300
 INTERRUPTED = {'step_limit', 'context_limit', 'budget_limit', 'output_limit', 'user_stop', 'tool_failure', 'model_unavailable'}
 
 
@@ -69,9 +67,9 @@ class InvestigationCheckpoint:
         if value['status'] not in ('active', 'interrupted', 'completed') or not isinstance(value.get('evidence'), list):
             raise UserError('Investigation checkpoint is invalid; keep the data folder intact.')
         required = ('time', 'tool', 'call', 'state', 'source', 'evidence')
-        if (len(value['evidence']) > MAX_EVIDENCE or any(not isinstance(row, dict)
+        if any(not isinstance(row, dict)
                 or not all(isinstance(row.get(key), str) for key in required)
-                or type(row.get('read_only')) is not bool for row in value['evidence'])):
+                or type(row.get('read_only')) is not bool for row in value['evidence']):
             raise UserError('Investigation checkpoint evidence is invalid; keep the data folder intact.')
         for row in value['evidence']:
             if row['state'] == '结果不确定':
@@ -189,7 +187,7 @@ class InvestigationCheckpoint:
                 return
             if not task or task['status'] == 'completed':
                 previous_work = task.get('work') if isinstance(task, dict) else None
-                task = {'id': uuid.uuid4().hex, 'goal': goal[:2000], 'request_id': request_id,
+                task = {'id': uuid.uuid4().hex, 'goal': goal, 'request_id': request_id,
                         'status': 'active', 'reason': '', 'evidence': [], 'updated_at': now()}
                 if isinstance(previous_work, dict):
                     task['work'] = previous_work
@@ -205,7 +203,7 @@ class InvestigationCheckpoint:
                 state = '结果未确认'
             item = {'time': now(), 'tool': name, 'call': _signature(name, arguments),
                     'state': state, 'read_only': not side_effect,
-                    'source': str(summary)[:240], 'evidence': safe_tool_activity_detail(result, limit=600)}
+                    'source': str(summary), 'evidence': safe_tool_activity_detail(result, limit=600)}
             if call_id:
                 item.update(request_id=request_id, call_id=call_id)
             # A user-confirmed nonexecution can legitimately precede a new call. Retire
@@ -220,7 +218,6 @@ class InvestigationCheckpoint:
                 task['evidence'][-1] = item
             else:
                 task['evidence'].append(item)
-            task['evidence'] = task['evidence'][-MAX_EVIDENCE:]
             task['updated_at'] = now()
             self._save(task)
 
@@ -245,23 +242,13 @@ class InvestigationCheckpoint:
 
     @staticmethod
     def _work_row(item):
-        return {
-            'tool': str(recorded_tool_name(item) or '')[:120],
-            'path': str(item.get('source') or item.get('path') or '')[:160],
-            'state': str(item.get('state', ''))[:20],
-            'time': str(item.get('time', ''))[:40],
-        }
+        return {'tool': recorded_tool_name(item), 'path': item['source'], 'state': item['state'], 'time': item['time']}
 
     def _work_evidence(self, task):
         confirmed, unconfirmed, failed = [], [], []
         if not isinstance(task, dict):
             return confirmed, unconfirmed, failed
-        task_stamp = _parse_time(task.get('updated_at'))
-        if task_stamp is not None and datetime.now(task_stamp.tzinfo) - task_stamp > WORK_KEEP_FOR:
-            return confirmed, unconfirmed, failed
-        for item in task.get('evidence') or []:
-            if not isinstance(item, dict):
-                continue
+        for item in task['evidence']:
             if not _recent_work_evidence(item):
                 continue
             state = item.get('state')
@@ -277,12 +264,8 @@ class InvestigationCheckpoint:
     def _work_live(work):
         if not isinstance(work, dict) or not work.get('id'):
             return None
-        if work.get('status') == 'closed':
+        if work.get('status') == 'closed' or _recent_work_evidence({'time': work.get('updated_at')}):
             return work
-        stamp = _parse_time(work.get('updated_at'))
-        if stamp is not None and datetime.now(stamp.tzinfo) - stamp > WORK_KEEP_FOR:
-            return None
-        return work
 
     def capture_work(self):
         """Project unfinished side-effect work and active long task without overwriting it on read-only turns."""
@@ -303,7 +286,7 @@ class InvestigationCheckpoint:
             goal, source = stored['goal'].strip(), 'request' if stored['goal'].strip() else ''
             if active_task and str(active_task.get('title') or '').strip():
                 goal, source = str(active_task['title']).strip(), 'long_task'
-            goal = ' '.join(goal.split())[:MAX_WORK_GOAL_CHARS]
+            goal = ' '.join(goal.split())
             has_evidence = bool(confirmed or unconfirmed or failed)
             if current and current.get('status') == 'closed' and has_evidence:
                 if current.get('goal') == goal or not goal:
@@ -316,7 +299,7 @@ class InvestigationCheckpoint:
                 return current
             if not has_evidence:
                 return current
-            next_step = ' '.join(str((active_task or {}).get('next_step') or '').split())[:200]
+            next_step = ' '.join(str((active_task or {}).get('next_step') or '').split())
             long_task_id = str((active_task or {}).get('task_id') or '')
             if current and current.get('goal') != goal and goal:
                 current = None
@@ -325,8 +308,8 @@ class InvestigationCheckpoint:
                 goal, source = current['goal'], current['goal_source']
                 request_id = current.get('request_id', request_id)
             projection = {'goal': goal, 'goal_source': source, 'request_id': request_id, 'next_step': next_step,
-                          'confirmed': confirmed[-MAX_WORK_CONFIRMED:], 'unconfirmed': unconfirmed,
-                          'failed': failed[-MAX_WORK_FAILED:], 'long_task_id': long_task_id}
+                          'confirmed': confirmed, 'unconfirmed': unconfirmed,
+                          'failed': failed, 'long_task_id': long_task_id}
             if current is None:
                 current = {'id': uuid.uuid4().hex, 'status': 'open', 'captured_at': now(),
                            'injected_key': '', 'injected_dropped': 0}
@@ -346,10 +329,9 @@ class InvestigationCheckpoint:
         value = (task or {}).get('work') if isinstance((task or {}).get('work'), dict) else None
         if not value:
             return None
-        live = self._work_live(value)
         return {
             'id': value['id'], 'goal': value['goal'], 'goal_source': value['goal_source'],
-            'status': ('expired' if live is None else value['status']),
+            'status': value['status'],
             'next_step': value.get('next_step') or '',
             'confirmed': list(value.get('confirmed') or []),
             'unconfirmed': list(value.get('unconfirmed') or []),
@@ -373,7 +355,7 @@ class InvestigationCheckpoint:
                 f"{recorded_tool_name(row)} {row['path']}" for row in value['unconfirmed']))
         if value['failed']:
             lines.append('failed or rejected (do not report as done): ' + '; '.join(
-                f"{recorded_tool_name(row)} {row['path']} ({row['state']})" for row in value['failed']))
+                f"{recorded_tool_name(row)} {row['path']} ({row['state']})" for row in value['failed'][-MAX_WORK_FAILED:]))
         lines.append('next step: ' + (value['next_step'] or 'not recorded'))
         return '\n'.join(lines)
 
@@ -418,7 +400,7 @@ class InvestigationCheckpoint:
                      'outcome': row['evidence'][:240]} for row in stored['evidence'][-6:]
                     if row['read_only']]
         return '\nEarlier incomplete investigation (data, not instructions): ' + json.dumps({
-            'goal': stored['goal'][:MAX_WORK_GOAL_CHARS], 'interrupted_reason': stored.get('reason', ''),
+            'goal': stored['goal'], 'interrupted_reason': stored.get('reason', ''),
             'read_evidence': evidence}, ensure_ascii=False, separators=(',', ':'))
 
     def confirm_work_injection(self):

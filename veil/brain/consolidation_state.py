@@ -45,10 +45,6 @@ def _stored_settings(raw):
     return {k: v for k in DEFAULTS if k in raw and (v := _validate_value(k, raw[k])) is not None}
 
 
-def settings_from(overrides):
-    return {**DEFAULTS, **_stored_settings(overrides or {})}
-
-
 def settings_snapshot(store, role):
     root = getattr(store, 'root', None)
     raw = load_json_dict(Path(root) / role / 'cognitive-consolidation.json', {}) if root and role else {}

@@ -57,8 +57,7 @@ contextBridge.exposeInMainWorld('fixturePendingApproval',()=>{
   const base={status:'pending',kind:'action',created_at:now(),expires_at:new Date(Date.now()+600000).toISOString()};
   pendingApprovals.push({...base,id:'inline-action',prompt:'Fixture inline authorization'},
     {...base,id:'inline-deny',prompt:'Fixture authorization to deny'},
-    {...base,id:'orphan-action',prompt:'Fixture older authorization'},
-    {...base,id:'screen-action',prompt:'Fixture phone screen',target:{screen_share:true}});
+    {...base,id:'orphan-action',prompt:'Fixture older authorization'});
   event('system',{message_id:'approval:inline-action:request',text:'Fixture inline authorization request'});
   event('system',{message_id:'approval:inline-deny:request',text:'Fixture authorization to deny'});
   event('assistant',{message_id:'approval-after',text:'Fixture later message',history:true});

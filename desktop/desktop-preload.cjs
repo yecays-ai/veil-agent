@@ -30,7 +30,7 @@ contextBridge.exposeInMainWorld('veilDesktop', {
   focusView: (view, target) => ipcRenderer.invoke('view:focus', view, target),
   getPinned: view => ipcRenderer.invoke('view:get-pinned', view),
   setPinned: (view, pinned) => ipcRenderer.invoke('view:set-pinned', view, pinned),
-  openLifeRecord: id => ipcRenderer.invoke('life:open-record', id),
+  openLifeRecord: record => ipcRenderer.invoke('life:open-record', record),
   onOpenLifeRecord: callback => subscribe('desktop:open-life-record', callback),
   openInstruction: id => ipcRenderer.invoke('view:open-instruction', id),
   onOpenInstruction: callback => subscribe('desktop:open-instruction', callback),

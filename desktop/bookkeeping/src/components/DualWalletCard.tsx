@@ -184,7 +184,7 @@ export const DualWalletCard: React.FC<DualWalletCardProps> = (props) => {
               </span>
             )}
 
-            <span className="text-[#FFF8F0]/72">月末剩 {props.daysLeft} 天</span>
+            <span className="text-[#FFF8F0]/72">本账期剩 {props.daysLeft} 天</span>
           </div>
 
           <div className="relative h-[5px] w-full rounded-full bg-[#FFF8F0]/20 overflow-visible">

@@ -2,12 +2,10 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from tests.test_learned_context import add_note, replace_note
 from veil.brain.learned_context import LearnedContext
-from veil.chat.tool_dispatch import execute_profile_tool
+from veil.brain.memory_tool_protocol import turn_provenance
 
 
 class SovereigntyTests(unittest.TestCase):
@@ -42,26 +40,19 @@ class SovereigntyTests(unittest.TestCase):
                 self.assertEqual(replace_note(self.profile, 'relationship', text, replacement)[1], '被拒绝')
         self.assertEqual(self.profile.read()['relationship']['items'][0]['text'], text)
 
-    def test_approved_edit_cannot_overwrite_a_newer_user_save(self):
+    def test_stale_edit_cannot_overwrite_a_newer_user_save(self):
         original = 'Close the balcony in the evenings.'
         updated = 'Close the balcony before dinner.'
         requested = 'Keep the balcony open at night.'
         self.profile.save_relationship([{'id': 'r', 'text': original, 'status': 'confirmed'}])
+        self.addCleanup(turn_provenance.reset, turn_provenance.set({'profile_versions': {}}))
         manifest = self.profile.profile_manifest({'section': 'relationship'})[0]
         entry = json.loads(manifest)['sections']['relationship']['entries'][0]
         args = {'section': 'relationship', 'ops': [{'op': 'replace', 'id': entry['id'], 'text': requested}]}
-        chat = SimpleNamespace(profile=self.profile, approval=object())
-
-        def concurrent_save(_approval, **kwargs):
-            self.assertIn(original, kwargs['prompt'])
-            self.assertIn(requested, kwargs['prompt'])
-            self.profile.save_relationship([{'id': 'r', 'text': updated, 'status': 'confirmed'}])
-
-        with patch('veil.chat.tool_dispatch.approvals.authorize_now', side_effect=concurrent_save) as ask:
-            text, state, _ = execute_profile_tool(chat, 'profile_edit', args, autonomy=False, request_id='r1', tool_call_id='c1')
-        ask.assert_called_once()
+        self.profile.save_relationship([{'id': 'r', 'text': updated, 'status': 'confirmed'}])
+        text, state, _ = self.profile.profile_edit(args, approval_preview=True)
         self.assertEqual('被拒绝', state)
-        self.assertIn('changed after you read it', text)
+        self.assertIn('changed since reading', text)
         self.assertEqual(updated, self.profile.read()['relationship']['items'][0]['text'])
 
     def test_lan_facts_edit_remains_authoritative(self):

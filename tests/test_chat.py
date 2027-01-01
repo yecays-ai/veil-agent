@@ -1155,7 +1155,12 @@ class ChatTests(unittest.TestCase):
         outputs = []
         client, model, sent = _make_local_sdk_model(self.root, cfg, responses())
         with client:
-            chat = Chat(cfg, self.store, self.budget, model, output=outputs.append)
+            def approve(prompt):
+                self.assertIn('Owner edit', prompt)
+                self.assertIn('New title', prompt)
+                return 'y'
+
+            chat = Chat(cfg, self.store, self.budget, model, output=outputs.append, approval=approve)
             records = chat.life_records
             records.write(dict(kind='event', title='Original'), 'user')
             chat.send('Update the calendar.')
@@ -1263,7 +1268,7 @@ class ChatTests(unittest.TestCase):
                 with patch.object(reopened, 'send', side_effect=AssertionError('duplicate wake')):
                     calendar_due(reopened, reopened.life_records.claim_due_reminder(), self.fail)
                 self.assertIsNone(records.claim_due_reminder())
-                self.assertEqual((row['id'], row['reminder_revision']) in records.missed_reminders(), missed)
+                self.assertEqual(row['reminder_revision'] in records.missed_reminders().get(row['id'], {}), missed)
                 self.assertEqual([m['content'] for m in reopened.history_events if m.get('life_id') == row['id']],
                                  [str(shown[0])])
 

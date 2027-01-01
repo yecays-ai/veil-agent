@@ -362,6 +362,21 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('character', [row for row in entries if row['id'] == 'o25'][0]['author'])
         self.assertFalse([row for row in entries if row['id'] == 'o25'][0]['requires_approval'])
 
+    def test_normal_wake_can_ask_for_one_live_edit_but_glance_cannot(self):
+        from veil.chat.tool_dispatch import _tool_approval
+        chat = self.chat()
+        hub = Mock()
+        hub.approval.return_value = 'y'
+        hub.is_user_composing.return_value = False
+        chat.autonomy_controller = SimpleNamespace(hub=hub)
+        with chat.background_turn('fake-wake'):
+            approval, stop = _tool_approval(chat, 'profile_edit', True)
+            self.assertEqual(approval('before → after'), 'y')
+            self.assertFalse(stop())
+            hub.approval.assert_called_once()
+            chat.bg.glance_steps = 4
+            self.assertIsNone(_tool_approval(chat, 'trace_mem', True)[0])
+
     def test_autonomy_profile_edit_sees_sources_and_skips_protected_item(self):
         self.seed(relationship=[
             item('u', '她不喜欢被追问行程。', source='user'),

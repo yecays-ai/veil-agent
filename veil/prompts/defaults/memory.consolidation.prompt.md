@@ -8,8 +8,6 @@ Write for your future self: automatic recall may show only excerpts of a long me
 
 Guidelines:
 - Cite real, current sources (chat:, memory:, event:, autonomy:) when recording memories, preferences, routines, or agreements. Confirmed relationship agreements require verified user evidence.
-- Respect locked and user-authored notes; never invent IDs or facts.
+- Locked notes cannot change. Never invent IDs or facts.
 - Only close an event when clear evidence shows the whole matter has ended (silence or elapsed time does not count).
 - If nothing needs changing, make no edits.
-
-When finished, reply with a brief plain-text note of what you reviewed or changed.

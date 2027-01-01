@@ -1,1 +1,1 @@
-Private note + minutes or ISO at. Turn continues. {} lists. Edit/renew/complete/cancel by id. cancel alone clears all.
+Minutes or ISO at. Note optional with source/ref. Turn continues. {} lists; page by offset + version. Renew/edit/cancel by id. Bare cancel clears all.

@@ -206,7 +206,8 @@ class Chat:
         label = lambda r: ' '.join(p for p in (str(r.get('date') or '')[5:].replace('-', '/'), r.get('time') or '', str(r.get('title') or '')) if p)
         sink = (self.bg.on_message if self.turn.autonomy and self.bg else None) or self.output
         if not before:
-            text = identity_text('{character_name} 记下了日程：', self.cfg) + label(after)
+            kind = '截止日' if after['kind'] == 'deadline' else '日程'
+            text = identity_text('{character_name} 记下了', self.cfg) + kind + '：' + label(after)
             sink(LifeNotice(text, after['id'], undo_id))
             return
         old, new = label(before), label(after)
@@ -224,13 +225,13 @@ class Chat:
         kind = {'event': '日程', 'note': '待办', 'plan': '计划', 'deadline': '截止日'}.get(after.get('kind'), '记录')
         if before.get('kind') != after.get('kind'):
             changes.append('改成' + kind)
-        if (old == new and after.get('repeat') == 'daily' and len(changes) == 1
+        if (old == new and after.get('kind') == 'note' and after.get('repeat') == 'daily' and len(changes) == 1
                 and {before.get('state'), after.get('state')} == {'active', 'completed'}):
             return
         change = (new if old == new else old + ' → ' + new) + (f"（{'，'.join(changes)}）" if changes else '')
         whose = '你的' if before.get('created_by') == 'user' else ''
         text = identity_text('{character_name} 改了', self.cfg) + f'{whose}{kind}：{change}'
-        sink(LifeNotice(text, after['id'], undo_id))
+        sink(LifeNotice(text, after['id'], undo_id, day=after.get('occurrence_day')))
 
     def reload_persona(self):
         if not (path := getattr(self.cfg, 'persona_path', None)):

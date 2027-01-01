@@ -16,7 +16,7 @@ from veil.paths import atomic_write_bytes
 FAILURE_LOG = 'phone-push-errors.jsonl'
 KINDS = {'chat': ('聊天消息', '给你发了一条新消息'), 'danmaku': ('弹幕', '给你发了一条弹幕'),
          'popup': ('弹窗', '给你发了一个弹窗'), 'approval': ('授权申请', '有个申请待你确认'),
-         'interaction': ('互动提醒', '和你有一条新的消息互动'), 'screen_share': ('手机截图申请', '想查看你的手机屏幕。')}
+         'interaction': ('互动提醒', '和你有一条新的消息互动')}
 TITLE_ONLY_KINDS = {'chat', 'danmaku'}
 FAILURES = {'setup': '未发出：读取网页推送配置或启动发送失败。',
             'web_rejected': '网页推送失败，未确认手机收到。'}
@@ -51,13 +51,6 @@ def _web_state(path, *, create=False):
     state = {'key': pem.decode('ascii'), 'subscription': None}
     _write_web_state(path, state)
     return state
-
-
-def has_subscription(root, character):
-    try:
-        return bool((_web_state(_web_state_path(root, character)) or {}).get('subscription'))
-    except (OSError, ValueError, TypeError, AttributeError):
-        return False
 
 
 def _write_web_state(path, state):

@@ -264,13 +264,12 @@ class NativeMemoryTests(Fixture):
         self.assertNotEqual(state, '成功')
         self.assertEqual(self.memory_count(), 0)
 
-    def test_invalid_or_oversized_save_never_reaches_brain(self):
-        limit = self.native._memory_limit()
+    def test_invalid_save_never_reaches_brain(self):
         before = self.memory_count()
         result, state, _ = self.tools.invoke('hold', {'title': 'x', 'content': 'a' * 601})
         self.assertEqual(state, '成功', result)
         for args in ({'title': 'x', 'content': '  '}, {'title': '', 'content': 'a'},
-                     {'title': 'x', 'content': 'a' * (limit + 1)}, {'content': 'no title'}):
+                     {'content': 'no title'}):
             result, state, _ = self.tools.invoke('hold', args)
             self.assertEqual(state, '被拒绝', args)
         self.assertEqual(self.memory_count(), before + 1)
@@ -284,7 +283,7 @@ class NativeMemoryTests(Fixture):
     def test_search_hides_deleted_memories_and_truncates(self):
         self.tools.invoke('hold', {'title': 'a', 'content': 'lamp memory'})
         key = next(iter(fixture_memory_ids(self.memory)))
-        text, state, _ = self.tools.invoke('recall', {'query': 'lamp'})
+        text, state, _ = self.tools.invoke('recall', {'query': 'lamp', 'limit': 80})
         self.assertIn('lamp memory', text)
         self.assertIn(f'Memory ID: {key}', text)
         self.assertIn('Title: a', text)
@@ -433,8 +432,31 @@ class MemoryToolGuardTests(Fixture):
             self.assertEqual(self.call('trace_mem', {'bucket_id': key, **fields})[1], '被拒绝')
         self.assertEqual(self.memory.content_for(key), 'Lan corrected the note')
         self.assertEqual(self.call('read_memory', {'memory_id': key})[1], '成功')
-        self.assertEqual(self.call('trace_mem', {'bucket_id': key, 'content': 'New understanding'})[1], '成功')
+        change = {'bucket_id': key, 'content': 'New understanding'}
+        self.assertEqual(self.call('trace_mem', change, lambda _: 'n')[1], '被拒绝')
+        self.assertEqual(self.memory.content_for(key), 'Lan corrected the note')
+        prompts = []
+        self.assertEqual(self.call('trace_mem', change, lambda p: prompts.append(p) or 'y')[1], '成功')
+        self.assertEqual(len(prompts), 1)
+        self.assertIn('Lan corrected the note', prompts[0])
+        self.assertIn('New understanding', prompts[0])
         self.assertEqual(self.memory.content_for(key), 'New understanding')
+
+    def test_user_edits_during_the_approval_window_win(self):
+        key = 'mem001'
+        self.assertTrue(self.native.panel_edit(key, {'content': 'First revision'})[0])
+        self.call('read_memory', {'memory_id': key})
+        seen = []
+
+        def approve(prompt):
+            seen.append(prompt)
+            self.native.panel_edit(key, {'content': 'Changed during approval'})
+            return 'y'
+
+        reply, status, _ = self.call('trace_mem', {'bucket_id': key, 'content': 'Proposed replacement'}, approve)
+        self.assertNotEqual(status, '成功', reply)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(self.memory.content_for(key), 'Changed during approval')
 
     def test_unchanged_text_is_still_version_checked_before_writing(self):
         key = 'mem001'
@@ -702,14 +724,13 @@ class MemoryToolGuardTests(Fixture):
 
     def test_trace_mem_validates_title_and_why_remembered(self):
         self.assertEqual(self.call('read_memory', {'memory_id': 'mem001'})[1], '成功')
-        for bad_args in (
-            {'bucket_id': 'mem001', 'title': '   '},
-            {'bucket_id': 'mem001', 'title': '长' * 101},
-            {'bucket_id': 'mem001', 'why_remembered': '长' * 501},
-        ):
-            with self.subTest(bad_args=bad_args):
-                reply, state, _ = self.call('trace_mem', bad_args)
-                self.assertEqual(state, '被拒绝', reply)
+        self.assertEqual(self.call('trace_mem', {'bucket_id': 'mem001', 'title': '   '})[1], '被拒绝')
+        edit = {'bucket_id': 'mem001', 'title': '长' * 101, 'why_remembered': '记' * 501}
+        reply, state, _ = self.call('trace_mem', edit)
+        self.assertEqual(state, '成功', reply)
+        saved = self.call('read_memory', {'memory_id': 'mem001'})[0]
+        self.assertIn(edit['title'], saved)
+        self.assertIn(edit['why_remembered'], saved)
 
     def test_trace_mem_stage_reorganization_receipt_is_accurate(self):
         from veil.brain.memory_tool_protocol import MemoryToolResult

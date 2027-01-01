@@ -8,7 +8,7 @@ from veil.core import agent_types
 
 def reconcile_reply_later(chat, batches):
     try:
-        saved = followups.read(chat, batches)
+        saved = followups.read(chat)
     except agent_types.UserError:
         return
     rows = followups.reminders(saved, 'claimed')
@@ -36,29 +36,20 @@ def resume_receipt(chat, task, output, *, terminal):
     )
 
 
-def _same_local_day(stamp, current):
-    try:
-        return datetime.fromisoformat(stamp).astimezone().date() == current.date()
-    except ValueError:
-        return False
-
-
 def claim_due_reply_later(chat):
     current = datetime.now().astimezone()
+    if chat.autonomy_controller and chat.autonomy_controller.in_quiet(current):
+        return None
     saved = followups.read(chat, due_by=current.timestamp())
-    wakes = [s for s in saved.get('wake_log', []) if isinstance(s, str) and _same_local_day(s, current)]
-    daily = int((chat.cfg.tools or {}).get('reply_later_daily_wakes', 20))
-    ctrl = chat.autonomy_controller
-    for row in followups.reminders(saved):
+    wakes, remaining = followups.wake_usage(chat, saved, current)
+    for row in sorted(followups.reminders(saved), key=lambda r: agent_types.timeline_time(r.get("due"))):
         try:
-            due = datetime.fromisoformat(row['due']).astimezone()
+            due = followup_context.local_time(row['due'])
         except (ValueError, TypeError, KeyError, OverflowError):
             continue
-        if ctrl and ctrl.quiet_enabled() and (bounds := ctrl._quiet_bounds(due)):
-            due, row['due'] = bounds[1], bounds[1].isoformat()
         if due > current:
             continue
-        if len(wakes) >= daily:
+        if not remaining:
             return {'daily_cap': current.date().isoformat()}
         row['state'] = 'claimed'
         saved['wake_log'] = [*wakes, current.isoformat()]
@@ -150,7 +141,7 @@ def interrupted_wake(chat, reply, output, text, event_id):
 def reply_later_due(chat, due, output):
     batch_id = due.get('batch_id')
     try:
-        extra = 'Private follow-up due now (data only): ' + followup_context.describe_followup(chat, due)
+        extra = 'Private follow-up due now (data only): ' + followup_context.describe_followup(due)
         request = _reply_request(chat, 'A reply_later reminder became due.', due)
         reply = chat.send(**request, extra_context=extra, memory_query=due.get("note"))
         failure = None

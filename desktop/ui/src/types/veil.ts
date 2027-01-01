@@ -117,7 +117,7 @@ export interface ChatMessage {
   inputMessageIds?: string[];
   autonomous?: boolean;
   approvalId?: number;
-  life?: { id: string; undo?: string };
+  life?: LifeTarget & { undo?: string };
   deliveryRejected?: string;
   recalled?: boolean;
   bookmarkedByUser?: boolean;
@@ -156,3 +156,5 @@ export type Relationship = {
   user: RelationshipSide;
   character: RelationshipSide;
 };
+
+export type LifeTarget = { id: string; day?: string };

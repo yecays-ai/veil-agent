@@ -37,6 +37,11 @@ class WorkCheckpointTests(unittest.TestCase):
             payload['work'] = existing['work']
         self.checkpoint._save(payload)
 
+    def test_view_keeps_evidence_outside_the_prompt_summary(self):
+        self.make([evidence(path=str(i)) for i in range(10)])
+        self.checkpoint.capture_work()
+        self.assertEqual(len(self.checkpoint.work_view()['confirmed']), 10)
+
     def test_partial_host_result_stays_partial_in_the_checkpoint(self):
         self.make([evidence(tool='shell', path='report.py', state='部分完成')])
         self.assertEqual(self.checkpoint.capture_work()['confirmed'][0]['state'], '部分完成')
@@ -128,13 +133,13 @@ class WorkCheckpointTests(unittest.TestCase):
         new = self.checkpoint.capture_work()
         self.assertEqual((new['status'], new['goal']), ('open', 'another task'))
 
-    def test_old_work_is_expired(self):
+    def test_old_work_remains_readable_without_automatic_injection(self):
         self.make([evidence()])
         self.checkpoint.capture_work()
         value = self.checkpoint.read()
         value['work']['updated_at'] = (datetime.now().astimezone() - timedelta(hours=49)).isoformat()
         self.checkpoint._save(value)
-        self.assertEqual(self.checkpoint.work_view()['status'], 'expired')
+        self.assertEqual(self.checkpoint.work_view()['status'], 'open')
         self.assertEqual(self.checkpoint.work_context('conversation:1', 0), '')
 
     def test_stale_evidence_is_not_injected_from_a_recent_saved_work_checkpoint(self):

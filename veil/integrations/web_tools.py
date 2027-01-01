@@ -30,8 +30,6 @@ DEEPSEEK_KEY_ENV = 'DEEPSEEK_API_KEY'
 DEEPSEEK_MAX_RESPONSE_BYTES = 1024 * 1024
 SEARCH_RESULT_LIMIT = 8
 SEARCH_ENGINE_TIMEOUT_SECONDS = 8
-MAX_QUERY_CHARS = 500
-MAX_URL_BYTES = 2048
 FETCH_CALL_TIMEOUT_SECONDS = 45
 
 
@@ -84,9 +82,9 @@ def _clip_utf8(value, max_bytes):
     return raw[:max_bytes].decode('utf-8', errors='ignore')
 
 
-def public_http_url(value, *, max_bytes=MAX_URL_BYTES, keep_fragment=False):
+def public_http_url(value, *, keep_fragment=False):
     """Return a normalized public HTTP(S) URL or None for unsafe/malformed URLs."""
-    if not isinstance(value, str) or not value or len(value.encode('utf-8')) > max_bytes:
+    if not isinstance(value, str) or not value:
         return None
     if any(ord(char) < 0x20 or char.isspace() or char == '\\' for char in value):
         return None
@@ -111,10 +109,6 @@ def public_http_url(value, *, max_bytes=MAX_URL_BYTES, keep_fragment=False):
         # Reject shorthand numeric IPv4 forms such as 127.1; getaddrinfo would
         # interpret them as loopback even though ipaddress does not parse them.
         if re.fullmatch(r'[0-9.]+', host) or '.' not in host:
-            return None
-        try:
-            host.encode('idna')
-        except UnicodeError:
             return None
     else:
         if not address.is_global:
@@ -243,8 +237,6 @@ class WebTools:
                                if self.startup_notice else message)
 
     def preview_summary(self, name, arguments):
-        if name == 'rabbit_hole':
-            return name
         if name == 'skim_page':
             safe_url = public_http_url(arguments.get('url')) if isinstance(arguments, dict) else None
             host = urlsplit(safe_url).hostname if safe_url else 'public webpage'
@@ -266,12 +258,12 @@ class WebTools:
     @staticmethod
     def _query_problem(arguments):
         query = arguments.get('query')
-        if isinstance(query, str) and query.strip() and len(query) <= MAX_QUERY_CHARS:
+        if isinstance(query, str) and query.strip():
             return None
         received = repr(query if 'query' in arguments else '<missing>')
         if len(received) > 200:
             received = received[:197] + '...'
-        return f'Search query must contain 1 to 500 characters. Received query parameter: {received}'
+        return f'Search query must be non-empty text. Received query parameter: {received}'
 
     def _deepseek_key(self):
         """The DeepSeek key from the local .env only (no environment fallback, like the model keys)."""
@@ -419,7 +411,7 @@ class WebTools:
         if type(start_index) is not int or start_index < 0:
             return self._bounded_output(
                 'start_index must be a nonnegative integer.'), '被拒绝', 'skim_page'
-        summary = self.preview_summary(name='skim_page', arguments={'url': url})
+        summary = f'skim_page ({urlsplit(url).hostname})'
         cap = min(self.max_result_bytes, SUBAGENT_RESULT_BYTES) if current_subagent_id() else self.max_result_bytes
         available = cap - len(WebPage.header)
         if available <= 0:

@@ -66,6 +66,7 @@ def desktop_page(browser, request, suffix="", *, theme="night"):
     page = browser.new_page(viewport={'width': 1440, 'height': 900})
     page.expose_function('fixtureRequest', request)
     page.add_init_script("""window.veilDesktop=new Proxy({request:window.fixtureRequest,
+        onOpenLifeRecord:cb=>{window.openRecord=cb},openLifeRecord:async record=>{window.openRecord(record);return true},
         detachedViews:async()=>[],getVisualTheme:async()=>({visualTheme:THEME}),getAvatar:async()=>'',getPinned:async()=>false},
         {get:(o,k)=>o[k]||(async()=>null)});""".replace('THEME', json.dumps(theme)))
     open_renderer(page, suffix)
@@ -478,54 +479,6 @@ class ChatSendUITests(unittest.TestCase):
             expect(phone.get_by_role('heading', name='记忆引擎', exact=True)).to_be_visible()
             expect(recover).to_have_count(0)
 
-    def test_phone_screen_request_is_notification_only_and_chat_gets_one_photo(self):
-        from PIL import Image
-
-        from veil.phone_activity import activity
-        from veil.tools.pending_approvals import request_screen_share
-
-        fixture, token, request = self.paired_chat()
-        chat = fixture.hub.chat
-        fixture._attach_chat(chat)
-        fixture.model.return_value = ('Photo received', 100, 20, 0)
-        key = activity(fixture.store.root / 'test', 'pair', device=token)['key']
-        with chat_browser(fixture, token) as (browser, port, expect):
-            phone = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
-            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
-            with patch('veil.autonomy.phone_push.has_subscription', return_value=True), patch('veil.server.settings_notices.phone_push.notify') as notify:
-                request_screen_share(chat, {'reason': 'Fictional screen request'})
-            notify.assert_called_once()
-            self.assertIn('想查看你的手机屏幕', notify.call_args.kwargs['body'])
-            self.assertEqual(notify.call_args.args[1], 'screen_share')
-            self.assertNotIn('approval', notify.call_args.kwargs)
-            self.assertNotIn('view', notify.call_args.kwargs)
-            request_id = chat.pending_approvals.screen_share_request()['id']
-            expect(phone.locator('[data-approval-id]')).to_have_count(0)
-            desktop = desktop_page(browser, request)
-            expect(desktop.locator('[data-approval-id]')).to_have_count(0)
-            probe = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
-            with probe.expect_response(lambda response: '/api/pending-approvals' in response.url):
-                open_phone_chat(probe, port, token)
-            expect(probe.locator('[data-approval-id]')).to_have_count(0)
-            probe.close()
-            image = BytesIO()
-            Image.new('RGB', (24, 24), 'blue').save(image, 'JPEG')
-            url = f'http://127.0.0.1:{port}/api/mobile/screen-share'
-            headers = {'X-Token': key}
-            self.assertEqual(phone.request.get(url, headers=headers).json()['request_id'], request_id)
-            result = phone.request.post(url, headers=headers, data={
-                'request_id': request_id, 'data': base64.encodebytes(image.getvalue()).decode()})
-            self.assertEqual(result.status, 200)
-            fixture._run_one_chat_input(chat)
-            open_phone_chat(phone, port, token)
-            row = phone.locator(f'[data-message-id="phone-screen-{request_id}"]')
-            expect(row).to_have_count(1)
-            expect(row.locator('img')).to_be_visible()
-            expect(phone.get_by_text('Photo received', exact=True)).to_be_visible()
-            expect(phone.locator('[data-approval-id]')).to_have_count(0)
-            expect(phone.get_by_text('Fictional screen request', exact=False)).to_have_count(0)
-            expect(phone.get_by_text('我主动分享的图片', exact=False)).to_have_count(0)
-
     def test_character_decorates_live_chat_on_both_devices(self):
         fixture, token, request = self.paired_chat(tools={'enabled': True, 'max_steps': 8, 'tool_groups': ['self']})
         chat = fixture.hub.chat
@@ -561,7 +514,7 @@ class ChatSendUITests(unittest.TestCase):
                 .veil-bubble-ai { border-radius: 24px; outline: 1px solid #bb6342; }
                 .veil-bubble-user::after { content: "♥"; animation: chat-pulse 3s infinite; }
                 @keyframes chat-pulse { from { transform: scale(.9) } to { transform: scale(1.1) } }"""
-            self.assertIn('5 minutes', turn('style', {'css': css, 'minutes': 5}))
+            self.assertIn('43200 minutes', turn('style', {'css': css, 'minutes': 43200}))
             for page in (desktop, phone):
                 expect(page.locator('[data-chat-backdrop]')).to_have_css('background-image', re.compile('linear-gradient'))
                 expect(page.locator('.veil-bubble-ai').first).to_have_css('border-top-left-radius', '24px')
@@ -625,13 +578,13 @@ class ChatSendUITests(unittest.TestCase):
         with chat_browser(fixture, token) as (browser, port, expect):
             phone = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
             open_phone_chat(phone, port, token)
-            directive = 'Choose your own virtual color.'
+            directive = 'Choose your own virtual color.' * 20
 
             def editor(page):
                 page.get_by_role('button', name='聊天设置').click()
                 section = page.locator('section').filter(has=page.get_by_role('heading', name='Response Directive', exact=True))
                 field = section.get_by_role('textbox', name='Response Directive')
-                expect(field).to_have_attribute('maxlength', '500')
+                self.assertIsNone(field.get_attribute('maxlength'))
                 return field, section.get_by_role('button', name='保存', exact=True)
 
             field, save = editor(phone)
@@ -1046,6 +999,26 @@ class ChatSendUITests(unittest.TestCase):
             expect(widget).to_have_attribute('aria-pressed', 'false')
             self.assertEqual(request('/api/life')['data']['records'][0]['state'], 'active')
 
+    def test_edit_single_event_then_skip_in_series(self):
+        from datetime import date, timedelta
+        fixture, token, request = self.paired_chat()
+        with chat_browser(fixture, token) as (browser, port, expect):
+            records = fixture.hub.chat.life_records
+            today = date.today()
+            records.invoke(dict(action='create', kind='event', title='Morning', repeat='daily', date=(today - timedelta(days=1)).isoformat()))
+            desk = desktop_page(browser, request, '?view=life')
+            phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+            phone.goto(f'http://127.0.0.1:{port}/mobile/?t={token}&view=life')
+            phone.get_by_text('Morning', exact=True).first.click()
+            phone.get_by_role('button', name='编辑本次', exact=True).click()
+            phone.get_by_placeholder('标题', exact=True).fill('Today only')
+            phone.get_by_role('button', name='保存', exact=True).click()
+            expect(desk.get_by_text('Today only', exact=True).first).to_be_visible()
+            desk.once('dialog', lambda dialog: dialog.accept())
+            desk.get_by_role('button', name='跳过本次').first.click()
+            expect(desk.get_by_text('Today only', exact=True)).to_have_count(0)
+            self.assertEqual(json.loads(records.invoke(dict(action='list', date=(today + timedelta(days=1)).isoformat()))[0])[0]['title'], 'Morning')
+
     def test_open_calendar_sees_character_writes_and_rejects_stale_form(self):
         from datetime import date
         fixture, token, request = self.paired_chat()
@@ -1102,7 +1075,7 @@ class ChatSendUITests(unittest.TestCase):
                 for page in (desk, phone):
                     page.clock.set_system_time(tomorrow)
                     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-                    expect(page.get_by_role('button', name='标记完成', exact=True)).to_be_disabled()
+                    expect(page.get_by_role('button', name='标记完成', exact=True)).to_be_enabled()
                     day = page.get_by_title(f'{tomorrow.month}月{tomorrow.day}日', exact=True)
                     if not day.count() and page is phone:
                         page.get_by_role('button', name='展开整月').click()
@@ -1531,6 +1504,20 @@ class ChatSendUITests(unittest.TestCase):
                 expect(mobile.locator(f'[data-favorite-id="{mid}"]')).to_be_visible()
         fixture.model.assert_not_called()
 
+    def test_daily_event_completion_receipt_opens_the_edited_day(self):
+        from datetime import date, timedelta
+        fixture, token, request = self.paired_chat()
+        records = fixture.hub.chat.life_records
+        key = records.write(dict(kind='event', title='Series', repeat='daily'), 'user')['id']
+        day = (date.today() + timedelta(days=35)).isoformat()
+        records.write(dict(id=key, occurrence_day=day, title='Single visit'), 'user')
+        self.assertEqual(records.invoke(dict(action='update', id=key, occurrence_day=day, state='completed'))[1], '成功')
+        with chat_browser(fixture, token) as (browser, port, expect):
+            page = desktop_page(browser, request)
+            expect(page.get_by_role('button', name='撤销', exact=True)).to_be_visible()
+            page.get_by_role('button', name='查看', exact=True).click()
+            expect(page.get_by_text('Single visit', exact=True).first).to_be_visible()
+
     def test_calendar_receipt_opens_then_undo_updates_both_views(self):
         from datetime import date
         fixture, token, request = self.paired_chat()
@@ -1694,7 +1681,8 @@ class ChatSendUITests(unittest.TestCase):
                     page.evaluate('() => document.activeElement.blur()')
                     collect.set()
                     try:
-                        expect(page.locator('.typing-indicator i')).to_have_count(3, timeout=10000)
+                        expect(page.locator('[data-mode=stop]')).to_be_visible(timeout=10000)
+                        expect(page.locator('.typing-indicator i')).to_have_count(0)
                     except AssertionError:
                         print('synthetic reply diagnostics', fixture.hub.busy, fixture.hub.is_user_composing(),
                               [(e.get('kind'), e.get('message_id')) for e in fixture.hub.events[-12:]],
@@ -1808,7 +1796,8 @@ class ChatSendUITests(unittest.TestCase):
                     expect(unknown).to_have_count(0)
                     expect(page.get_by_role('button',name=re.compile('Fixture timeout'))).to_have_count(0)
                     expect(page.locator('[data-voice-clock]').last).to_be_visible()
-                    expect(page.locator('.typing-indicator i')).to_have_count(3, timeout=10000)
+                    expect(page.locator('[data-mode=stop]')).to_be_visible(timeout=10000)
+                    expect(page.locator('.typing-indicator i')).to_have_count(0)
                     self.assertEqual(len(uploads),1)
                     saved, = [r for r in fixture.store.read('test/chat.jsonl') if r['role']=='user']
                     media=saved['media']

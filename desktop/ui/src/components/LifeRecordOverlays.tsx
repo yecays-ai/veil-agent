@@ -164,18 +164,20 @@ export function LifeRecordOverlays({
 
   const form = overlay.draft;
   const setForm = (draft: RecordDraft) => setOverlay({ kind: "form", draft });
+  const group = form.editing?.kind === "event" && form.editing.repeat !== "none";
+  const single = group && form.editing?.occurrence_day;
   return (
     <ModalShell open onClose={close} ariaLabel={form.editing ? "编辑记录" : "添加记录"} maxWidth="max-w-lg" panelClassName="rounded-[26px] p-6">
       <form onSubmit={(e) => void saveForm(e, form)} className="space-y-4">
         <div className="flex justify-between items-center">
-          <h2 className="text-lg">{form.editing ? "编辑记录" : "添加记录"}</h2>
+          <h2 className="text-lg">{single ? "编辑本次日程" : group ? "编辑整组日程" : form.editing ? "编辑记录" : "添加记录"}</h2>
           <button type="button" onClick={close} aria-label="关闭" className="size-9 -m-2 grid place-items-center"><X size={18} /></button>
         </div>
         <select className={input + " veil-card-strong text-ink"} disabled={!!form.editing} value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value as Kind })}>
           {Object.entries(labels).map(([v, t]) => <option key={v} value={v}>{t}</option>)}
         </select>
         {form.kind !== "sticky" && (
-          <input required className={input + " veil-card-strong text-ink"} placeholder="标题" value={form.title} maxLength={240} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+          <input required className={input + " veil-card-strong text-ink"} placeholder="标题" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
         )}
         <textarea
           className={input + " veil-card-strong text-ink"}
@@ -184,12 +186,11 @@ export function LifeRecordOverlays({
           value={form.content}
           onChange={(e) => setForm({ ...form, content: e.target.value })}
           rows={3}
-          maxLength={12000}
         />
         {form.kind !== "sticky" && form.editing?.source !== "long_task_update" && (
-          <input className={input + " veil-card-strong text-ink"} type="date" required value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
+          <input className={input + " veil-card-strong text-ink"} type="date" disabled={!!single} required value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
         )}
-        {form.kind === "event" && (
+        {(form.kind === "event" || form.kind === "deadline") && (
           <>
             <input className={input + " veil-card-strong text-ink"} type="time" value={form.time} onChange={(e) => setForm({ ...form, time: e.target.value })} />
             {form.time && (
@@ -199,15 +200,13 @@ export function LifeRecordOverlays({
               </label>
             )}
             {form.time && form.remind && (
-              <select className={input + " veil-card-strong text-ink"} value={form.before} onChange={(e) => setForm({ ...form, before: Number(e.target.value) })}>
-                <option value={0}>准时</option>
-                <option value={15}>提前 15 分钟</option>
-                <option value={30}>提前 30 分钟</option>
-              </select>
+              <label>提前分钟数（0 为准时）
+                <input className={input + " veil-card-strong text-ink"} type="number" min={0} required value={form.before} onChange={(e) => setForm({ ...form, before: Number(e.target.value) })} />
+              </label>
             )}
           </>
         )}
-        {form.kind === "note" && (
+        {(form.kind === "note" || (form.kind === "event" && !single)) && (
           <select className={input + " veil-card-strong text-ink"} value={form.repeat} onChange={(e) => setForm({ ...form, repeat: e.target.value })}>
             <option value="none">不重复</option>
             <option value="daily">每天</option>
@@ -221,11 +220,11 @@ export function LifeRecordOverlays({
               disabled={busy}
               className="text-danger"
               onClick={() => {
-                if (window.confirm("删除这条记录？"))
-                  void action({ ...recordTarget(form.editing!), delete: true }).then((ok) => { if (ok) setOverlay(null); });
+                if (window.confirm(single ? "仅跳过这一次？" : group ? "删除整组日程？" : "删除这条记录？"))
+                  void action({ ...recordTarget(form.editing!), ...(single ? { occurrence_day: single, state: "cancelled" } : { delete: true }) }).then((ok) => { if (ok) setOverlay(null); });
               }}
             >
-              删除
+              {single ? "跳过本次" : group ? "删除整组" : "删除"}
             </button>
           ) : (
             <span />

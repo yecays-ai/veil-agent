@@ -37,7 +37,6 @@ from veil.system import ledger_recovery
 from veil.system.ledger_recovery import NOT_SENT_ACCOUNTINGS, synchronized
 
 MILLION = Decimal(1_000_000)
-MAX_RUN_BUDGET_REQUEST = Decimal('50')
 
 
 def token_calibration_key(provider_name, provider):

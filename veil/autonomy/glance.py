@@ -232,7 +232,7 @@ class GlanceController:
             if bg.stopped or (gturn and gturn.autonomy_interrupted):
                 row.update(result='被打断', result_reason='观察期间收到停止或中断请求。')
                 return
-            decision = answer.strip()[:1000] or '这次安静离开。'
+            decision = answer.strip()
             row.update(decision=decision, note=decision, result_reason=decision, result='完成')
         except BudgetExceeded as exc:
             row['result_reason'] = str(exc)

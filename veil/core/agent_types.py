@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 
 # Persisted model slot shared by every character, independent of character identity.
 CHAT_MODEL_SLOT = 'peter'
+MAX_RUN_BUDGET_REQUEST = Decimal('50')
 # Existing ledgers and desktop clients use these stable member IDs.
 MEMBER_IDS = {'user': 'lan', 'character': 'peter'}
 MEMBER_ROLES = {value: key for key, value in MEMBER_IDS.items()}
@@ -205,9 +206,10 @@ class _ToolExecution:
 
 class LifeNotice(str):
     """Calendar notice linked to its record."""
-    def __new__(cls, text, life_id=None, undo_id=None):
+    def __new__(cls, text, life_id=None, undo_id=None, *, day=None):
         value = super().__new__(cls, text)
         value.calendar_undo_id = undo_id
+        value.life_day = day
         value.life_id = life_id if isinstance(life_id, str) else None
         return value
 

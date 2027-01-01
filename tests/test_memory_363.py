@@ -69,6 +69,13 @@ class NewSaveTests(Fixture):
         self.assertEqual(self.memory.content_for(key), corrected)
         self.assertEqual(self.native.panel_versions(key)[0]['body'].strip(), body)
 
+    def test_recall_keeps_body_when_title_leaves_no_room_for_paging(self):
+        key = self.saved('x' * 8100, 'violetgardenmarker blue circle leaves crossing before sunrise')
+        text, state, _ = self.native.invoke('recall', {'query': 'violetgardenmarker'})
+        self.assertEqual(state, '成功')
+        self.assertIn(key, text)
+        self.assertIn('before sunrise', text)
+
     def test_related_memories_do_not_block_a_new_explicit_save(self):
         key = self.saved('Lamp', 'she showed me the blue lamp on 11-02.')
         event_id = self.native.events.event_for_memory(key)
@@ -149,6 +156,25 @@ class RewriteTests(Fixture):
         self.assertEqual(state, '成功', result)
         self.assertTrue(self.memory.is_archived(self.b))
 
+    def test_merge_of_a_reread_user_correction_needs_approval(self):
+        self.assertTrue(self.native.panel_edit(self.b, {'content': 'Lan corrected the tide.'})[0])
+        self.assertEqual(self.tools.invoke('read_memory', {'memory_id': self.b})[1], '成功')
+        args = dict(bucket_id=self.a, content='A combined account.', merge_ids=[self.b])
+        prompts = []
+
+        def verify(prompt):
+            prompts.append(prompt)
+            self.assertFalse(self.memory.is_archived(self.b))
+            self.assertIn('Lan corrected the tide.', self.memory.content_for(self.b))
+            return 'y'
+
+        reply, state, _ = self.tools.invoke('trace_mem', args, verify)
+        self.assertEqual(state, '成功', reply)
+        self.assertEqual(len(prompts), 1)
+        self.assertIn('Lan corrected the tide.', prompts[0])
+        self.assertIn('A combined account.', prompts[0])
+        self.assertTrue(self.memory.is_archived(self.b))
+
     def test_merge_archives_the_copies_and_lan_can_restore_them(self):
         text = 'on 11-06 i bet her a week on fog tide: honey, the axe she checked, the cabin.'
         result, state, summary = self.tools.invoke('trace_mem', dict(bucket_id=self.a, content=text, merge_ids=[self.b]))
@@ -169,9 +195,8 @@ class RewriteTests(Fixture):
         entry = next(item for item in library(hub, {})['items'] if item['memory_id'] == self.a)
         self.assertFalse(self.native.panel_edit(self.a, {'tags': 'x'})[0])
         self.assertFalse(self.native.panel_edit(self.a, {'content': '  '})[0])
-        self.assertFalse(self.native.panel_edit(self.a, {'content': 'x' * 5000})[0])
         self.assertFalse(self.native.panel_edit('missing', {'content': 'x'})[0])
-        ok, message = self.native.panel_edit(self.a, {'content': 'new body', 'title': 'New Title'},
+        ok, message = self.native.panel_edit(self.a, {'content': 'x' * 5000, 'title': 'New Title'},
                                              expected_sha256=entry['sha256'])
         self.assertTrue(ok, message)
         self.assertEqual('Fog Tide', self.native.panel_versions(self.a)[0]['title'])
@@ -212,7 +237,8 @@ class RewriteTests(Fixture):
         args = {'bucket_id': self.a, 'content': 'on 11-06 mine'}
         self.assertEqual(self.tools.invoke('trace_mem', args, None)[1], '被拒绝')
         self.assertIn('Lan fixed this', self.tools.invoke('read_memory', {'memory_id': self.a}, None)[0])
-        self.assertEqual(self.tools.invoke('trace_mem', args, None)[1], '成功')
+        self.assertEqual(self.tools.invoke('trace_mem', args, None)[1], '被拒绝')
+        self.assertEqual(self.tools.invoke('trace_mem', args, lambda _: 'y')[1], '成功')
 
     def test_title_and_reason_edits_are_part_of_the_seen_revision(self):
         for field in ('title', 'why_remembered'):
@@ -245,7 +271,7 @@ class RewriteTests(Fixture):
     def test_peter_changing_what_lan_corrected_is_flagged_until_she_looks(self):
         self.native.panel_edit(self.a, {'content': 'Lan fixed this: on 11-06 fog tide.'})
         self.tools.invoke('recall', {'query': 'fog'}, None)
-        self.assertEqual(self.tools.invoke('trace_mem', dict(bucket_id=self.a, content='on 11-06 fog tide, my way.'))[1], '成功')
+        self.assertEqual(self.tools.invoke('trace_mem', dict(bucket_id=self.a, content='on 11-06 fog tide, my way.'), lambda _: 'y')[1], '成功')
         item = self.native.sidecar.get(self.a)
         self.assertTrue(item['peter_after_lan'])
         self.native.panel_seen(self.a)

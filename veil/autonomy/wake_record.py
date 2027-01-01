@@ -4,6 +4,7 @@ import json
 from decimal import Decimal
 
 from veil import prompts
+from veil.chat.followup_context import schedule_page
 from veil.core.agent_types import UserError
 from veil.core.capability_state import capability_record
 from veil.core.facts import (
@@ -13,7 +14,7 @@ from veil.core.facts import (
     stable_hash,
     wrap_untrusted_tool_data,
 )
-from veil.tools.job_control import detail_page, directory_page
+from veil.tools.job_control import detail_page
 
 
 def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exhausted):
@@ -25,7 +26,7 @@ def finish_turn(record, turn, answer, cfg, activity, *, interrupted, budget_exha
     record['model'] = str(actual.get('label') or actual.get('model') or '')
     stop = turn.tool_stop_reason if turn is not None else ''
     if answer is not None:
-        note = '' if stop and answer.strip() == stop else answer.strip()[:1000]
+        note = '' if stop and answer.strip() == stop else answer.strip()
         quiet = '本次安静结束。' if turn and turn.has_private_update else '本次没有留下想法。'
         record.update(note=note, reason='', decision=note[:300] or quiet)
         if interrupted or (turn and turn.autonomy_interrupted):
@@ -77,11 +78,7 @@ def read_activity(chat, args):
         record = capability_record(chat.store.root / chat.cfg.id / 'capabilities.json')
         return record or 'No capability changes are recorded yet.', '成功', name
     if view == 'alarms' and chat.autonomy_controller and not chat.turn.dream:
-        alarms = {a['alarm_id']: a for a in chat.autonomy_controller._pending_alarms(recovering=True)}
-        for alarm in alarms.values():
-            if alarm['state'] == 'claimed':
-                alarm['state'] = 'waiting_for_recovery'
-        return directory_page(args, 'alarms', list(alarms), alarms.get, ('alarm_id', 'at', 'reason', 'ref', 'state'))
+        return schedule_page(chat, args, 'alarms', chat.autonomy_controller._pending_alarms(recovering=True))
     if view == 'current':
         if not chat.turn.autonomy or chat.turn.dream or not chat.bg or not chat.bg.run_id:
             return 'No current wake.', '被拒绝', name

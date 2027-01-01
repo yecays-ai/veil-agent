@@ -145,11 +145,17 @@ def project(block, tools, fits=None):
                 paragraphs=len(_PARAGRAPH.split(source)) if source else 0)
 
 
-def without_recalled_notes(content, entries, selected):
+def without_recalled_notes(content, entries, selected, *, fits=None):
     shown = {it['id']: ' '.join(it['text'].split()) for it in selected if not it.get('not_shown')}
+    def render(items):
+        return '\n'.join([content.partition('\n')[0], *items]) if items else ''
+
     lines = [item['line'] for item in entries if item['id'] not in shown or
              not all(part.strip() in shown[item['id']] for part in item['body'].split('[…]'))]
-    return '\n'.join([content.partition('\n')[0], *lines]) if lines else ''
+    result = render(lines)
+    if fits and not fits(result):
+        return render([item['line'] for item in entries if item['id'] not in shown])
+    return result
 
 
 def fit(blocks, allowance, calibration, groups, shorten):

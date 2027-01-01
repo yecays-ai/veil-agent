@@ -31,14 +31,18 @@ class StickerTests(unittest.TestCase):
         self.assertEqual([r['name'] for r in rows], ['打人', 'two', '开心', '哭'])
         self.assertEqual(skipped, ['看不懂这行'])
 
-    def test_pack_sticker_names_are_short_unique_and_findable(self):
+    def test_empty_packs_do_not_consume_sticker_capacity(self):
+        for i in range(61):
+            self.library.add_pack(str(i))
+        self.library.add_bytes('60', 'ok', PNG)
+
+    def test_pack_sticker_names_are_complete_unique_and_findable(self):
         self.library.add_pack('丑猫')
         first = self.library.add_bytes('丑猫', '打人打人打人打人打人打人', PNG)
         second = self.library.add_bytes('丑猫', first['name'], GIF)
-        self.assertEqual(len(first['name']), 10)
+        self.assertEqual(first['name'], '打人' * 6)
         self.assertNotEqual(first['name'], second['name'])
         self.assertEqual(self.library.find('丑猫', first['name'].upper())['id'], first['id'])
-        self.assertEqual(self.library.pack_summary(), '丑猫 (2)')
         self.assertEqual(stickers.marker('丑猫', '打人'), '[表情包：丑猫/打人]')
         self.assertEqual(self.library.resolve_marker('[表情包：丑猫/' + first['name'] + ']\n好')['id'], first['id'])
 
@@ -236,17 +240,37 @@ class StickerToolTests(unittest.TestCase):
         self.assertIn('空包 (0)', text)
 
     def test_large_pack_lists_names_beyond_the_first_page(self):
-        from unittest.mock import patch
-
-        from veil.chat.stickers import MAX_NAMES_LISTED
-        names = [f'贴纸{i}' for i in range(MAX_NAMES_LISTED + 1)]
+        names = [f'贴纸{i}' + '猫' * 20 for i in range(311)] + ['猫' * 4000]
         with patch.object(self.library, 'names', return_value=('丑猫', names)):
             hint, state = run_tool(self.library, {'pack': '丑猫', 'look': '没有'})
             self.assertEqual(state, '被拒绝')
-            self.assertIn(f'offset: {MAX_NAMES_LISTED}', hint)
-            text, state = run_tool(self.library, {'pack': '丑猫', 'offset': MAX_NAMES_LISTED})
-            self.assertEqual(state, '成功')
-            self.assertTrue(text.endswith(names[-1]))
+            self.assertIn('next_offset', hint)
+            args, seen = {'pack': '丑猫'}, ''
+            while True:
+                text, state = run_tool(self.library, args, capacity=1024)
+                self.assertEqual(state, '成功')
+                self.assertLessEqual(len(text.encode()), 1024)
+                page = json.loads(text)
+                seen += page['text']
+                if page['next_offset'] is None:
+                    break
+                args.update(offset=page['next_offset'], version=page['version'])
+            self.assertEqual(seen.splitlines()[1:], names)
+
+    def test_long_catalog_can_be_read_without_filling_the_tool_description(self):
+        catalog = [('猫' * 50 + str(i), i) for i in range(20)] + [('长' * 4000, 0)]
+        with patch.object(self.library, 'catalog', return_value=catalog):
+            args, seen = {}, ''
+            while True:
+                text, state = run_tool(self.library, args, capacity=400)
+                self.assertEqual(state, '成功')
+                self.assertLessEqual(len(text.encode()), 400)
+                page = json.loads(text)
+                seen += page['text']
+                if page['next_offset'] is None:
+                    break
+                args.update(offset=page['next_offset'], version=page['version'])
+            self.assertEqual(seen.splitlines()[1:], [f'{name} ({count})' for name, count in catalog])
 
     def test_empty_library_is_not_a_read_error(self):
         library = StickerLibrary(self.library.root / 'empty-library')
@@ -320,7 +344,7 @@ class StickerToolTests(unittest.TestCase):
         self.assertFalse(stickers.sticker_write_requested({'pack': 'mixed', 'look': 'foreign'}))
 
     def test_bad_arguments_are_refused(self):
-        for args in ({}, {'pack': 'x', 'add': 'y'}, {'pack': 'x', 'svg': SVG}, {'pack': 'x', 'bogus': 1}):
+        for args in ({'offset': -1}, {'pack': 'x', 'add': 'y'}, {'pack': 'x', 'svg': SVG}, {'pack': 'x', 'bogus': 1}):
             self.assertEqual(run_tool(self.library, args)[1], '被拒绝')
 
 

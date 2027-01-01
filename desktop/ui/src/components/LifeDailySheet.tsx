@@ -150,7 +150,9 @@ export function LifeDailySheet({
                       {writer(sch.created_by || sch.owner)}
                     </div>
                   </button>
-                  {removeButton(sch, "日程")}
+                  {sch.occurrence_day ? <button type="button" disabled={busy} className="text-xs text-ink-muted"
+                    onClick={() => { if (window.confirm("仅跳过这一次？")) void action({ ...recordTarget(sch), state: "cancelled", occurrence_day: selected }); }}>跳过本次</button>
+                    : removeButton(sch, "日程")}
                 </div>
               ))}
             </div>

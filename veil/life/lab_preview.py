@@ -5,13 +5,12 @@ import base64
 import mimetypes
 import os
 import queue
-import re
 import threading
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from veil import prompts
-from veil.paths import is_reparse_or_link, path_key
+from veil.paths import is_reparse_or_link, lab_name_problem, path_key
 from veil.tools.tool_access import local_tool
 
 MAX_PAGE_BYTES = 5 * 1024 * 1024
@@ -20,7 +19,6 @@ MAX_TOTAL_RESOURCE_BYTES = 20 * 1024 * 1024
 MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
 MAX_DIAGNOSTICS = 24
 MAX_DIAGNOSTIC_CHARS = 500
-MAX_ITERATIONS = 2
 PREVIEW_TIMEOUT_SECONDS = 30
 NAVIGATION_TIMEOUT_MS = 10_000
 SETTLE_TIMEOUT_MS = 1_500
@@ -61,18 +59,8 @@ def _is_reparse_point(path: Path) -> bool:
 
 def _safe_lab_file(lab: Path, relative: str, *, page=False, must_exist=True, preview=True) -> Path:
     """Resolve one Lab-relative file and reject every link/reparse point in its path."""
-    if (not isinstance(relative, str) or not relative or "\x00" in relative
-            or relative.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", relative)
-            or "\\" in relative):
-        raise ValueError("The path must be relative to your workspace and use forward slashes.")
-    parts = relative.split("/")
-    reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
-    if (any(part in ("", ".", "..") for part in parts)
-            or any(any(ord(char) < 32 or char in '<>:"|?*' for char in part)
-                   or part.endswith((" ", "."))
-                   or part.split(".")[0].upper() in reserved
-                   or re.fullmatch(r"(COM|LPT)[1-9¹²³]", part.split(".")[0].upper())
-                   for part in parts)):
+    parts = relative.split('/') if isinstance(relative, str) else []
+    if not parts or any(map(lab_name_problem, parts)):
         raise ValueError("The path must stay inside Lab.")
     suffix = Path(parts[-1]).suffix.casefold()
     if preview and (suffix not in SUPPORTED_EXTENSIONS or (page and suffix not in PAGE_EXTENSIONS)):
@@ -123,6 +111,15 @@ def _csp():
             "sandbox allow-scripts allow-same-origin")
 
 
+def read_lab_resource(path):
+    with path.open("rb") as source:
+        body = source.read(MAX_PAGE_BYTES + 1)
+    if len(body) > MAX_PAGE_BYTES:
+        raise ValueError("resource too large")
+    mime = "text/javascript" if path.suffix.casefold() in (".js", ".mjs") else mimetypes.guess_type(path.name)[0]
+    return body, mime or "application/octet-stream"
+
+
 def _preview_resources(lab: Path, failed: list[str], legacy_lab_name='lab'):
     # Playwright sync route callbacks run on the preview worker thread.
     requests = total = 0
@@ -140,10 +137,7 @@ def _preview_resources(lab: Path, failed: list[str], legacy_lab_name='lab'):
                 if 'does not exist' not in str(exc):
                     raise
                 path = _safe_lab_file(lab, f'{legacy_lab_name}/{relative}')
-            with path.open("rb") as source:
-                body = source.read(MAX_PAGE_BYTES + 1)
-            if len(body) > MAX_PAGE_BYTES:
-                raise ValueError("resource too large")
+            body, content_type = read_lab_resource(path)
             total += len(body)
             if total > MAX_TOTAL_RESOURCE_BYTES:
                 total -= len(body)
@@ -153,10 +147,7 @@ def _preview_resources(lab: Path, failed: list[str], legacy_lab_name='lab'):
                 failed.append(f"Missing or rejected Lab resource: {raw_path[:180]}")
             return (429 if "limit reached" in str(exc) else 404), {}, b""
 
-        content_type, _encoding = mimetypes.guess_type(path.name)
-        if path.suffix.casefold() == ".js" or path.suffix.casefold() == ".mjs":
-            content_type = "text/javascript"
-        headers = {"Content-Type": content_type or "application/octet-stream",
+        headers = {"Content-Type": content_type,
                    "Content-Length": str(len(body)), "Content-Security-Policy": _csp(),
                    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
                    "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}
@@ -285,7 +276,7 @@ def _playwright_render(lab: Path, entry: Path, stopped, legacy_lab_name='lab'):
 
 
 class LabPreview:
-    """One character-scoped, two-preview-per-request Lab renderer."""
+    """One character-scoped, Lab renderer."""
 
     def __init__(self, lab, *, platform_enabled=None, timeout_seconds=PREVIEW_TIMEOUT_SECONDS,
                  runner=None, legacy_lab_name='lab'):
@@ -296,21 +287,15 @@ class LabPreview:
         self.platform_enabled = (os.name == "nt") if platform_enabled is None else bool(platform_enabled)
         self.timeout_seconds = max(0.01, min(float(timeout_seconds), PREVIEW_TIMEOUT_SECONDS))
         self.runner = runner or (lambda root, entry, stopped: _playwright_render(root, entry, stopped, legacy_lab_name))
-        self._lock = threading.Lock()
-        self._used = 0
         self.tools = [local_tool(
             'test_drive',
             description='Preview a workspace HTML page: screenshot, JavaScript errors and missing '
             'resources. Isolated from network, files outside the page assets and '
             'profile; no popups/downloads. Limits: 5 MB/file, 128 requests/20 MB per '
-            'preview, two per turn or wake.',
+            'preview.',
             properties={'path': {'type': 'string', 'description': 'Workspace-relative HTML path.'}},
             required=['path'],
         )]
-
-    def begin_request(self):
-        with self._lock:
-            self._used = 0
 
     def invoke(self, args, *, should_stop=None):
         if not self.platform_enabled:
@@ -323,12 +308,6 @@ class LabPreview:
             entry = _safe_lab_file(self.lab, requested_path, page=True)
         except (OSError, ValueError, RuntimeError) as exc:
             return LabPreviewResult(f"Lab page rejected: {exc}"), "被拒绝", args["path"][:180]
-        with self._lock:
-            if self._used >= MAX_ITERATIONS:
-                return LabPreviewResult(
-                    "The preview limit for this chat turn or wake has been reached (two attempts)."), "被拒绝", args["path"][:180]
-            self._used += 1
-
         stopped = should_stop or (lambda: False)
         result_queue = queue.Queue(maxsize=1)
 

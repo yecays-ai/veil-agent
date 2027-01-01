@@ -11,7 +11,7 @@ TOOL = {
         'description': 'Write your own temporary chat CSS. Call with {} for selectors, theme variables and your current CSS. Send css to replace it (default 15 minutes), empty css or reset=true to clear.',
         'parameters': {'type': 'object', 'properties': {
             'css': {'type': 'string', 'maxLength': MAX_CSS},
-            'minutes': {'type': 'integer', 'minimum': 1, 'maximum': 60},
+            'minutes': {'type': 'integer', 'minimum': 1},
             'reset': {'type': 'boolean'},
         }, 'additionalProperties': False},
     },
@@ -104,12 +104,13 @@ def invoke(chat, args):
     if not isinstance(args, dict) or args.keys() - {'css', 'minutes'} or not isinstance(args.get('css'), str):
         return 'Use {} to inspect, css to replace, or reset=true to clear.', '被拒绝', name
     css, minutes = args['css'], args.get('minutes', 15)
-    if len(css) > MAX_CSS or type(minutes) is not int or not 1 <= minutes <= 60:
-        return f'Use up to {MAX_CSS} CSS characters and 1 to 60 minutes.', '被拒绝', name
+    if len(css) > MAX_CSS or type(minutes) is not int or minutes < 1:
+        return f'Use up to {MAX_CSS} CSS characters and a positive number of minutes.', '被拒绝', name
     try:
+        expires_at = time.time() + minutes * 60
         _check_rules(tinycss2.parse_stylesheet(css, skip_whitespace=True, skip_comments=True))
-    except (ValueError, RecursionError) as exc:
+    except (ValueError, RecursionError, OverflowError) as exc:
         return str(exc), '被拒绝', name
     with chat.store.mutex:
-        chat.chat_appearance = {'css': css, 'expires_at': time.time() + minutes * 60}
+        chat.chat_appearance = {'css': css, 'expires_at': expires_at}
     return f'Temporary chat CSS set for {minutes} minutes.', '成功', name

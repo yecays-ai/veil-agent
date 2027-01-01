@@ -143,9 +143,8 @@ function useFileDraft({draft, delivery}: ChatComposerProps, setTrayTab: (tab: Tr
     setFileError("");
     const errors: string[] = [];
     try {
-      const room = Math.max(0, 6 - files.length), ready: File[] = [];
-      if (selected.length > room) errors.push("一次最多 6 个文件");
-      for (const file of selected.slice(0, room)) {
+      const ready: File[] = [];
+      for (const file of selected) {
         try {
           ready.push(await prepareChatFile(file));
         } catch (e) {

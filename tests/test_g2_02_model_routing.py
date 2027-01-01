@@ -1312,7 +1312,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             return _execute_tool_call(chat, call, 'request', 'call', False).result
 
         harness, recover, store, chat, runner, task = self._paused_alarm('KEEP_THIS_NOTE')
-        alarms = json.loads(invoke('my_log', view='alarms'))['alarms']
+        alarms = list(map(json.loads, json.loads(invoke('my_log', view='alarms'))['text'].splitlines()))
         self.assertEqual([a['state'] for a in alarms], ['waiting_for_recovery'] * 2)
         invoke('set_my_alarm', at='', cancel=alarms[0]['alarm_id'])
         recover()

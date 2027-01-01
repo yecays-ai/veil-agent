@@ -104,7 +104,7 @@ class Hub:
     def pending_approvals(self):
         return self.chat.pending_approvals.list()
 
-    def decide_pending(self, body, *, shared_screen=False):
+    def decide_pending(self, body):
         item_id, decision = body.get('id'), body.get('decision')
         if not isinstance(item_id, str) or not item_id:
             raise UserError('缺少请求 id。')
@@ -112,7 +112,7 @@ class Hub:
             if self.stopping or self.stopped:
                 raise UserError('服务正在退出。')
             item = (self.chat.pending_approvals.revoke(item_id) if decision == 'revoked'
-                    else self.chat.pending_approvals.decide(item_id, decision, shared_screen=shared_screen,
+                    else self.chat.pending_approvals.decide(item_id, decision,
                                                            apply=lambda r: settings_notices.approve_setting(self, r)))
             settings_notices.approval_decided(self, item, ChatAction)
         return item
@@ -287,7 +287,7 @@ class Hub:
                         self.emitted_error_requests.popitem(last=False)
             self.push('error', body, **({'request_id': rid} if rid else {}))
         elif not (body.startswith('接上了 ') and '输入 /cost 查花费' in body):
-            extra = {k: v for k in ('life_id', 'calendar_undo_id') if isinstance(v := getattr(text, k, None), str)}
+            extra = {k: v for k in ('life_id', 'life_day', 'calendar_undo_id') if isinstance(v := getattr(text, k, None), str)}
             self.push('notice', body, **extra)
 
     def output(self, text):

@@ -4,7 +4,6 @@ The model decides what is worth keeping; Brain SQLite stores memories, versions 
 The role can request deletion. The user decides.
 """
 import re
-import unicodedata
 import uuid
 from contextlib import closing
 
@@ -12,12 +11,9 @@ from veil.brain.experience_memory import chat_source_version, visible_chat
 from veil.brain.memory_agent import record_memory
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
 from veil.brain.memory_tool_protocol import (
-    CONTENT_LIMIT,
     MEMORY_TOOLS,
     MERGED_MEMORY_LIMIT_BYTES,
     PINNED_LIMIT,
-    TITLE_LIMIT,
-    WHY_LIMIT,
     MemoryToolResult,
     turn_provenance,
 )
@@ -29,6 +25,7 @@ from veil.brain.storage.brain_authority import (
     ProjectionConflict,
     ProjectionLocked,
     UnconfirmedWrite,
+    review_user_edit,
     trace_changes,
 )
 from veil.brain.storage.brain_lock import write_lock
@@ -112,7 +109,7 @@ def _merge_provenance(memory, explicit_sources, merge_ids=()):
 def _validate_sources(raw):
     if raw is None:
         return None, None
-    if not isinstance(raw, list) or len(raw) > 20 or any(not isinstance(it, str) or not _SOURCE_REF.match(it.strip()) for it in raw):
+    if not isinstance(raw, list) or any(not isinstance(it, str) or not _SOURCE_REF.match(it.strip()) for it in raw):
         return None, 'sources must be a list of refs like "chat:<id>" or "autonomy:<id>".'
     return [it.strip() for it in raw], None
 
@@ -125,21 +122,6 @@ class NativeMemoryTools:
         self.events = memory.event_memory()
         self.sidecar = memory.sidecar
         self.tools = list(MEMORY_TOOLS)
-
-    def _memory_limit(self):
-        vals = []
-        for raw in (getattr(self.memory.cfg, 'max_output_tokens', 0),
-                    (getattr(self.memory.cfg, 'tools', None) or {}).get('max_output_tokens', 0)):
-            try:
-                vals.append(int(raw or 0))
-            except (TypeError, ValueError):
-                vals.append(0)
-        tokens = max(vals)
-        return tokens * 4 if tokens > 0 else 0
-
-    def _too_long(self, text):
-        limit = self._memory_limit()
-        return (len(text), limit) if limit and len(text) > limit else None
 
     def preview_summary(self, name, args):
         if isinstance(args, dict):
@@ -156,12 +138,20 @@ class NativeMemoryTools:
                 return lookup[name](args, self.max_result_bytes)
             if name == 'memory_timeline':
                 return self.lookup.timeline(args, self.events)
-            if name == 'hold':
-                return self._hold(args)
             if name == 'recall':
                 return self._search(args)
-            if name == 'trace_mem':
-                return self._trace(args, approval, should_stop=should_stop)
+            if name in ('hold', 'trace_mem'):
+                def review(changes):
+                    try:
+                        approvals.authorize_edit(approval, '记忆', changes, should_stop)
+                    except approvals.ApprovalDenied as exc:
+                        raise ProjectionLocked('User approval not granted. Nothing changed.') from exc
+
+                token = review_user_edit.set(review if approval else None)
+                try:
+                    return self._hold(args) if name == 'hold' else self._trace(args, approval, should_stop=should_stop)
+                finally:
+                    review_user_edit.reset(token)
             return 'This tool is not authorized for the current role. Choose an available tool; permissions cannot be bypassed.', '被拒绝', self.preview_summary(name, args)
         except (MemoryCapacityError, ProjectionConflict, ProjectionLocked) as exc:
             return str(exc), '被拒绝', self.preview_summary(name, args)
@@ -267,16 +257,6 @@ class NativeMemoryTools:
         if (not isinstance(memory_id, str) or not fields or len(fields) != len(changes)
                 or any(not isinstance(v, str) or (k != 'why_remembered' and not v.strip()) for k, v in fields.items())):
             return False, '没有可保存的修改。'
-        limits = {'title': TITLE_LIMIT, 'why_remembered': WHY_LIMIT}
-        too_long = [k for k, limit in limits.items() if len(fields.get(k, '')) > limit]
-        content = fields.get('content', '')
-        if len(content) > CONTENT_LIMIT:
-            previous = self.memory.content_for(memory_id) or ''
-            if not self.events.event_for_memory(memory_id) and len(content) > len(previous):
-                too_long.append('content')
-        if too_long:
-            names = {'title': '标题', 'content': '内容', 'why_remembered': '为什么记'}
-            return False, '、'.join(names[k] for k in too_long) + '太长了，请删短一点再保存。'
         if not self._visible_id(memory_id):
             if self.memory.is_archived(memory_id):
                 return False, '这条记忆已归档，请先恢复活跃再编辑。'
@@ -306,23 +286,18 @@ class NativeMemoryTools:
     def _is_autonomous(self):
         return bool(self.autonomy_mode or getattr(getattr(self.memory, '_turn_local', None), 'isolated', None) is not None)
 
-    def _priority_error(self, pinned, importance, reason, memory_id=None):
+    def _priority_error(self, pinned, importance, memory_id=None):
         if importance is not None and (type(importance) is not int or not 1 <= importance <= 10):
             return 'importance must be a whole number from 1 to 10.'
         if pinned is not None and type(pinned) is not bool:
             return 'pinned must be true or false.'
         if not pinned:
             return None
-        if self._is_autonomous():
-            return identity_text('Pinning is available only while chatting with {user_name}, not during autonomous activity.', self.memory.cfg)
-        if memory_id is None and importance is not None:
-            return 'A pinned memory always has importance 10; do not pass importance with pinned.'
+        if importance not in (None, 10):
+            return 'A pinned memory has importance 10.'
         already = self._pinned_ids()
         if memory_id in already:
             return None
-        if not any(unicodedata.category(ch)[0] not in 'ZC' for ch in reason):
-            field = 'edit_reason' if memory_id else 'why_remembered'
-            return f'Pinning needs {field}: say why this memory must always surface first.'
         if len(already) >= PINNED_LIMIT:
             return f'{PINNED_LIMIT} memories are already pinned. Unpin one first with trace_mem pinned=false.'
 
@@ -347,48 +322,15 @@ class NativeMemoryTools:
             return MemoryToolResult(f'Moved stage {move_stage.strip()} to {target} (provenance preserved).', target_mid, edited=True), '成功', f'{summary}（移出阶段）'
         if not isinstance(split_stages, list) or not split_stages or any(not isinstance(s, str) or not s.strip() for s in split_stages):
             return 'split_stages must be a non-empty list of stage IDs from memory_timeline.', '被拒绝', summary
-        title = args['title'].strip()[:TITLE_LIMIT] if isinstance(args.get('title'), str) and args['title'].strip() else ''
+        title = args['title'].strip() if isinstance(args.get('title'), str) and args['title'].strip() else ''
         new_eid = self.events.split_event(event_id, [s.strip() for s in split_stages], title=title, why=why)
         if not new_eid:
-            return 'Not split. Choose intact paragraphs from one unlocked, unedited memory.', '被拒绝', summary
+            return 'Not split. Choose intact paragraphs from one unlocked memory.', '被拒绝', summary
         new_ev = self.events.event(new_eid) or {}
         new_mid = new_ev.get('memory_id') or ''
         if new_mid:
             self.memory.mark_surfaced({new_mid: ''})
         return MemoryToolResult(f'Split stages into new memory {new_mid} (event {new_eid}, provenance preserved).', new_mid or memory_id, edited=True), '成功', f'{summary}（拆分经历）'
-
-    def _validate_trace_target(self, args):
-        memory_id = args.get('bucket_id')
-        card = self._effective_card(memory_id) if isinstance(memory_id, str) else None
-        summary = card and (card['title'] or card['name'])
-        if any(args.get(k) not in (None, False, '', [], {}) for k in RETIRED_DELETE_FIELDS):
-            msg = 'This delete operation or argument combination is not available. Use the supported delete flow and its required confirmation.'
-            return None, (msg, '被拒绝', str(summary or 'trace_mem'))
-        restore_requested = args.get('restore') in (1, True)
-        available = bool(
-            summary
-            and memory_id not in self.memory.replacing_ids
-            and (recall_visible(card) or (restore_requested and archived_card(card)))
-        )
-        if not available:
-            return None, ('The target memory does not exist, is archived, or is unavailable.', '被拒绝', str(memory_id or 'trace_mem'))
-        delete = args.get('delete', False)
-        if type(delete) is not bool:
-            return None, ('delete must be a Boolean.', '被拒绝', summary)
-        if card['locked']:
-            msg = identity_text(
-                '{user_name} locked this memory on the memory page, so you cannot change or delete it. '
-                'Save anything new as a separate memory with hold and link_to.',
-                self.memory.cfg,
-            )
-            return None, (msg, '被拒绝', summary)
-        edit_reason = args.get('edit_reason', '')
-        if not isinstance(edit_reason, str) or len(edit_reason) > WHY_LIMIT:
-            return None, (f'edit_reason must be text within the {WHY_LIMIT}-character limit.', '被拒绝', summary)
-        explicit_sources, src_err = _validate_sources(args.get('sources'))
-        if src_err:
-            return None, (src_err, '被拒绝', summary)
-        return (memory_id, card, summary, delete, edit_reason, explicit_sources), None
 
     @staticmethod
     def _normalize_pinned(args):
@@ -401,72 +343,38 @@ class NativeMemoryTools:
             return mapped, {**args, 'pinned': mapped}
         return pin, args
 
-    def _prepare_trace_edit(self, card, memory_id, args, summary, edit_reason, explicit_sources):
-        old = card['body']
-        if old is None:
-            return None, ('The target memory could not be read, so it was not changed.', '被拒绝', summary)
-        old_str, new_str = args.get('old_str'), args.get('new_str')
-        patch = isinstance(old_str, str) and bool(old_str) and isinstance(new_str, str)
-        if ('old_str' in args or 'new_str' in args) and (not patch or 'content' in args):
-            return None, ('Use either content or one old_str/new_str pair, never both.', '被拒绝', summary)
-        if 'content' in args and (not isinstance(args['content'], str) or not args['content'].strip()):
-            return None, ('New content must be non-empty text.', '被拒绝', summary)
-        submitted = new_str if patch else args.get('content')
-        if isinstance(submitted, str) and (too_long := self._too_long(submitted.strip())):
-            msg = (
-                f'content would be {too_long[0]} characters; the most this model can write '
-                f'in one answer is about {too_long[1]}. Nothing was changed.'
-            )
-            return None, (msg, '被拒绝', summary)
-        if 'title' in args:
-            new_title = args.get('title')
-            if not isinstance(new_title, str) or not new_title.strip() or len(new_title) > TITLE_LIMIT:
-                return None, (f'title must be non-empty text within {TITLE_LIMIT} characters.', '被拒绝', summary)
-        if 'why_remembered' in args:
-            new_why = args.get('why_remembered')
-            if not isinstance(new_why, str) or len(new_why) > WHY_LIMIT:
-                return None, (f'why_remembered must be text within {WHY_LIMIT} characters.', '被拒绝', summary)
-        pin, args = self._normalize_pinned(args)
-        if error := self._priority_error(pin, args.get('importance'), edit_reason, memory_id):
-            return None, (error, '被拒绝', summary)
-        merge = args.get('merge_ids', [])
-        if (not isinstance(merge, list) or any(not isinstance(k, str) or not k or k == memory_id for k in merge)
-                or len(set(merge)) != len(merge)):
-            return None, ('merge_ids must contain distinct source memory IDs, not the target.', '被拒绝', summary)
-        if merge and (not isinstance(args.get('content'), str) or not args['content'].strip() or patch
-                      or args.get('archive') or args.get('restore')):
-            return None, ('Merging requires the combined content; do not combine it with a patch, archive or restore.', '被拒绝', summary)
-        editing = patch or bool(merge or args.get('content')) or 'title' in args or 'why_remembered' in args
-        revision = self.memory.surfaced_versions.get(memory_id) if editing else None
-        current_revision = card_revision(card) if editing else None
-        fully_read = editing and revision == current_revision
-        # A unique exact passage can be corrected without replacing the unread remainder.
-        excerpt_patch = patch and not merge and getattr(revision, 'revision', None) == current_revision
-        if editing and not fully_read and not (excerpt_patch and 'title' not in args and 'why_remembered' not in args):
-            return None, ('This memory changed, was not read, or was only partly read. Read it again before editing.', '被拒绝', summary)
-        trace_args = {**args, **({'expected_sha256': current_revision} if editing else {})}
-        if merge:
-            cards = {key: self._effective_card(key) for key in merge}
-            versions = {key: self.memory.surfaced_versions.get(key) for key in merge}
-            if any(not recall_visible(cards[key]) or key in self.memory.replacing_ids
-                   or card_revision(cards[key]) != versions[key] for key in cards):
-                return None, ('Read the full current version of every source memory before merging.', '被拒绝', summary)
-            trace_args['_seen_revisions'] = {memory_id: current_revision, **versions}
-        provenance = _merge_provenance(self.memory, explicit_sources, [memory_id, *merge] if merge else ())
-        if editing and (provenance or merge):
-            provenance = provenance or {}
-            trace_args['_source_versions'] = provenance.pop('versions', None)
-            trace_args['_revision'] = {'source': provenance, **({'merged': True} if merge else {})}
-            if patch or not args.get('content'):
-                trace_args['_revision']['patch'] = True
-        return (trace_args, args, patch, merge, fully_read, old, old_str, new_str), None
-
     def _trace(self, args, approval, *, should_stop=None):
         args = {k: v for k, v in args.items() if not k.startswith('_')}
-        validated, err = self._validate_trace_target(args)
-        if err is not None:
-            return err
-        memory_id, card, summary, delete, edit_reason, explicit_sources = validated
+        memory_id = args.get('bucket_id')
+        card = self._effective_card(memory_id) if isinstance(memory_id, str) else None
+        summary = card and (card['title'] or card['name'])
+        if any(args.get(k) not in (None, False, '', [], {}) for k in RETIRED_DELETE_FIELDS):
+            msg = 'This delete operation or argument combination is not available. Use the supported delete flow and its required confirmation.'
+            return msg, '被拒绝', str(summary or 'trace_mem')
+        restore_requested = args.get('restore') in (1, True)
+        available = bool(
+            summary
+            and memory_id not in self.memory.replacing_ids
+            and (recall_visible(card) or (restore_requested and archived_card(card)))
+        )
+        if not available:
+            return 'The target memory does not exist, is archived, or is unavailable.', '被拒绝', str(memory_id or 'trace_mem')
+        delete = args.get('delete', False)
+        if type(delete) is not bool:
+            return 'delete must be a Boolean.', '被拒绝', summary
+        if card['locked']:
+            msg = identity_text(
+                '{user_name} locked this memory on the memory page, so you cannot change or delete it. '
+                'Save anything new as a separate memory with hold and link_to.',
+                self.memory.cfg,
+            )
+            return msg, '被拒绝', summary
+        edit_reason = args.get('edit_reason', '')
+        if not isinstance(edit_reason, str):
+            return 'edit_reason must be text.', '被拒绝', summary
+        explicit_sources, src_err = _validate_sources(args.get('sources'))
+        if src_err:
+            return src_err, '被拒绝', summary
         if 'merge_into' in args or 'target_id' in args:
             return 'Use trace_mem(bucket_id, merge_ids, content) to merge complete memories.', '被拒绝', summary
         special = [name for name in ('delete', 'move_stage', 'split_stages', 'close_event') if args.get(name)]
@@ -478,8 +386,8 @@ class NativeMemoryTools:
             return 'Choose archive or restore, not both.', '被拒绝', summary
         if delete:
             reason = args.get('delete_reason', '')
-            if not isinstance(reason, str) or not reason.strip() or len(reason) > WHY_LIMIT:
-                return f'A delete request must include a reason within the {WHY_LIMIT}-character limit.', '被拒绝', summary
+            if not isinstance(reason, str) or not reason.strip():
+                return 'A delete request must include a reason.', '被拒绝', summary
             if self._is_autonomous():
                 return self._queue_delete(memory_id, summary, reason)
             return self._approve_delete(memory_id, summary, reason, approval, should_stop)
@@ -489,25 +397,66 @@ class NativeMemoryTools:
         if type(close_event) is not bool:
             return 'close_event must be a Boolean.', '被拒绝', summary
         if close_event:
-            return self._close_event(card, memory_id, args, summary, edit_reason)
-        prepared, err = self._prepare_trace_edit(card, memory_id, args, summary, edit_reason, explicit_sources)
-        if err is not None:
-            return err
-        trace_args, normalized_args, patch, merge, fully_read, old, old_str, new_str = prepared
+            return self._close_event(card, memory_id, summary, edit_reason)
+        return self._edit_memory(card, memory_id, args, summary, explicit_sources)
+
+    def _edit_memory(self, card, memory_id, args, summary, explicit_sources):
+        old = card['body']
+        if old is None:
+            return 'The target memory could not be read, so it was not changed.', '被拒绝', summary
+        old_str, new_str = args.get('old_str'), args.get('new_str')
+        patch = isinstance(old_str, str) and bool(old_str) and isinstance(new_str, str)
+        if ('old_str' in args or 'new_str' in args) and (not patch or 'content' in args):
+            return 'Use either content or one old_str/new_str pair, never both.', '被拒绝', summary
+        if 'content' in args and (not isinstance(args['content'], str) or not args['content'].strip()):
+            return 'New content must be non-empty text.', '被拒绝', summary
+        if 'title' in args and (not isinstance(args['title'], str) or not args['title'].strip()):
+            return 'title must be non-empty text.', '被拒绝', summary
+        if not isinstance(args.get('why_remembered', ''), str):
+            return 'why_remembered must be text.', '被拒绝', summary
+        pin, args = self._normalize_pinned(args)
+        if error := self._priority_error(pin, args.get('importance'), memory_id):
+            return error, '被拒绝', summary
+        merge = args.get('merge_ids', [])
+        if (not isinstance(merge, list) or any(not isinstance(k, str) or not k or k == memory_id for k in merge)
+                or len(set(merge)) != len(merge)):
+            return 'merge_ids must contain distinct source memory IDs, not the target.', '被拒绝', summary
+        if merge and ('content' not in args or args.get('archive') or args.get('restore')):
+            return 'Merging requires the combined content; do not combine it with a patch, archive or restore.', '被拒绝', summary
+        editing = patch or bool(merge or args.get('content')) or 'title' in args or 'why_remembered' in args
+        revision = self.memory.surfaced_versions.get(memory_id) if editing else None
+        current_revision = card_revision(card) if editing else None
+        fully_read = editing and revision == current_revision
+        # A unique exact passage can be corrected without replacing the unread remainder.
+        excerpt_patch = patch and not merge and getattr(revision, 'revision', None) == current_revision
+        if editing and not fully_read and not (excerpt_patch and 'title' not in args and 'why_remembered' not in args):
+            return 'This memory changed, was not read, or was only partly read. Read it again before editing.', '被拒绝', summary
+        trace_args = {**args, **({'expected_sha256': current_revision} if editing else {})}
+        if merge:
+            cards = {key: self._effective_card(key) for key in merge}
+            versions = {key: self.memory.surfaced_versions.get(key) for key in merge}
+            if any(not recall_visible(cards[key]) or key in self.memory.replacing_ids
+                   or card_revision(cards[key]) != versions[key] for key in cards):
+                return 'Read the full current version of every source memory before merging.', '被拒绝', summary
+            trace_args['_seen_revisions'] = {memory_id: current_revision, **versions}
+        provenance = _merge_provenance(self.memory, explicit_sources, [memory_id, *merge] if merge else ())
+        if editing and (provenance or merge):
+            provenance = provenance or {}
+            trace_args['_source_versions'] = provenance.pop('versions', None)
+            trace_args['_revision'] = {'source': provenance, **({'merged': True} if merge else {})}
+            if patch or not args.get('content'):
+                trace_args['_revision']['patch'] = True
         result = self._apply_trace(trace_args, summary, by_lan=False)
         if result[1] == '成功' and fully_read:
             for key in merge:
                 self.memory.surfaced_versions.pop(key, None)
-            updated = {**card, **trace_changes(normalized_args)}
+            updated = {**card, **trace_changes(args)}
             if patch:
                 updated['body'] = old.replace(old_str, new_str, 1)
             self.memory.mark_surfaced({memory_id: card_revision(updated)})
         return result
 
-    def _close_event(self, card, memory_id, args, summary, edit_reason):
-        others = ('content', 'old_str', 'new_str', 'title', 'why_remembered', 'pinned', 'importance', 'archive', 'restore', 'merge_ids')
-        if any(args.get(k) not in (None, False, '') for k in others):
-            return 'Use close_event on its own without other changes; nothing was changed.', '被拒绝', summary
+    def _close_event(self, card, memory_id, summary, edit_reason):
         if not edit_reason.strip():
             return 'Closing an event requires edit_reason explaining what confirmed it ended.', '被拒绝', summary
         if self.memory.surfaced_versions.get(memory_id) != card_revision(card):
@@ -519,8 +468,8 @@ class NativeMemoryTools:
             return f'Experience event {event_id} closed (remains searchable and reopens on new stages).', '成功', f'{summary}（已结案）'
         if outcome == 'already':
             return f'Experience event {event_id} is already closed.', '成功', summary
-        if outcome in ('locked', 'edited'):
-            return identity_text('{user_name} locked or edited this experience, so its event cannot be closed automatically.', self.memory.cfg), '被拒绝', summary
+        if outcome == 'locked':
+            return identity_text('{user_name} locked this experience, so its event cannot be closed automatically.', self.memory.cfg), '被拒绝', summary
         return f'The experience event could not be closed ({outcome}).', '被拒绝', summary
 
     def _apply_trace(self, args, summary, *, by_lan):
@@ -543,7 +492,7 @@ class NativeMemoryTools:
             if isinstance(args.get(key), dict):
                 safe_args[key] = args[key]
         try:
-            edited = not by_lan and any(args.get(k) not in (None, '') for k in ('content', 'title', 'old_str', 'new_str'))
+            edited = not by_lan and any(args.get(k) not in (None, '') for k in ('content', 'title', 'old_str', 'new_str', 'why_remembered'))
             result = self.memory.call('trace_mem', safe_args, via='edit' if edited else None)
         except WriteConflict:
             return '这段记忆在你编辑期间已被更新，请刷新核对后再保存（你的草稿仍保留）。', '冲突', summary
@@ -567,7 +516,7 @@ class NativeMemoryTools:
 
     def _approve_delete(self, memory_id, summary, reason, approval, should_stop):
         scope = {'op': 'memory_delete', 'memory_id': str(memory_id)}
-        prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(reason or '未提供')[:WHY_LIMIT]}。同意吗？y/N "
+        prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(reason or '未提供')}。同意吗？y/N "
         try:
             approvals.authorize_now(approval, kind='action', summary=summary, scope=scope, prompt=prompt, should_stop=should_stop)
         except approvals.ApprovalDenied as exc:
@@ -650,31 +599,6 @@ class NativeMemoryTools:
     def _event_note(saved):
         return ' The text is saved, but its search index is pending and will be retried.' if saved.get('index_pending') else ''
 
-    def _validate_hold_args(self, args, summary):
-        content = args.get('content')
-        title = args.get('title')
-        link_to = args.get('link_to')
-        why = args.get('why_remembered', '')
-        needs_title = link_to is None
-        if 'target_id' in args or 'merge_ids' in args or 'merge_into' in args:
-            return None, ('Use trace_mem to edit or merge existing memories.', '被拒绝', summary)
-        if (not isinstance(content, str) or not content.strip() or not isinstance(why, str)
-                or (needs_title and (not isinstance(title, str) or not title.strip()))):
-            return None, ('To create a memory, provide content and title. To append progress, provide content and link_to.', '被拒绝', summary)
-        if too_long := self._too_long(content.strip()):
-            msg = (f'The memory is {too_long[0]} characters; the most this model can write in one answer is about {too_long[1]}. '
-                   'Save it as a shorter whole memory, or split it into stages with link_to. Nothing was saved.')
-            return None, (msg, '被拒绝', summary)
-        if len(why) > WHY_LIMIT or (isinstance(title, str) and len(title) > TITLE_LIMIT):
-            return None, ('The title or why_remembered is too long. Shorten it and save again.', '被拒绝', summary)
-        explicit_sources, src_err = _validate_sources(args.get('sources'))
-        if src_err:
-            return None, (src_err, '被拒绝', summary)
-        return {
-            'content': content, 'title': title,
-            'link_to': link_to, 'why': why, 'explicit_sources': explicit_sources,
-        }, None
-
     def _format_hold_result(self, saved, link_to, summary):
         memory_id = saved['memory_id']
         if saved.get('duplicate') and not saved.get('changed'):
@@ -700,12 +624,20 @@ class NativeMemoryTools:
 
     def _hold(self, args):
         summary = self.preview_summary('hold', args)
-        parsed, error = self._validate_hold_args(args, summary)
-        if error is not None:
-            return error
-        link_to = parsed['link_to']
+        content = args.get('content')
+        title = args.get('title')
+        link_to = args.get('link_to')
+        why = args.get('why_remembered', '')
+        if 'target_id' in args or 'merge_ids' in args or 'merge_into' in args:
+            return 'Use trace_mem to edit or merge existing memories.', '被拒绝', summary
+        if (not isinstance(content, str) or not content.strip() or not isinstance(why, str)
+                or (link_to is None and (not isinstance(title, str) or not title.strip()))):
+            return 'To create a memory, provide content and title. To append progress, provide content and link_to.', '被拒绝', summary
+        explicit_sources, src_err = _validate_sources(args.get('sources'))
+        if src_err:
+            return src_err, '被拒绝', summary
         importance, pinned = args.get('importance'), args.get('pinned')
-        if error := self._priority_error(pinned, importance, parsed['why']):
+        if error := self._priority_error(pinned, importance):
             return error, '被拒绝', summary
         if link_to is not None and (not isinstance(link_to, str) or link_to not in self.memory.surfaced_versions
                                     or not self.memory.refresh_visibility(link_to)):
@@ -713,49 +645,32 @@ class NativeMemoryTools:
                    'or one the program offered. Search again and use its ID.')
             return msg, '被拒绝', summary
         raw_fields = {
-            'content': parsed['content'].strip(),
-            'title': parsed['title'].strip() if isinstance(parsed['title'], str) else '',
-            'why_remembered': parsed['why'].strip(),
-            'meaning': ' '.join(str(args.get('interpretation') or '').split())[:300],
+            'content': content.strip(),
+            'title': title.strip() if isinstance(title, str) else '',
+            'why_remembered': why.strip(),
+            'meaning': ' '.join(str(args.get('interpretation') or '').split()),
             'pinned': pinned,
             'importance': importance,
             'link_to': link_to,
         }
         fields = {k: v for k, v in raw_fields.items() if v}
-        source = _merge_provenance(self.memory, parsed['explicit_sources'])
+        source = _merge_provenance(self.memory, explicit_sources)
         saved = record_memory(self.memory, fields, events=self.events, source=source)
         return self._format_hold_result(saved, link_to, summary)
 
-    def _validate_search_args(self, args):
-        query = args.get('query')
-        if not isinstance(query, str) or not query.strip():
-            return None, ('The search query must be non-empty text.', '被拒绝', 'recall')
-        try:
-            start = date_bound(args.get('date_from'), upper=False)
-            end = date_bound(args.get('date_to'), upper=True)
-        except ValueError:
-            return None, ('date_from and date_to must be dates written YYYY-MM-DD.', '被拒绝', 'recall')
-        if start and end and start > end:
-            return None, ('date_from cannot be later than date_to.', '被拒绝', 'recall')
-        offset = args.get('offset', 0)
-        if type(offset) is not int or offset < 0:
-            return None, ('offset must be a non-negative integer.', '被拒绝', 'recall')
-        size = args.get('limit', self.memory.retrieval_settings['candidate_k'])
-        if type(size) is not int or not 1 <= size <= 32:
-            return None, ('limit must be an integer from 1 to 32.', '被拒绝', 'recall')
-        return {
-            'query': query,
-            'date_from': args['date_from'].strip() if start else '',
-            'date_to': args['date_to'].strip() if end else '',
-            'offset': offset,
-            'size': size,
-        }, None
-
-    def _fit_search_results(self, rendered, query, offset, more, *, has_explicit_limit):
+    def _fit_search_results(self, entries, query, offset, more, *, has_explicit_limit):
         separator = '\n---\n'
         marker = '\n[已截断]'
+        tails = [f'\nnext_offset: {offset + pos}' for pos, *_ in entries[1:]] + [more]
+        rendered = []
+        for (pos, key, row), tail in zip(entries, tails):
+            title = row['title'] or row['name'] or '标题未登记'
+            timeline = f" | event_id: {row['event_id']} (memory_admin)" if row.get('event_id') else ''
+            header = f'[Memory ID: {key} | Title: {title}{timeline}]'
+            if len(f'{header}\n{marker}{tail}'.encode()) > self.max_result_bytes:
+                header = f'[Memory ID: {key}{timeline}]'
+            rendered.append((pos, key, header, recall_text(row)))
         chunks = [f'{h}\n{d}' for _, _, h, d in rendered]
-        tails = [f'\nnext_offset: {offset + pos}' for pos, *_ in rendered[1:]] + [more]
         if not has_explicit_limit:
             # Page at a record boundary. If even the first record is oversized,
             # retain the searchable previews and full-text links below.
@@ -820,29 +735,32 @@ class NativeMemoryTools:
         return wrapped
 
     def _search(self, args):
-        params, error = self._validate_search_args(args)
-        if error is not None:
-            return error
-        query, offset, size = params['query'], params['offset'], params['size']
+        query = args.get('query')
+        if not isinstance(query, str) or not query.strip():
+            return 'The search query must be non-empty text.', '被拒绝', 'recall'
+        try:
+            start = date_bound(args.get('date_from'), upper=False)
+            end = date_bound(args.get('date_to'), upper=True)
+        except ValueError:
+            return 'date_from and date_to must be dates written YYYY-MM-DD.', '被拒绝', 'recall'
+        if start and end and start > end:
+            return 'date_from cannot be later than date_to.', '被拒绝', 'recall'
+        offset = args.get('offset', 0)
+        if type(offset) is not int or offset < 0:
+            return 'offset must be a non-negative integer.', '被拒绝', 'recall'
+        size = args.get('limit', self.memory.retrieval_settings['candidate_k'])
+        if type(size) is not int or size < 1:
+            return 'limit must be a positive integer.', '被拒绝', 'recall'
         hits = self.memory.search(
             query.strip(), limit=size + 1, offset=offset,
-            date_from=params['date_from'], date_to=params['date_to'],
+            date_from=args['date_from'].strip() if start else '', date_to=args['date_to'].strip() if end else '',
         )
         rows = self.memory.visible_records((h['id'] for h in hits[:size]), with_story=True)
         more = f'\nnext_offset: {offset + size}' if len(hits) > size else ''
-        rendered = []
-        for pos, hit in enumerate(hits[:size]):
-            key = hit['id']
-            if key not in rows:
-                continue
-            title = rows[key]['title'] or rows[key]['name'] or '标题未登记'
-            event_id = rows[key].get('event_id')
-            timeline = f' | event_id: {event_id} (memory_admin)' if event_id else ''
-            header = f'[Memory ID: {key} | Title: {title}{timeline}]'
-            rendered.append((pos, key, header, recall_text(rows[key])))
-        if not rendered:
+        entries = [(pos, hit['id'], rows[hit['id']]) for pos, hit in enumerate(hits[:size]) if hit['id'] in rows]
+        if not entries:
             return 'No relevant memories were found.' + more, '成功', query.strip()[:40]
-        fitted = self._fit_search_results(rendered, query, offset, more, has_explicit_limit='limit' in args)
+        fitted = self._fit_search_results(entries, query, offset, more, has_explicit_limit='limit' in args)
         if fitted is None:
             return 'Result capacity too small for a memory entry.', '出错', 'recall'
         rendered, chunks, found, completed_ids, result, more = fitted

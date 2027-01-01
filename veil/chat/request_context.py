@@ -7,7 +7,11 @@ from dataclasses import replace
 from datetime import datetime
 
 from veil import interaction, prompts
-from veil.brain.recall.recall_budget import protected_recent_tokens, reading_tools
+from veil.brain.recall.recall_budget import (
+    protected_recent_tokens,
+    reading_tools,
+    tokens_for,
+)
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.relationship_base import build as build_relationship_base
 from veil.brain.relationship_base import message as relationship_message
@@ -549,13 +553,12 @@ class TurnContext:
                 calibration=self.calibration, read_tools=self.read_tools)
             budget = getattr(self.memory, 'last_memory_budget', {}) or {}
             history_allowance, auxiliary_allowance = budget.get('history_allowance'), budget.get('auxiliary_allowance')
+            self.dedup_experience(auxiliary_allowance)
         fit_messages(self.history, 0, history_count, lambda: self.bound() > self.limit,
                      cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens,
                      history_allowance=history_allowance, auxiliary_allowance=auxiliary_allowance,
                      auxiliary=self.auxiliary_context, search_evidence=search_evidence)
         self._label_recall()
-        if self.defer_recall:
-            self.dedup_experience(self.runtime_required)
         def fmt_usage(comps, pos):
             parts = [f'{n}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
                      for n, items in comps]
@@ -614,18 +617,18 @@ class TurnContext:
         messages.insert(len(messages) if index is None else index, block)
         return block
 
-    def dedup_experience(self, messages, *, insert_at=None):
+    def dedup_experience(self, allowance=None):
         if not self.experience_entries:
             return
-        content, prev = self.memory.without_recalled_notes(self.experience_original['content'], self.experience_entries), self.experience_message
-        if (idx := next((i for i, row in enumerate(messages) if row is prev), insert_at)) is None:
-            return
-        if messages[idx] is prev:
-            messages.pop(idx)
-        self.experience_message = repl = {'role': 'system', 'content': content} if content else None
-        if repl:
-            messages.insert(idx, repl)
-            self.labels[id(repl)] = 'memory.experience'
+        if self.experience_message:
+            self.auxiliary_context.remove(self.experience_message)
+        content = self.memory.without_recalled_notes(
+            self.experience_original['content'], self.experience_entries,
+            fits=lambda text: allowance is None or tokens_for(text, self.calibration) <= allowance)
+        self.experience_message = {'role': 'system', 'content': content} if content else None
+        if content:
+            self.auxiliary_context.insert(0, self.experience_message)
+            self.labels[id(self.experience_message)] = 'memory.experience'
 
     def fit_step(self, offered, protected=None):
         # A supplement may reintroduce background that did not fit the initial request.
@@ -676,7 +679,11 @@ class TurnContext:
             self.rows.extend(new_rows)
             if self.tool_schema:
                 self.refresh_quote_targets(self.rows)
+        if self.experience_message and not any(m is self.experience_message for m in sent_messages):
+            self.experience_entries = []  # Trimmed for space, not hidden by recall.
         replaced = {id(m) for m in (*self.recalled_memories, self.background_message) if m is not None}
+        if self.experience_entries and self.defer_recall:
+            replaced.add(id(self.experience_message))
         sent_messages[:] = [m for m in sent_messages if id(m) not in replaced]
         for key in replaced:
             self.labels.pop(key, None)
@@ -688,14 +695,14 @@ class TurnContext:
         if self.memory and not self.skip_recall:
             self.recalled_memories = self._recall(self.current_text, history)
             if self.defer_recall:
-                reserved = (
-                    [m for m in sent_messages if m is not self.experience_message]
-                    + ([self.experience_original] if self.experience_original else [])
-                )
+                reserved = [*sent_messages, self.experience_original] if self.experience_entries else sent_messages
                 space = max(0, self.limit - self._estimate(reserved, self.tool_schema))
                 self.recalled_memories = self.memory.finish_recall(space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
                                                                    calibration=self.calibration, request_id=self.turn.request_id, read_tools=self.read_tools)
-                self.dedup_experience(sent_messages, insert_at=len(sent_messages) - 1)
+                if self.experience_entries:
+                    self.dedup_experience()
+                    if self.experience_message:
+                        sent_messages.insert(-1, self.experience_message)
             self.bind_recall_request()
             self._label_recall()
             sent_messages[-1:-1] = self.recalled_memories
@@ -881,7 +888,8 @@ def _runtime_facts(chat, request, stamp, system_event, events):
     if not chat.turn.autonomy and request.role != 'glance':
         tasks, life = chat.long_tasks, chat.life_records
         try:
-            blocks.append(state_brief(list(tasks.read_all().values()), tasks.history(MAX_FINISHED),
+            active = tasks.read_all()
+            blocks.append(state_brief(list(active.values()), tasks.history(MAX_FINISHED, current=active),
                                       reference=stamp, cfg=cfg, **life.context(stamp[:10])))
         except (OSError, ValueError, UserError, KeyError, TypeError):
             blocks.append('Some life data could not be read. Missing entries are unknown.')
@@ -933,7 +941,10 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
         except UserError:
             pass
     request.work_checkpoint = work_cp
-    request.add(request.auxiliary_context, ('work_checkpoint', work_cp), ('background', request.background_message),
+    if not chat.turn.dream and request.role != 'glance':
+        request.add(request.auxiliary_context, ('followups', followups.pending_context(chat)))
+    request.add(request.auxiliary_context, ('memory.experience', request.experience_message),
+                ('work_checkpoint', work_cp), ('background', request.background_message),
                 ('recall_candidates', message_actions.recall_context(chat) if tool_schema else None),
                 ('virtual_cards', virtual_cards.virtual_card_context(chat) if tool_schema else None),
                 ('recent_experiences', recent_experience_context(
@@ -941,10 +952,9 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
                 ('tool_facts', recent_tool_facts_context(tool_rows[-400:])))
     heart_prompt = _private_context(chat, request)
     if not chat.turn.dream and request.role != 'glance':
-        request.add(request.auxiliary_context, ('followups', followups.pending_context(chat)),
-                    ('life.links', followup_context.linked_context(chat)))
+        request.add(request.auxiliary_context, ('life.links', followup_context.linked_context(chat)))
     req = request.runtime_required
-    request.add(req, ('memory.heart', request.heart_message), ('memory.experience', request.experience_message))
+    request.add(req, ('memory.heart', request.heart_message))
     request.can_capture_relationship = not autonomy and persist_user and chat.profile is not None and any(
         t['function']['name'] == 'profile_edit' for t in tool_schema or ())
     # Regeneration replays persisted user rows even without a retry batch.
@@ -1018,7 +1028,6 @@ def self_facts(cfg, budget, memory=None, capabilities=()):
         'tools': '' if capabilities else 'There are no tools attached to this request. ',
         'voice': 'You can speak in voice messages with bubble_up voice: true. ' if voice else 'You have no voice. ',
         'capabilities': '',
-        'maintenance': '',
     })
     return stable, f'Local time: {stamp} ({weekday}).\n' + budget.context_line(stamp, cfg.id)
 

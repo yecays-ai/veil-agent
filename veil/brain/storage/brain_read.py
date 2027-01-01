@@ -966,9 +966,7 @@ def memory_edit_guards(db, ids):
 def standalone_event(db, target_id):
     """An old card's first stage is the original, while its current body includes later edits."""
     guard = memory_edit_guards(db, [target_id]).get(target_id)
-    if not guard or guard['is_deleted'] or guard['is_tombstone'] or guard['bucket'] == 'archive':
-        return None
-    if event_edit_state(guard, {}):
+    if event_edit_state(guard):
         return None
     row = db.execute('SELECT title, name, body, created, why_remembered FROM memories WHERE id=?', (target_id,)).fetchone()
     if not row or not (row[2] or '').strip():
@@ -981,7 +979,7 @@ def standalone_event(db, target_id):
     sid = 's-' + hashlib.sha1(f'{target_id}|{body}|{at_iso}'.encode('utf-8')).hexdigest()[:16]
     stage = {'stage_id': sid, 'event_id': eid, 'state': 'committed', 'at': at_iso, 'occurred_at': at_iso,
              'saved_at': at_iso, 'at_known': bool(record_time(created)), 'text': body, 'why': why or ''}
-    event = {'event_id': eid, 'memory_id': target_id, 'title': (title or name or event_title(body) or 'Event')[:100],
+    event = {'event_id': eid, 'memory_id': target_id, 'title': (title or name or event_title(body) or 'Event'),
              'status': 'open', 'story': None, 'updated_at': datetime.now().astimezone().isoformat(),
              **stage_summary([stage])}
     return event, stage, current

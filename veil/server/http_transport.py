@@ -14,11 +14,7 @@ from starlette.responses import Response
 from starlette.routing import Route, Router
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
-from veil.brain.memory_tool_protocol import (
-    MERGED_MEMORY_LIMIT_BYTES,
-    TITLE_LIMIT,
-    WHY_LIMIT,
-)
+from veil.brain.storage.primitives import MERGED_MEMORY_LIMIT_BYTES
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MAX_VIDEO_UPLOAD_BYTES
 
 REQUEST_TIMEOUT = 15
@@ -28,7 +24,7 @@ MAX_BODY = 200_000
 # The profile page carries the optional identity reference image as one base64 data URI.
 PETER_PAGE_BODY_LIMIT = MAX_ATTACHMENT_BYTES * 2
 # JSON can escape each control byte as six ASCII bytes. Content limits still apply after parsing.
-MEMORY_EDIT_BODY_LIMIT = 6 * MERGED_MEMORY_LIMIT_BYTES + 12 * (TITLE_LIMIT + WHY_LIMIT) + 1024
+MEMORY_EDIT_BODY_LIMIT = 6 * MERGED_MEMORY_LIMIT_BYTES + MAX_BODY
 
 SECURITY_HEADERS = {
     'Cache-Control': 'no-store',

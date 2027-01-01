@@ -28,8 +28,8 @@ def manage(root, args, now):
             goal = args.get('goal_minutes', rule.get('goal_minutes'))
             nights = args.get('nights', rule.get('nights'))
             clock = args.get('time', rule.get('time', '09:00'))
-            if type(goal) is not int or not 1 <= goal <= 1440 or type(nights) is not int or not 1 <= nights <= 31:
-                raise ValueError('需要睡眠目标分钟数及连续晚数（1–31）')
+            if type(goal) is not int or not 1 <= goal <= 1440 or type(nights) is not int or nights < 1:
+                raise ValueError('需要睡眠目标分钟数及正整数连续晚数')
             if not isinstance(clock, str) or datetime.strptime(clock, '%H:%M').strftime('%H:%M') != clock:
                 raise ValueError('时间请用 HH:MM')
             today = str(now.date())
@@ -167,7 +167,9 @@ def evaluate(db, now, chat=None):
         anchor = m.day_of(rule.get('episode', str(last)))
 
         def evidence(end):
-            first = max(m.day_of(rule['since']), end - (nights - 1) * m.DAY)
+            if (end - m.day_of(rule['since'])).days + 1 < nights:
+                return []
+            first = end - (nights - 1) * m.DAY
             rows = list(m.records(db, 'sleep', first, end, settings))
             return rows if m.streak(rows, end, settings) == nights else []
 

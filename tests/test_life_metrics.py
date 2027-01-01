@@ -55,6 +55,11 @@ class MetricsGatewayTests(unittest.TestCase):
         self.admin('metrics_settings', enabled=['sleep'], care=True)
         self.admin('care', op='create', goal_minutes=goal_minutes, nights=nights, time=time)
 
+    def test_long_sleep_agreement_waits_for_actual_nights(self):
+        self.agree(nights=90)
+        self.assertEqual(self.rule()['nights'], 90)
+        self.assertFalse(self.rule().get('short_due'))
+
     def rule(self):
         return self.admin('metrics_info')['rule']
 
@@ -497,23 +502,24 @@ class MetricsGatewayTests(unittest.TestCase):
 
     def test_usage_before_expiry_and_retained_daily_data(self):
         self.admin('metrics_settings', enabled=['usage', 'steps'], apps=True)
-        self.report(event='打开 地图')
+        app = '地图' * 30
+        self.report(event='打开 ' + app)
         self.now += timedelta(minutes=12)
-        self.report(event='离开 地图')
+        self.report(event='离开 ' + app)
         self.now += timedelta(days=10)
         with patch('veil.phone_activity._settle_usage', side_effect=AssertionError('read triggered settlement')):
             self.assertFalse(self.admin('list')['rows'])
             self.admin('stats')
             self.metrics('usage')
         self.report(event='打开 新应用')
-        data = self.metrics('usage', period='30d', app='地图')
+        data = self.metrics('usage', period='30d', app=app)
         self.assertEqual(data['current']['recorded_seconds'], 720)
         self.assertEqual(data['current']['app']['opens'], 1)
         self.admin('metrics_settings', apps=False)
-        hidden = self.metrics('usage', period='30d', app='地图')
+        hidden = self.metrics('usage', period='30d', app=app)
         self.assertNotIn('opens', hidden['current']['app'])
         self.assertEqual(hidden['current']['app']['covered_days'], 0)
-        self.assertNotIn('地图', str(self.admin('list')))
+        self.assertNotIn(app, str(self.admin('list')))
         step = self.daily('steps', '2026-11-30', 2400, source='watch')
         self.report(metrics=[step, dict(step, source='phone', value=2200)])
         report = self.metrics('steps', period='30d')

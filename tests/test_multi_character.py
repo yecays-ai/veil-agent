@@ -64,7 +64,8 @@ class MultiCharacterTests(unittest.TestCase):
         self.assertEqual(stored_records(records)[0]['updated_by'], 'character')
         self.assertEqual(stored_records(records)[0]['title'], old['title'])
         self.assertEqual(set(records.moods()['2026-01-01']), {'user', 'character'})
-        with self.assertRaisesRegex(ValueError, 'Mira wrote this record'):
+        from veil.tools.approvals import ApprovalDenied
+        with self.assertRaises(ApprovalDenied):
             records.delete('old', 'character')
         new = records.write({'kind': 'event', 'title': 'Ghost appointment', 'date': '2026-01-02'}, 'character')
         self.assertEqual(new['created_by'], 'character')

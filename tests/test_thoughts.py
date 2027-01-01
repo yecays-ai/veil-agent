@@ -67,6 +67,7 @@ class ThoughtIndexTests(unittest.TestCase):
         self.assertIn('horoscope', result)
         self.assertEqual(self.index.invoke({'action': 'drop', 'thought_id': thought})[1], '成功')
         self.assertIn('No thoughts', self.index.invoke({'action': 'list'})[0])
+        self.clock.advance(days=60)
         history = self.index.invoke({'action': 'list_closed'})[0]
         self.assertIn('horoscope', history)
         self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': json.loads(history)['thoughts'][0]['id']})[1], '成功')

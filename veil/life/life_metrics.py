@@ -593,7 +593,7 @@ def report(db, settings, args, today, *, mobile):
         raise ValueError('请选择睡眠、心率、步数或使用情况')
     kind = TOPICS[topic]
     app = args.get('app')
-    if app and (kind != 'usage' or not isinstance(app, str) or len(app) > 48):
+    if app and (kind != 'usage' or not isinstance(app, str)):
         raise ValueError('仅使用情况可以指定 App')
     offset, limit = page(args, 7)
     rolling = not args.keys() & {'date_from', 'date_to'} and args.get('period') in (None, '7d', '30d')

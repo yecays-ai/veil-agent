@@ -292,15 +292,14 @@ class ProfileMaintenance:
         if (new != old or status) and (error := self._automatic_write_error(data, new)):
             return None, (error, '被拒绝', 'ongoing')
         needs_approval = approved_base is None and (
-            (new != old and item.get('lan_text')) or (status and item.get('lan_completed'))
+            (item.get('lan_text') or item.get('lan_completed')) and (new != old or (status and status != item['status']))
         )
         if needs_approval:
             if not approval_preview:
                 return None, ('User approval required.', '被拒绝', 'ongoing')
             return None, {
                 'base': json_fingerprint(block),
-                'summary': f'{action} {item_id}',
-                'diff': f"{item['status']}: {old} -> {status or item['status']}: {new}",
+                'diff': f"#{item_id} · {item['status']}: {old} -> {status or item['status']}: {new}",
             }
         item['text'] = new
         if status:
@@ -429,9 +428,7 @@ class ProfileMaintenance:
         freed = before - after
         change = f'freed {freed} UTF-8 bytes' if freed > 0 else (f'used {-freed} more UTF-8 bytes' if freed < 0 else 'no net byte change')
         if plan['protected'] and not allow_protected:
-            return {
-                'summary': f'{len(ops)} change(s) to {section}; {change}', 'diff': '\n'.join(plan['changes']),
-            }
+            return {'diff': '\n'.join(plan['changes'])}
         work[section]['updated_at'] = now()
         parts = [f'Saved {len(ops)} change(s) in one save.',
                  f'{section}: {before} → {after} UTF-8 bytes ({change}); {max(0, limit - after)} of {limit} remain.']

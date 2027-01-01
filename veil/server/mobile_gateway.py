@@ -14,20 +14,17 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from veil import phone_activity
-from veil.chat.attachment_utils import MAX_PHOTO_BYTES, MAX_VIDEO_UPLOAD_BYTES
 from veil.core.agent_types import MESSAGE_ID_RE
 from veil.core.model_settings import OPTIONAL_ROLES, ROLES
 from veil.server.chat_timeline import valid_message_action
-from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.http_transport import (
-    MEMORY_EDIT_BODY_LIMIT,
-    PETER_PAGE_BODY_LIMIT,
     HTTPTransport,
     Listener,
     http_response,
     query_dict,
 )
 from veil.server.iphone_lock import IPhoneLock
+from veil.server.local_http import LocalRequestHandler
 from veil.server.mobile_assets import MobileAssets
 
 # Share feature data with the paired phone, not the desktop process/control plane.
@@ -70,11 +67,6 @@ MCP_STATUS_FIELDS = {'id', 'builtin', 'adapter', 'managed', 'enabled', 'permissi
                      'status', 'tools', 'error_at', 'package', 'source'}
 FILES = re.compile(r'^/(?:media|sticker)/[A-Za-z0-9_.-]{1,180}$')
 
-BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/character-page': PETER_PAGE_BODY_LIMIT, '/api/peter-page': PETER_PAGE_BODY_LIMIT,
-               '/api/life': 20_000, '/api/wallet': 20_000, '/api/bookkeeping': PETER_PAGE_BODY_LIMIT, '/api/request-reply': 32,
-               '/api/chat/translate': 40 * 1024, '/api/message/action': 128 * 1024,
-               '/api/models/use': 2048, '/api/chat/together': 1024,
-               '/api/brain/health/archive': PETER_PAGE_BODY_LIMIT, '/api/memory/edit': MEMORY_EDIT_BODY_LIMIT}
 UPSTREAM_TIMEOUT = dict.fromkeys(PAGE_WRITES, 27) | {'/api/send': 27, '/api/request-reply': 27, '/api/life': 27,
                     '/api/brain/health/scan': 115,
                     '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,
@@ -156,19 +148,6 @@ class MobileGateway(MobileAssets, HTTPTransport):
                 if FILES.fullmatch(path) and '..' not in path:
                     return await handler._relay_request(path, file_request=True, preview=preview)
                 return http_response(404, {'error': 'not available on the phone link'})
-
-            if raw_path == '/api/mobile/screen-share':
-                if url.query:
-                    return http_response(400, {'error': 'invalid screenshot request'})
-                try:
-                    body = await handler._read_body_async(MAX_PHOTO_BYTES * 2) if post else None
-                    key = await anyio.to_thread.run_sync(phone_activity.report_key, server.data_dir / server.character, server.phone_token)
-                    phone_activity.verify_report_key(key, handler.headers.get('X-Token', ''))
-                except phone_activity.PairingError as exc:
-                    return http_response(403, {'error': str(exc)})
-                except ValueError:
-                    return http_response(400, {'error': 'invalid screenshot request'})
-                return await anyio.to_thread.run_sync(handler._forward, raw_path, {}, body, False, None, None)
 
             if raw_path in ('/api/mobile/activity', '/api/mobile/report'):
                 reporting = raw_path == '/api/mobile/report'
@@ -285,10 +264,11 @@ class MobileGateway(MobileAssets, HTTPTransport):
         return query.pop('message_id', [None])[0]
 
     async def _post_body(self, path, query):
-        bulk = path in {'/api/voice', '/api/stickers/upload'}
-        limit = BODY_LIMITS.get(path, MAX_VIDEO_UPLOAD_BYTES * 2 if path == '/api/media' else (21 if bulk else 8) * 1024 * 1024)
+        _, (limit, _) = LocalRequestHandler.POST_ROUTES[path]
         body = await self._read_body_async(limit, allow_empty=True)
-        if path not in BODY_LIMITS:
+        if path not in PAGE_WRITES and path not in {
+                '/api/life', '/api/wallet', '/api/bookkeeping', '/api/request-reply', '/api/chat/translate',
+                '/api/message/action', '/api/models/use', '/api/chat/together'}:
             return body
         if query:
             raise ValueError('invalid request')
@@ -307,7 +287,6 @@ class MobileGateway(MobileAssets, HTTPTransport):
             raise ValueError('invalid reply request')
         elif path == '/api/chat/translate':
             if (set(payload) - {'text', 'revision'} or not isinstance(payload.get('text'), str)
-                    or len(payload['text']) > MAX_BUBBLE_CHARS
                     or ('revision' in payload and (not isinstance(payload['revision'], str) or len(payload['revision']) != 64))):
                 raise ValueError('invalid translation request')
         elif path == '/api/message/action' and not valid_message_action(payload):
@@ -326,7 +305,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
                 return http_response(409, {'error': '电脑已切换角色，请重启正确角色的手机连接后再打开页面。'})
             headers = {'X-Token': endpoint['token']}
             conn = HTTPConnection('127.0.0.1', int(endpoint['port']), timeout=UPSTREAM_TIMEOUT.get(path, 12))
-            if path in ('/api/send', '/api/composing', '/api/mobile/screen-share') and endpoint.get('gateway_token'):
+            if path in ('/api/send', '/api/composing') and endpoint.get('gateway_token'):
                 headers['X-Veil-Gateway'] = endpoint['gateway_token']
             if path == '/api/events' and (view := self.headers.get('X-Veil-Phone-View')) and endpoint.get('gateway_token'):
                 headers.update({'X-Veil-Gateway': endpoint['gateway_token'], 'X-Veil-Phone-View': view})

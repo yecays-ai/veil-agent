@@ -42,7 +42,8 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertEqual(scan.count('Memory ID:'), 8)
         self.assertFalse(scan.complete_read)
         self.assertLessEqual(len(scan.encode()), native.max_result_bytes)
-        for invalid in (0, -1, True, 33, '1'):
+        self.assertEqual(native.invoke('recall', {'query': 'apricot', 'limit': 33})[1], '成功')
+        for invalid in (0, -1, True, '1'):
             self.assertEqual(native.invoke('recall', {'query': 'apricot', 'limit': invalid})[1], '被拒绝')
 
     def test_continues_search_from_offered_offset_then_reads_a_late_hit(self):
@@ -134,6 +135,7 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         chat, model, memory = self.build(30000)
         chat.opening_pending = False
         memory.set_association_enabled(True)
+        memory.recall_settings['excerpt_chars'] = 300  # Exercise continuation even when the default can fit the full story.
         memory.retrieval_settings.update(weight_vector=0, weight_keyword=1)
         _, chat.tools = native_chat_tools(memory)
 

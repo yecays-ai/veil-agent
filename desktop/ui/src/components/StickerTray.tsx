@@ -8,7 +8,7 @@ import { encodeFile } from "../useChatDelivery";
 import { errorMessage, useAsyncTask } from "./uiPrimitives";
 
 async function upload(file: File, pack: string) {
-  const name = file.name.replace(/\.[^.]+$/, "").slice(0, 10) || "表情";
+  const name = file.name.replace(/\.[^.]+$/, "") || "表情";
   return fetchStickerCatalog({ pack, name, data: await encodeFile(file) }, true);
 }
 
@@ -131,7 +131,7 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
               {pack && pack.id !== packs[0]?.id && <button type="button" className={BTN} disabled={busy} onClick={() => movePack(pack.id, packs[0].id)}>移到最前</button>}
             </div>}
             <div className="flex gap-2">
-              <input value={newName} onChange={(e) => setNewName(e.target.value)} maxLength={10} placeholder="新图集" className={`${INPUT} flex-1`} />
+              <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="新图集" className={`${INPUT} flex-1`} />
               <button className={BTN} disabled={busy || !newName.trim()} onClick={() => void write({ action: "add_pack", name: newName })}>新建</button>
             </div>
             {pack && (
@@ -140,7 +140,6 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
                   <input
                     key={pack.id + pack.name}
                     defaultValue={pack.name}
-                    maxLength={10}
                     aria-label="图集名称"
                     className={`${INPUT} flex-1`}
                     disabled={busy}
@@ -196,7 +195,6 @@ export function StickerTray({ send }: { send: (sticker: StickerPayload) => void 
                 <input
                   key={sticker.id + sticker.label}
                   defaultValue={sticker.label}
-                  maxLength={10}
                   aria-label={`修改 ${sticker.label}`}
                   className="w-full text-xs bg-transparent text-center"
                   disabled={busy}

@@ -21,7 +21,7 @@ from veil.tools.host_files import (
     resolve_host_path,
 )
 from veil.tools.host_turn import current_subagent_id
-from veil.tools.job_control import MAX_LABEL_CHARS, job_label
+from veil.tools.job_control import job_label
 from veil.tools.tool_access import local_tool
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
@@ -38,7 +38,7 @@ HOST_COMMAND_TOOL = local_tool(
     {
         'background': {'type': 'boolean', 'description': 'Return a job ID. Without timeout, no timer.'},
         'command': {'type': 'string'},
-        'label': {'type': 'string', 'maxLength': MAX_LABEL_CHARS, 'description': 'Background job name.'},
+        'label': {'type': 'string', 'description': 'Background job name.'},
         'cwd': {'type': 'string', 'description': 'Absolute or workspace-relative; default workspace.'},
         'detach': {'type': 'boolean', 'description': 'Keep app/service after success, outside job stops. Default false; timeout, failure or stop still cleans up.'},
         'timeout': {'type': 'integer', 'minimum': 1, 'description': 'Seconds; foreground defaults to 120, max 600.'},

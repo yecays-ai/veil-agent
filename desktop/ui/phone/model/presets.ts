@@ -148,7 +148,7 @@ export function validateLayout(value: unknown): DesktopState {
     if (!isFolderId(id) || folder.id !== id || typeof folder.name !== "string" ||
         !Array.isArray(folder.apps) || folder.apps.length < 2 || !folder.apps.every(knownApp) ||
         new Set(folder.apps).size !== folder.apps.length) throw Error("主题文件夹格式不正确。");
-    safeFolders[id] = { id, name: folder.name.slice(0, 60), apps: folder.apps };
+    safeFolders[id] = { id, name: folder.name, apps: folder.apps };
   }
   const positions: GridRect[] = [], ids = new Set<string>();
   function placement(value: unknown, height: number, width: number) {
@@ -256,7 +256,7 @@ export async function migratePhoneAppearance(theme: ThemeId) {
         if (source && !photos[slot]) complete = false;
       }
       if (!complete) continue; // Leave damaged original presets intact instead of fabricating missing images.
-      presets.push({ id: typeof p.id === "string" ? p.id : crypto.randomUUID(), name: String(p.name || "旧主题").slice(0, 60),
+      presets.push({ id: typeof p.id === "string" ? p.id : crypto.randomUUID(), name: String(p.name || "旧主题"),
         snapshot: { layout: oldLayout, photos } });
     }
     if (presets.length || legacy.presets.length === 0) values["phone:theme-presets"] = presets;

@@ -1,4 +1,4 @@
-import {newId, DEFAULT_BACKGROUNDS, CARD_BACKGROUND_PRESETS, billingPeriod} from './ledger';
+import {shiftMonth, newId, DEFAULT_BACKGROUNDS, CARD_BACKGROUND_PRESETS} from './ledger';
 import type {
   CardBackgroundPreset, CategoryMeta, MemberId, PeterReceiptItem, PeterWalletState, RealAccount, TransactionDraft, TransactionItem,
 } from '../types/ledger';
@@ -34,7 +34,7 @@ export function request<T = unknown>(path: string, body?: unknown) {
 }
 
 type LedgerSnapshot = {
-  period: ReturnType<typeof billingPeriod>;
+  period: {key: string; label: string; start: Date; end: Date; daysLeft: number};
   currentRows: TransactionItem[];
   accounts: Required<RealAccount>[];
   transactions: TransactionItem[];
@@ -57,7 +57,7 @@ export type WalletData = {
 
 export type LedgerData = {
   ledger_revision: number;
-  periods: Record<string, string>;
+  periods: {current: string; daysLeft: number; [key: string]: string | number};
   accounts: Array<Omit<RealAccount, 'balance' | 'original'> & {balance_cents: number; opening_cents: number}>;
   transactions: TransactionDraft[];
   categories: CategoryMeta[];
@@ -72,10 +72,12 @@ export type LedgerData = {
 };
 
 export function snapshotToView(raw: LedgerData): LedgerSnapshot {
-  const period = billingPeriod(raw.periods.current, raw.prefs.monthStartDay);
+  const {current, start, end, daysLeft} = raw.periods;
+  const period = {key: current, label: shiftMonth(current).label, daysLeft,
+    start: new Date(start + 'T00:00:00'), end: new Date(end + 'T00:00:00')};
   const accounts = raw.accounts.map(a => ({...a, original: a, balance: a.balance_cents / 100}));
   const transactions = raw.transactions.map(t => ({
-    ...t, original: t, note: t.note ?? '', monthKey: raw.periods[t.dateKey],
+    ...t, original: t, note: t.note ?? '', monthKey: raw.periods[t.dateKey] as string,
     accountName: t.accountName || accounts.find(a => a.id === t.accountId)?.name || '未指定账户',
   }));
   const prefsFor = (id: MemberId) => {

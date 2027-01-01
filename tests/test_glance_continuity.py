@@ -41,6 +41,15 @@ class GlanceContinuityTests(unittest.TestCase):
             'result': '完成', 'result_reason': 'Displayed one joke.',
         }
 
+    def test_large_glance_keeps_actions_without_shortening_the_saved_note(self):
+        activity = dict(self.glance_row(now()), note='记录' * 6000)
+        self.store.replace('test/glance-last.json', {'activity': activity})
+        context = recent_experience_context(self.store, self.cfg, for_autonomy=True)
+        self.assertIn('ambush_screen', context)
+        self.assertIn('记录', context)
+        self.assertLessEqual(len(context.encode()), 18000)
+        self.assertEqual(self.store.read('test/glance-last.json')[-1]['activity'], activity)
+
     def shown_glance(self):
         started_at = now()
         self.store.replace('test/glance-last.json', {'activity': {'started_at': started_at}})
@@ -209,6 +218,17 @@ class GlanceContinuityTests(unittest.TestCase):
         self.model.assert_called_once()
         self.assertEqual(glance.status()['glance_activity'][0]['result'], '被打断')
 
+    def test_quiet_glance_needs_no_private_summary(self):
+        chat = Chat(replace(self.cfg, glance={'enabled': True}), self.store, self.budget, self.model)
+        activity = ActivityState(self.store.root / 'test/resident-state.json')
+        activity.set(True)
+        glance = GlanceController(chat, Hub('Test', activity), clock=object())
+        glance._observe = Mock(return_value=({}, 'Quiet window', None))
+        glance._desktop_is_open = lambda: True
+        self.model.return_value = ('', 100, 0, 0)
+        glance.run()
+        self.assertEqual(glance.status()['glance_activity'][0]['result'], '完成')
+
     def test_glance_model_account_is_saved_but_live_uia_is_not(self):
         cfg = replace(self.cfg, glance={'enabled': True})
         chat = Chat(cfg, self.store, self.budget, self.model)
@@ -232,7 +252,7 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertEqual(latest['pending_cny'], '0')
         self.assertEqual(latest['cost_cny'], str(self.budget.category_totals('test', category='glance')[0]))
         self.assertIn('PRIVATE RAW WINDOW CONTENT', self.model_context())
-        self.assertIn('private continuity note', self.model_context())
+        self.assertIn('You may leave a private continuity note', self.model_context())
         self.chat.send('What was I reading?')
         context = self.model_context()
         self.assertIn('I saw a fictional forum discussing AI companions.', context)

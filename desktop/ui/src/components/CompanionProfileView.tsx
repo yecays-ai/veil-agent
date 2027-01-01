@@ -173,7 +173,6 @@ export function LiveProfileView(props: LiveProfileProps & { member?: "user" | "c
               className="w-full rounded-[14px] p-3 text-[13.5px]"
               style={SURFACE_STYLE}
               value={draft}
-              maxLength={kind === "identity_reference" ? 500 : 200}
               onChange={(e) => setDraft(e.target.value)}
             />
           )}

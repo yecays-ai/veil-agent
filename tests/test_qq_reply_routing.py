@@ -81,11 +81,9 @@ class QQReplyRoutingTest(QQFixture):
         self.assertEqual(len(self.endpoint.calls), events_before)
         self.assertTrue(any('QQ 已关闭，未运行' in e.get('text', '') for e in self.hub.events))
 
-    def test_legacy_local_deferred_route_never_falls_through_to_new_qq_source(self):
-        path, saved = self.delay('This message came from local.')
-        saved['pending'][0].pop('reply_route')
-        saved['pending'][0]['reply_source'] = None
-        path.write_text(json.dumps(saved), encoding='utf-8')
+    def test_local_deferred_route_never_falls_through_to_new_qq_source(self):
+        _, saved = self.delay('This message came from local.')
+        self.assertEqual(saved['pending'][0]['reply_route'], [None])
         self.script = lambda *_: _tool_message(('silent', 'stay_silent', {}))
         self.endpoint.emit(1200, 132, 'Unrelated QQ note.')
         eventually(lambda: any(u.get('source') == 'qq' for u in self.store.read(self.chat.path)))

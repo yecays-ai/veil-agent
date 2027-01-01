@@ -21,6 +21,13 @@ FIXTURE = Path(__file__).parent / 'fixtures' / 'mcp_echo_server.py'
 
 
 class MCPServicesTest(unittest.TestCase):
+    def test_disabled_configs_do_not_consume_worker_slots(self):
+        rows = [dict(id=f'local_{i}', command='fixture', args=['x'] * 31, enabled=i < 20) for i in range(21)]
+        self.assertEqual(len(validate_config(dict(enabled=True, services=rows))['services']), 21)
+        rows[-1]['enabled'] = True
+        with self.assertRaises(MCPConfigError):
+            validate_config(dict(enabled=True, services=rows))
+
     def test_windows_hidden_process_also_requests_hidden_window(self):
         class Startup:
             dwFlags = 0

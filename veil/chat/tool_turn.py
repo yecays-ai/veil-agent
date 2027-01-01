@@ -281,7 +281,7 @@ class ToolTurn:
                 for step in self.steps():
                     if (response := self._request_step(step)) is None or not self._handle_response(step, *response):
                         break
-                if self.turn.autonomy and not self.final.strip() and not self.turn.allows_empty_reply:
+                if self.turn.autonomy and self.context.role != 'glance' and not self.final.strip() and not self.turn.allows_empty_reply:
                     raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
                 self.journal.complete()
                 return self.final

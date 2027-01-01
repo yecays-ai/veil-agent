@@ -72,12 +72,7 @@ export function useBubbleTranslations(
         visible.unobserve(target);
         const text = (target as HTMLElement).dataset.translationText;
         if (!text || cache.has(text) || inFlight.has(text)) continue;
-        if (Array.from(text).length > 3000) {
-          cache.set(text, { text: "这条太长，未翻译（最多 3000 字）。" });
-          refresh((n) => n + 1);
-        } else {
-          pending.add(text);
-        }
+        pending.add(text);
       }
       drain();
     }, { root: el });

@@ -8,13 +8,13 @@ from decimal import Decimal
 from pathlib import Path
 
 from veil.core.agent_types import (
+    MAX_RUN_BUDGET_REQUEST,
     NOT_ASKED,
     NOT_ASKED_TEXT,
     UserError,
     identity_text,
     not_asked,
 )
-from veil.core.budget import MAX_RUN_BUDGET_REQUEST
 from veil.paths import atomic_write_bytes
 from veil.tools.host_turn import current_execution_task
 
@@ -76,7 +76,7 @@ def _normalize_scope_value(value):
 def canonical_scope(scope, *, kind='', summary=''):
     """Normalize any target descriptor into a deterministic JSON string for exact A!=B matching."""
     if scope is None or scope == '' or scope == {}:
-        normalized = {'kind': str(kind or ''), 'summary': ' '.join(str(summary or '').split())[:200]}
+        normalized = {'kind': str(kind or ''), 'summary': ' '.join(str(summary or '').split())}
     elif isinstance(scope, str):
         try:
             parsed = json.loads(scope)
@@ -216,7 +216,7 @@ def ask_now(approval_cb, *, kind, summary, scope, prompt, risk='sensitive', amou
     task_id = current_execution_task() if kind == 'action' else ''
     current = clock()
     req = ApprovalRequest(
-        id=uuid.uuid4().hex[:12], kind=kind, summary=str(summary or '')[:200],
+        id=uuid.uuid4().hex[:12], kind=kind, summary=str(summary or ''),
         scope=canonical_scope(scope, kind=kind, summary=summary), risk=risk,
         amount_cny=str(amount_cny or ''), uses=1,
         expires_at=(current + timedelta(seconds=ttl_seconds)).isoformat(timespec='seconds'),
@@ -257,6 +257,14 @@ def authorize_now(approval_cb, *, kind, summary, scope, prompt, risk='sensitive'
                     amount_cny=amount_cny, ttl_seconds=ttl_seconds, should_stop=should_stop,
                     run_id=run_id, now_fn=now_fn)
     return consume(grant, expected_kind=kind, expected_scope=scope, should_stop=should_stop, now_fn=now_fn)
+
+
+def authorize_edit(approval, section, changes, should_stop):
+    label = {'facts': '事实', 'growth': '成长', 'relationship': '关系约定', 'ongoing': '未完事项'}.get(section, section)
+    authorize_now(approval, kind='action', summary=f'修改你写的内容 · {label}',
+                  scope={'op': 'edit_user_text', 'section': section, 'changes': changes},
+                  prompt=f'申请修改你写的内容（{label}）\n{changes}\n仅同意这一次修改？y/N',
+                  should_stop=should_stop)
 
 
 def refusal(reason, cfg, denied_text):

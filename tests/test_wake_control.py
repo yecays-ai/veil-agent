@@ -248,16 +248,29 @@ class WakeControlTests(unittest.TestCase):
             self.assertIsNone(self.controller.claimed_wake_reason)
             self.assertEqual(self.controller.garden_wake_pending, {'forum_notification_available'})
 
+    def test_alarm_can_ring_without_a_note(self):
+        self.reservation_clock()
+        at = (self.current + timedelta(hours=1)).isoformat()
+        self.assertEqual(self.controller.set_my_alarm({'at': at})[1], '成功')
+        self.assertEqual(self.controller.alarm_notes(self.controller._pending_alarms()), at)
+
     def test_long_range_alarms_can_be_found_and_cancelled_beyond_the_brief(self):
         from veil.autonomy.wake_record import read_activity
         for i in range(28):
             at = datetime.now().astimezone() + timedelta(days=i + 8)
-            result, state, _ = self.controller.set_my_alarm({'at': at.isoformat(), 'reason': 'Trip ' + str(i) + 'x' * 200})
+            result, state, _ = self.controller.set_my_alarm({'at': at.isoformat(), 'reason': 'Trip ' + str(i) + 'x' * 600})
             self.assertEqual(state, '成功', result)
         self.assertIn('my_log(view=alarms)', self.controller.wake_count_text())
-        first = json.loads(read_activity(self.chat, {'view': 'alarms'})[0])
-        last = json.loads(read_activity(self.chat, dict(view='alarms', offset=first['next_offset'], version=first['version']))[0])
-        key = last['alarms'][-1]['alarm_id']
+        args, raw = {'view': 'alarms'}, ''
+        while True:
+            page = json.loads(read_activity(self.chat, args)[0])
+            raw += page['text']
+            if page['next_offset'] is None:
+                break
+            args.update(offset=page['next_offset'], version=page['version'])
+        alarms = list(map(json.loads, raw.splitlines()))
+        self.assertEqual(len(alarms), 28)
+        key = alarms[-1]['alarm_id']
         self.assertEqual(self.controller.set_my_alarm(dict(at='', reason='', cancel=key))[1], '成功')
         self.assertEqual(len(self.controller._pending_alarms()), 27)
 
@@ -493,7 +506,7 @@ class WakeControlTests(unittest.TestCase):
     def test_alarm_inside_quiet_hours_does_not_ring_late_after_they_end(self):
         alarm = self.past_alarm('a1', 30, 'Night thought.')
         self.seed_alarms(self.controller._read_alarms() + [alarm])
-        alarm_at = self.controller._local_time(alarm['at'])
+        alarm_at = datetime.fromisoformat(alarm['at']).astimezone()
         with patch.object(self.controller, 'in_quiet', side_effect=lambda stamp=None: stamp == alarm_at):
             self.assertFalse(self.controller.claim_due())
         self.assertEqual(self.controller._read_alarms()[-1]['missed_reason'], 'night quiet hours')

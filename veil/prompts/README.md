@@ -36,16 +36,6 @@
   想改用新默认，在指令页重置该项。
 - 页面顶部会显示「你改过 N 条」，并可筛选已修改条目。
 
-## 防写死
-
-`veil/prompts/inline.py` 扫描模型相关模块里的中英文长文本：
-
-- 工具定义的 `description` 与说明表自动豁免，由工具层管理。
-- 其余长句必须在 `veil/prompts/inline_feedback_allowlist.txt` 里，并带类型化原因
-  （`feedback:` / `tool-param:` / `git:` / `record:` / `ui-error:`）。
-- 这份名单**只许减少**（测试基线 `inline.BASELINE`）；新增一段提示词必须放进 defaults，
-  往名单里加一行会失败。
-
 ## 确实需要新增固定指令时
 
 1. 在 `veil/prompts/defaults/` 新建 `<分类>.<名字>.md`，写默认文本；需要动态值就写 `{name}` 占位符。

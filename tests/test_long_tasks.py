@@ -113,8 +113,10 @@ class LongTaskTests(unittest.TestCase):
         current = self.tasks.history()[0]
         self.assertEqual(current['completion_evidence'], '用户手动标记完成。')
         update = dict(action='update', task_id=current['task_id'], status='active')
-        self.assertEqual(self.tasks.invoke('quest_update', update)[1], '被拒绝')
-        self.assertEqual(self.tasks.find(task_id), current)
+        self.assertEqual(self.tasks.invoke('quest_update', update)[1], '成功')
+        task = self.tasks.read(task_id)
+        self.assertEqual(task['progress'][-1]['text'], current['completion_evidence'])
+        self.assertGreater(task['edit_revision'], current['edit_revision'])
 
     def test_stale_life_page_cannot_complete_a_task_paused_in_another_view(self):
         from veil.life.life_desktop import edit_desktop_record
@@ -154,6 +156,7 @@ class LongTaskTests(unittest.TestCase):
         visible = {row['title']: row for row in desktop_records(chat)['records'] if row.get('source') == 'long_task_update'}
         self.assertEqual(set(visible), {'Replacement', 'Three-part study'})
         other = visible['Replacement']
+        self.assertFalse(other['read_only'])
         status, _ = edit_desktop_record(chat, dict(id=other['id'], expected_revision=other['revision'], state='completed'))
         self.assertEqual(status, 200)
         self.tasks.edit_from_desktop(task_id, {'title': 'Still working'})
@@ -314,16 +317,6 @@ class LongTaskTests(unittest.TestCase):
         self.assertIn('incomplete', reopened.invoke('quest_check', {'action': 'detail', 'task_id': 'old'}, owner=True)[0])
         self.assertEqual(archive.read_bytes(), before)
 
-    def test_old_null_pending_marker_and_current_tasks_keep_working(self):
-        task_id = self.create()
-        task = {**self.tasks.read(), 'pending_action': None}
-        self.tasks.path.write_text(json.dumps({'tasks': [task]}), encoding='utf-8')
-        reopened = LongTaskStore(self.store, 'peter')
-        self.assertEqual(reopened.invoke('quest_check', {'action': 'status'})[1], '成功')
-        self.assertNotIn('pending_action', json.loads(reopened.status_text()))
-        self.assertEqual(reopened.invoke('quest_update', {'action': 'update', 'task_id': task_id,
-                         'status': 'completed', 'progress_update': 'Result confirmed'})[1], '成功')
-
     def tool_character(self):
         return write_character(self.store.root.parent, role='peter', input_tokens=32768, output_tokens=80,
                                     config='''[tools]
@@ -332,6 +325,53 @@ max_steps = 6
 max_output_tokens = 80
 max_result_bytes = 4096
 ''')
+
+    def test_chat_goal_edit_asks_before_changing_handwritten_text(self):
+        from tests.test_chat import _make_local_sdk_model
+
+        cfg = self.tool_character()
+        key = self.create()
+        for decision in ('n', 'stopped', 'stale', 'y'):
+            self.tasks.edit_from_desktop(key, dict(content='Handwritten goal'))
+            self.tasks.invoke('quest_update', dict(action='update', task_id=key, progress_update='Progress saved.'))
+            prompts = []
+
+            def responses():
+                def call(name, args):
+                    message = dict(role='assistant', content=None, tool_calls=[dict(type='function', id=name,
+                                   function=dict(name=name, arguments=json.dumps(args)))])
+                    return None, {'choices': [dict(index=0, finish_reason='tool_calls', message=message)]}
+
+                yield call('quest_check', dict(action='status'))
+                receipt = next(m['content'] for m in reversed(sent[-1]['messages']) if m['role'] == 'tool')
+                visible, _ = json.JSONDecoder().raw_decode(receipt[receipt.index('{'):])
+                self.assertEqual(visible['goal'], 'Handwritten goal')
+                yield call('quest_update', dict(action='update', task_id=visible['task_id'], goal='Replacement'))
+                yield 'Checked.', {}
+
+            def approve(prompt):
+                self.assertIn(key, prompt)
+                self.assertIn('Handwritten goal', prompt)
+                self.assertIn('Replacement', prompt)
+                prompts.append(prompt)
+                if decision == 'stale':
+                    self.tasks.edit_from_desktop(key, dict(content='Newer user save'))
+                if decision == 'stopped':
+                    chat.user_stop.set()
+                return 'n' if decision == 'n' else 'y'
+
+            client, model, sent = _make_local_sdk_model(self.store.root.parent, cfg, responses())
+            with client:
+                chat = Chat(cfg, self.store, Budget(self.store), model, approval=approve, output=lambda *_: None)
+                if decision == 'stopped':
+                    with self.assertRaises(RequestFailed):
+                        chat.send('Revise the current goal.')
+                else:
+                    chat.send('Revise the current goal.')
+            self.assertEqual(len(prompts), 1)
+            current = LongTaskStore(self.store, 'peter').read(key)
+            expected = 'Replacement' if decision == 'y' else 'Newer user save' if decision == 'stale' else 'Handwritten goal'
+            self.assertEqual(current['goal'], expected)
 
     def test_autonomous_trace_checkpoints_the_memory_id_not_changed_display_title(self):
         cfg = self.tool_character()
@@ -422,8 +462,6 @@ max_result_bytes = 4096
         current = reopened.history()[0]
         self.assertEqual(current['completion_evidence'], evidence)
         self.assertEqual(reopened.summary(current)['progress'], evidence)
-        update = dict(action='update', task_id=current['task_id'], status='active')
-        self.assertEqual(reopened.invoke('quest_update', update)[1], '被拒绝')
         self.assertEqual(reopened.invoke('quest_update', {
             **completion, 'progress_update': 'Must not overwrite original evidence'})[1], '被拒绝')
         self.assertIsNone(reopened.read())
@@ -442,6 +480,8 @@ max_result_bytes = 4096
         life = desktop_records(SimpleNamespace(long_tasks=archive, life_records=LifeRecords(self.store, 'peter')))
         old = next(row for row in life['records'] if row['id'] == 'long-task:' + ref['task_id'])
         self.assertEqual(old['progress'][-1]['text'], evidence)
+        archive.edit_from_desktop(task_id, {'state': 'active', 'expected_revision': old['revision']})
+        self.assertEqual(archive.read(task_id)['progress'][-1]['text'], evidence)
 
 if __name__ == '__main__':
     unittest.main()

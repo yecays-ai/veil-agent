@@ -119,13 +119,13 @@ def validate_service(raw):
         raise MCPConfigError('内置服务标记无效。')
     command = raw.get('command')
     args = raw.get('args', [])
-    if not isinstance(command, str) or not command.strip() or len(command) > 500 or '\x00' in command:
+    if not isinstance(command, str) or not command.strip() or '\x00' in command:
         raise MCPConfigError('请输入有效的本地启动命令。')
-    if not isinstance(args, list) or len(args) > 30 or any(
-            not isinstance(arg, str) or len(arg) > 2000 or '\x00' in arg for arg in args):
+    if not isinstance(args, list) or any(
+            not isinstance(arg, str) or '\x00' in arg for arg in args):
         raise MCPConfigError('启动参数必须是字符串列表。')
     cwd = raw.get('cwd') or None
-    if cwd is not None and (not isinstance(cwd, str) or len(cwd) > 1000 or '\x00' in cwd):
+    if cwd is not None and (not isinstance(cwd, str) or '\x00' in cwd):
         raise MCPConfigError('工作目录无效。')
     permission = raw.get('permission', 'ask')
     if permission not in ('ask', 'direct'):
@@ -169,8 +169,10 @@ def validate_config(raw):
         raise MCPConfigError('MCP 服务列表无效。')
     result = [validate_service(row) for row in services]
     managed = [s['managed'] for s in result if s.get('managed')]
-    if len(set(managed)) != len(managed) or sum(not (s.get('managed') or s.get('builtin')) for s in result) > 20:
-        raise MCPConfigError('最多配置 20 个本地 MCP 服务，受管服务不能重复。')
+    if len(set(managed)) != len(managed):
+        raise MCPConfigError('受管服务不能重复。')
+    if sum(s['enabled'] and not (s.get('managed') or s.get('builtin')) for s in result) > 20:
+        raise MCPConfigError('最多同时启用 20 个本地 MCP 服务。')
     if len({i['id'] for i in result}) != len(result):
         raise MCPConfigError('服务 ID 不能重复。')
     adapters = [i['adapter'] for i in result if i.get('builtin')]

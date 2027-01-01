@@ -49,10 +49,10 @@ MESSAGE_INTERACT_TOOL = {'type': 'function', 'function': {
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['react', 'favorite', 'relationship_state', 'block', 'remark', 'signature', 'pat_text', 'pat']},
         'message_id': {'type': 'string', 'maxLength': 120, 'description': 'chat:<id> or <id>.'},
-        'emoji': {'type': 'string', 'maxLength': 16, 'description': 'One emoji, or empty to remove.'},
+        'emoji': {'type': 'string', 'description': 'One emoji, or empty to remove.'},
         'favorite': {'type': 'boolean', 'description': 'False removes bookmark.'},
-        'note': {'type': 'string', 'maxLength': 500, 'description': 'Bookmark reason; omit to keep.'},
-        'value': {'type': 'string', 'maxLength': 200, 'description': 'Remark, signature or full pat suffix (e.g. 揉了揉{name}的脑袋). {name} means you. Empty resets.'},
+        'note': {'type': 'string', 'description': 'Bookmark reason; omit to keep.'},
+        'value': {'type': 'string', 'description': 'Remark, signature or full pat suffix (e.g. 揉了揉{name}的脑袋). {name} means you. Empty resets.'},
         'blocked': {'type': 'boolean', 'description': 'False unblocks.'},
     }, 'required': ['action'], 'additionalProperties': False},
 }}
@@ -61,9 +61,9 @@ MESSAGE_INTERACT_TOOL = {'type': 'function', 'function': {
 def _clean_emoji(value):
     if value is None:
         return ''
-    if not isinstance(value, str) or len(cleaned := value.strip()) > 16 or any(ord(c) < 32 for c in cleaned):
+    if not isinstance(value, str) or any(ord(c) < 32 for c in value.strip()):
         raise UserError('表情格式无效。')
-    return cleaned
+    return value.strip()
 
 
 def read_interactions(chat, *, message_id=None):
@@ -95,7 +95,7 @@ def valid_relationship_action(body):
     if action == 'block':
         return set(body) == {'action', 'blocked'} and type(body.get('blocked')) is bool
     return (action in RELATIONSHIP_FIELDS and set(body) == {'action', 'value'}
-            and isinstance(body.get('value'), str) and len(body['value']) <= 200)
+            and isinstance(body.get('value'), str))
 
 
 def relationship_action(chat, actor, body):
@@ -593,8 +593,8 @@ def execute_message_interact(chat, raw_arguments):
         else:
             if type(fav := args.get('favorite')) is not bool:
                 return 'action="favorite" requires boolean favorite (true or false).', '被拒绝', 'nudge'
-            if 'note' in args and (not isinstance(args['note'], str) or len(args['note']) > 500):
-                return 'Favorite note must be text up to 500 characters.', '被拒绝', 'nudge'
+            if 'note' in args and not isinstance(args['note'], str):
+                return 'Favorite note must be text.', '被拒绝', 'nudge'
             note = args['note'].strip() if 'note' in args else None
             was_favorite = bool(st.get('character_favorite'))
             if was_favorite == fav and (not fav or note is None or note == st.get('character_favorite_note', '')):

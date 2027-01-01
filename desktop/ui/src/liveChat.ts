@@ -1,5 +1,5 @@
 import type {
-  ChatMessage,
+  ChatMessage, LifeTarget,
   GiftPayload,
   TransferPayload,
   Relationship,
@@ -13,6 +13,7 @@ export type TimelineEvent = {
   time: string;
   message_id?: string;
   life_id?: string;
+  life_day?: string;
   calendar_undo_id?: string;
   undone?: string;
   queued_ids?: string[];
@@ -119,8 +120,8 @@ declare global {
       onShowSettings?: (cb: () => void) => void | (() => void);
       onOpenApprovals?: (cb: (id?: string) => void) => void | (() => void);
       notifyApproval?: (item: unknown) => Promise<unknown>;
-      openLifeRecord?: (id: string) => Promise<boolean>;
-      onOpenLifeRecord?: (cb: (id: string) => void) => void | (() => void);
+      openLifeRecord?: (life: LifeTarget) => Promise<boolean>;
+      onOpenLifeRecord?: (cb: (life: LifeTarget) => void) => void | (() => void);
       openInstruction?: (id: string) => Promise<boolean>;
       onOpenInstruction?: (cb: (id: string) => void) => void | (() => void);
       copyText?: (text: string) => Promise<unknown>;
@@ -226,7 +227,7 @@ function whisperCard(text: string) {
   return { hint: "", secret: "" };
 }
 
-const STICKER_RE = /^\[表情包：([^\[\]\/\n]{1,30})\/([^\[\]\n]{1,40})\]\n?([\s\S]*)$/;
+const STICKER_RE = /^\[表情包：([^\[\]\/\n]+)\/([^\[\]\n]+)\]\n?([\s\S]*)$/;
 
 export function previewChatText(text: string): string {
   // A quote can arrive without its original card in the current page.
@@ -469,7 +470,7 @@ export function projectEvents(previous: ChatMessage[], events: TimelineEvent[]):
           content: e.text || "",
           ...messageStamp(new Date(e.time)),
           kind: interaction ? "interaction" : system ? "system" : "text",
-          ...(e.life_id && { life: { id: e.life_id, undo: e.calendar_undo_id } }),
+          ...(e.life_id && { life: { id: e.life_id, day: e.life_day, undo: e.calendar_undo_id } }),
           ...(e.pat_actor && { pat: { actor: e.pat_actor, body: e.pat_body || "", history: !!e.history } }),
         };
     if (fromUser) {

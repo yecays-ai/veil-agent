@@ -24,7 +24,6 @@ export function FolderModal(props: FolderModalProps) {
       <input
         className="folder-title-input appearance-none border-0 bg-transparent text-white text-[20px] font-semibold text-center py-1 px-3 rounded-xl"
         value={props.folder.name}
-        maxLength={20}
         readOnly={!editMode}
         onChange={(e) => props.onRename(e.target.value)}
         aria-label="文件夹名称"

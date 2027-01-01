@@ -22,14 +22,12 @@ def settings(memory_cfg):
         return {**result, 'dedup': False, 'excerpt_chars': 0,
                 'directory': False,
                 'association_enabled': False}
-    for key, lo, hi in (('excerpt_chars', 0, 10_000), ('directory_members', 2, 12)):
-        if type(value := raw.get(key)) is int and lo <= value <= hi:
+    for key, minimum in (('excerpt_chars', 0), ('directory_members', 2)):
+        if type(value := raw.get(key)) is int and value >= minimum:
             result[key] = value
     for key in ('dedup', 'directory', 'association_enabled'):
         if type(raw.get(key)) is bool:
             result[key] = raw[key]
-    if result['excerpt_chars'] and result['excerpt_chars'] < 120:
-        result['excerpt_chars'] = 120  # shorter than this cannot carry a recognisable opening
     return result
 
 
@@ -69,10 +67,6 @@ def sentence_parts(text):
     tail = text[start:].strip()
     if tail:
         yield tail
-
-
-CARD_CHARS = 300
-MEMORY_READ_PAGE_CHARS = 1000
 
 
 def bookends(text, fits):
@@ -148,12 +142,10 @@ def select_blocks(normal, opening, cards, recall_cfg, *, suggestions, wake, foll
             text, event_id, related = resolved(key)
             kind = search_kind if group == 'recall' else 'opening'
             pinned = key in pinned_keys
-            limit = recall_cfg['excerpt_chars']
             if key in followup_keys:
                 kind = 'followup'
             elif key in suggestion_keys:
                 text = '(Possible association) ' + text
-                limit = min(limit or CARD_CHARS, CARD_CHARS)
                 kind = 'suggestion'
             priority = 0 if pinned else (10 if group == 'recall' else 500) + index
             directory = [
@@ -169,7 +161,7 @@ def select_blocks(normal, opening, cards, recall_cfg, *, suggestions, wake, foll
                 'priority': priority,
                 'source': kind,
                 'event_id': event_id,
-                'limit': limit,
+                'limit': recall_cfg['excerpt_chars'],
                 'matches': cards[key].get('matches', ()),
                 'related': related,
                 'primary_story': bool(cards[key].get('primary') and cards[key].get('story')),

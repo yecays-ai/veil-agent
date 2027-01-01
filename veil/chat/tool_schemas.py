@@ -3,8 +3,8 @@ from copy import deepcopy
 
 from veil import prompts
 from veil.chat.turn import activity_status
-from veil.core.agent_types import identity_text
-from veil.core.budget import MAX_RUN_BUDGET_REQUEST, ActivityState
+from veil.core.agent_types import MAX_RUN_BUDGET_REQUEST, identity_text
+from veil.core.budget import ActivityState
 from veil.core.facts import decode_tool_arguments
 from veil.core.model_routing import MODEL_ROUTING_TOOL
 from veil.interaction import MESSAGE_INTERACT_TOOL
@@ -48,17 +48,17 @@ AUTONOMY_SET_NEXT_WAKE = _fn(
     description='One-time future local alarm. Survives restarts and silent rhythm. Respects night quiet hours and daily wake quota.',
     props={'at': _p('string', description='Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.'),
            'ref': _FOLLOWUP_REF,
-           'reason': _p('string', description='Required when scheduling. Note to your future self.'),
+           'reason': _p('string', description='Optional note to your future self.'),
            'cancel': _p('string', description='Only with an empty at: the alarm id to cancel, or "all".')}, req=('at',))
 REQUEST_APPROVAL = _fn(
     'request_approval',
-    description='Ask {user_name} once. Action records intent only. Never duplicate a tool’s approval card.',
+    description='Ask {user_name} once with a summary or reason. Action records intent only. Never duplicate a tool’s approval card.',
     props={'kind': _p('string', enum=['budget', 'action', 'extra_wake', 'enable']),
            'amount_cny': _p('number', description='Budget requires >0.', minimum=0, maximum=int(MAX_RUN_BUDGET_REQUEST)),
            'setting': _p('string', description='Enable: glance, autonomy, or mcp:<id>.'),
-           'summary': _p('string', maxLength=200),
-           'reason': _p('string', maxLength=200),
-           'activity': _p('string', description='Budget defaults to autonomy.', enum=['autonomy', 'glance', 'chat'])}, req=('kind', 'summary', 'reason'))
+           'summary': _p('string'),
+           'reason': _p('string'),
+           'activity': _p('string', description='Budget defaults to autonomy.', enum=['autonomy', 'glance', 'chat'])}, req=('kind',))
 AUTONOMY_SET_WAKE_RHYTHM = _fn(
     'adjust_my_clock',
     description='Temporarily change natural wakes. Silent keeps alarms. Custom uses interval_minutes. Normal resets now. A new choice replaces the last.',
@@ -69,9 +69,11 @@ AUTONOMY_SET_WAKE_RHYTHM = _fn(
 SEND_MESSAGE = _fn('bubble_up', props={'text': _p('string'), 'done': _p('boolean', description='True ends the turn.')}, req=())
 STAY_SILENT = _fn('stay_silent', props={'id': _p('string')})
 REPLY_LATER = _fn('reply_later', props={
-    'minutes': _p('integer', minimum=1), 'at': _p('string', maxLength=64),
-    'note': _p('string', minLength=1, maxLength=300), 'cancel': _p('boolean'),
-    'id': _p('string'), 'complete': _p('boolean'), 'ref': _FOLLOWUP_REF,
+    'minutes': _p('integer', minimum=1), 'at': _p('string'),
+    'offset': _p('integer', minimum=0), 'limit': _p('integer', minimum=1), 'version': _p('string'),
+    'note': _p('string'), 'cancel': _p('boolean'),
+    'id': _p('string'), 'complete': _p('boolean'),
+    'ref': _p('string', description='chat/life/task/ongoing/thought/memory/ledger/garden:ID'),
     'max_minutes': _p('integer', minimum=1),
 })
 RECALL_MESSAGE = _fn('unsend', props={'message_id': _p('string', minLength=1, maxLength=100)}, req=('message_id',))
@@ -80,7 +82,7 @@ GENERATE_IMAGE = _fn(
     description=('Generate an image with the configured image model (incurs image-gen cost). '
                  'Set include_self_reference=true only when depicting yourself so your saved face reference and fixed appearance are passed as model input; '
                  'describe clothing, pose, scene, and expression in prompt. Returns a capture_ref you can send with bubble_up(capture_ref=...).'),
-    props={'prompt': _p('string', minLength=1, maxLength=2000, description='Visual description of scene, clothing, pose, expression, and style.'),
+    props={'prompt': _p('string', minLength=1, description='Visual description of scene, clothing, pose, expression, and style.'),
            'include_self_reference': _p('boolean', description='True only when generating yourself; attaches your saved face reference.'),
            'aspect_ratio': _p('string', enum=['1:1', '3:4', '4:3', '9:16', '16:9'], description='Optional aspect ratio.')},
     req=('prompt',),
@@ -100,7 +102,7 @@ PROFILE_MANIFEST = _fn(
     props={'section': _p('string', description='Omit to read all four sections.', enum=['facts', 'growth', 'relationship', 'ongoing'])})
 PROFILE_EDIT = _fn(
     'profile_edit',
-    description='Atomic edit. Read profile_sheet for IDs. Ops: add (text), replace (id, text, optional inherit_from), retire (id). To merge, replace one with inherit_from and retire the others. Omit sources to inherit, cite fresh sources for corrections. Personal reflections need no proof. User-authored entries need approval; locked entries cannot change.',
+    description='Atomic add/replace/retire. Get IDs from profile_sheet. Merge via replace with inherit_from, then retire originals in this batch. Omit sources to inherit; cite corrections, not reflections. User text needs approval. Locks hold.',
     props={'section': SECTION_PARAM, 'ops': _p('array', minItems=1, items={
         'type': 'object', 'required': ['op'], 'additionalProperties': False, 'properties': {
             'op': _p('string', enum=['add', 'replace', 'retire']), 'id': _p('string', description='Manifest id for replace/retire.'),
@@ -130,8 +132,8 @@ def send_message_schema(voice=False, files=False, stickers=False, captures=False
         'gift': {'type': 'object', 'description': 'Virtual gift; no order or delivery.',
                  'properties': {'icon': _p('string'), 'content': _p('string')}, 'required': ['content']},
         **({'voice': _p('boolean', description='Send audio and keep the text.')} if voice else {}),
-        **({'sticker': _p('string', description='Pack/name from stickers. Sent before text.', maxLength=80)} if stickers else {}),
-        **({'file': _p('string', description='One workspace file (snapshot), up to 5 MB. No links or non-UTF-8 text.', minLength=1, maxLength=240)} if files else {}),
+        **({'sticker': _p('string', description='Pack/name from stickers. Sent before text.')} if stickers else {}),
+        **({'file': _p('string', description='One workspace file (snapshot), up to 5 MB. No links or non-UTF-8 text.', minLength=1)} if files else {}),
         **({'capture_ref': _p('string', description='This turn’s capture_ref from a browsing tool; cannot combine with file.', minLength=1, maxLength=80)} if captures else {}),
     })
     return schema
@@ -173,7 +175,6 @@ def _available_schemas(chat, configurable):
     from veil.life.life_records import LIFE_TOOL
     from veil.life.wallet import WALLET_TOOL
     from veil.phone_activity import PHONE_TOOL
-    from veil.tools.pending_approvals import SCREEN_SHARE_TOOL
     from veil.tools.tool_access import function_schema, permitted_tools
 
     tcfg = chat.cfg.tools or {}
@@ -207,10 +208,13 @@ def _available_schemas(chat, configurable):
             schemas.append(CHAT_APPEARANCE)
         if configurable or (not chat.turn.force_reply and (not autonomous or chat.turn.reply_later_batch)):
             schemas.append(with_text(STAY_SILENT, 'chat.stay_silent'))
-        schemas.append(with_text(REPLY_LATER, 'chat.reply_later'))
+        later = with_text(REPLY_LATER, 'chat.reply_later')
+        daily = (chat.cfg.tools or {}).get('reply_later_daily_wakes', 20)
+        later['function']['description'] += f' {daily} wakes/day.'
+        schemas.append(later)
         if chat.sticker_library is not None:
             from veil.chat import stickers
-            schemas.append(stickers.tool_schema(chat.sticker_library))
+            schemas.append(stickers.tool_schema())
     if schemas:
         history = deepcopy(AUTONOMY_HISTORY)
         fn = history['function']
@@ -237,13 +241,13 @@ def _available_schemas(chat, configurable):
         life = function_schema(LIFE_TOOL)
         schemas.extend([life, WALLET_TOOL, BOOKKEEPING_TOOL])
         if paired(chat.store.root / chat.cfg.id):
-            schemas.extend([PHONE_TOOL, SCREEN_SHARE_TOOL])
+            schemas.append(PHONE_TOOL)
             fn = life['function']
             fn['description'] += ' ' + prompts.text('life.care.tool')
             fn['parameters'] = deepcopy(fn['parameters'])
             props = fn['parameters']['properties']
             props['kind']['enum'].append('care')
-            props['followup_status']['enum'].extend(['paused', 'scheduled'])
+            props['followup_status']['enum'].extend(['paused', 'scheduled', 'completed', 'active'])
             props['care_id'] = _p('string', description='Care list: completed uses last.message_id. Snoozed uses due_items.id when multiple are due.')
             props.update(goal_minutes=_p('integer'), nights=_p('integer'))
             for schema in schemas:
