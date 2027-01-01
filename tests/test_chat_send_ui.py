@@ -513,7 +513,7 @@ class ChatSendUITests(unittest.TestCase):
                 .veil-bubble-ai { border-radius: 24px; outline: 1px solid #bb6342; }
                 .veil-bubble-user::after { content: "♥"; animation: chat-pulse 3s infinite; }
                 @keyframes chat-pulse { from { transform: scale(.9) } to { transform: scale(1.1) } }"""
-            self.assertIn('5 minutes', turn('style', {'css': css, 'minutes': 5}))
+            self.assertIn('43200 minutes', turn('style', {'css': css, 'minutes': 43200}))
             for page in (desktop, phone):
                 expect(page.locator('[data-chat-backdrop]')).to_have_css('background-image', re.compile('linear-gradient'))
                 expect(page.locator('.veil-bubble-ai').first).to_have_css('border-top-left-radius', '24px')
