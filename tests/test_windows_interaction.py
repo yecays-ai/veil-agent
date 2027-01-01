@@ -54,6 +54,12 @@ class WindowsInteractionTests(unittest.TestCase):
         backend.read_controls = Mock(return_value=[])
         backend._check_visual_hit = Mock()
         backend.inspect_visual_point = Mock(return_value={'name': 'Play'})
+        selected.update(handle=1, title='Paint')
+        image = SimpleNamespace(screenshot_frame={'width': 300, 'height': 200})
+        backend._capture_window_png = Mock(return_value=image)
+        with patch.object(os, 'name', 'nt'):
+            backend.capture_window(selected, lambda: False, visual_geometry=True)
+        self.assertEqual(image.screenshot_frame['client_rect'], [10, 10, 290, 195])
         backend.capture_window = Mock(side_effect=AssertionError('animation is not a change of coordinate space'))
         frame = backend._visual_frame_id(selected, geometry)
         self.assertEqual(backend.visual_click_target(selected, frame, (30, 40), lambda: False)[1], (-170, 40))
@@ -300,11 +306,13 @@ class WindowsInteractionTests(unittest.TestCase):
     def test_confirmation_uses_dialog_context_but_cancel_and_profile_edit_are_ordinary(self):
         tools, backend = self.make_tools()
         deny = Mock(return_value='n')
-        for label, context in [('确认', '删除文件'), ('Confirm', 'Pay order 100'), ('确认', '支付订单 100 元'), ('确定', '删除文件')]:
+        for label, context in [('确认', '删除文件'), ('Confirm', 'Pay order 100'), ('确认', '支付订单 100 元'), ('确定', '删除文件'),
+                               ('立即支付100元', '商店'), ('Pay100', 'Shop')]:
             backend.control.update(name=label, automation_id='confirm', type='ButtonControl',
                                    parent_type='GroupControl', ancestor_labels=(context,), patterns=['invoke'])
             self.assertEqual(self.invoke_notepad_control(tools, approval=deny)[1], '被拒绝')
-        self.assertEqual(deny.call_count, 4)
+            self.assertIn(label, deny.call_args.args[0])
+        self.assertEqual(deny.call_count, 6)
         self.assertEqual(backend.actions, [])
         backend.windows[0].update(title='确认另存为', class_name='#32770')
         backend.control.update(name='取消', automation_id='CancelButton', help_text='取消保存', ancestor_labels=('另存为',))
@@ -315,7 +323,7 @@ class WindowsInteractionTests(unittest.TestCase):
         args = dict(app_id='notepad', window_id=WINDOW_ID, control_id=CONTROL_ID, action='set_text', text='Hello')
         self.assertEqual(tools.invoke('poke_control', args, deny)[1], '成功')
         self.assertEqual(backend.value, 'Hello')
-        self.assertEqual(deny.call_count, 4)
+        self.assertEqual(deny.call_count, 6)
 
     def test_live_control_help_and_dialog_title_reach_the_decision_card(self):
         from veil.windows.windows_desktop import _control_identity
@@ -336,7 +344,11 @@ class WindowsInteractionTests(unittest.TestCase):
             args = dict(app_id='notepad', window_id=WINDOW_ID, action='invoke', control_id=cid)
             self.assertEqual(tools.invoke('poke_control', args, deny)[1], '被拒绝')
             self.assertIn(long_text if long_text in (title, help_text, name) else title, deny.call_args.args[0])
-        self.assertEqual(deny.call_count, 4)
+        button.Name, button.AutomationId = '继续', long_text
+        args['control_id'] = _control_identity(WINDOW_ID, button, (), long_text, button.ControlTypeName, button.Name)
+        self.assertEqual(tools.invoke('poke_control', args, deny)[1], '被拒绝')
+        self.assertIn(long_text, deny.call_args.args[0])
+        self.assertEqual(deny.call_count, 5)
         self.assertEqual(backend.actions, [])
 
     def test_save_control_requires_explicit_approval(self):
@@ -1174,9 +1186,6 @@ idle_seconds = 3
                 self.wait = 0
                 self.pressed = False
                 self.released = False
-            def UIAutomationInitializerInThread(self):
-                from contextlib import nullcontext
-                return nullcontext()
             def GetCursorPos(self):
                 return self.moves[-1]
             def SetCursorPos(self, x, y):
@@ -1191,6 +1200,7 @@ idle_seconds = 3
 
         fake_uia = FakeUia()
         backend._window_api = lambda: FakeUser32()
+        backend._physical_desktop_coordinates = contextlib.nullcontext
         backend._uia = lambda: fake_uia
         backend.canvas_target = Mock(return_value={})
 
@@ -1217,7 +1227,6 @@ idle_seconds = 3
         self.assertTrue(fake_uia.pressed)
         self.assertTrue(fake_uia.released)
 
-        from veil.windows.windows_input import InteractionUncertain
         fake_uia.moves.clear()
         with patch('veil.windows.windows_input.time.sleep') as sleep:
             backend.apply_canvas_action({'handle': 12345}, 'stroke', [[[50, 60], [178, 60]]],

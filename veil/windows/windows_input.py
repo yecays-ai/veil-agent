@@ -556,8 +556,9 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             raise ObservationError('The selected window closed before the action.')
         if self._foreground_window() != hwnd:
             self.manage_window(current, 'activate', stopped, input_monitor, snapshot)
-        _, _, cw, ch = api.GetClientRect(hwnd)
-        ox, oy = api.ClientToScreen(hwnd, (0, 0))
+        with self._physical_desktop_coordinates():
+            _, _, cw, ch = api.GetClientRect(hwnd)
+            ox, oy = api.ClientToScreen(hwnd, (0, 0))
         if cw < 10 or ch < 10:
             raise ObservationError('The target window has no valid client drawing area.')
 
@@ -587,7 +588,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             pointer = (x, y)
 
         dispatched = False
-        with auto.UIAutomationInitializerInThread():
+        with self._physical_desktop_coordinates():
             try:
                 for points, expected in zip(paths, targets, strict=True):
                     fx, fy = ox + points[0][0], oy + points[0][1]

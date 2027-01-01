@@ -98,6 +98,7 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
     local_tool('poke_canvas',
             'Active canvas only. Click at (x,y), drag to (to_x,to_y), draw points [[x,y],...] '
             'or strokes [[[x,y],...],...], or save PNG to lab_path. Client bounds checked. '
+            'For image pixels subtract left, top of screenshot_frame.client_rect [left, top, right, bottom]. '
             'User mouse or keyboard input stops drawing.',
             {'app_id': {'type': 'string', 'description': 'Exact app_id from eye_window or scout_desktop.'},
              'window_id': {'type': 'string', 'description': 'Exact current window_id.'},

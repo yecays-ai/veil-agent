@@ -53,8 +53,11 @@ FILE_DIALOG_TITLE_PATTERN = re.compile(
     r'(?:#32770|save as|open file|\bopen\b|另存为|打开文件|\b打开\b|选择文件|export\b|import\b|导出|导入|browse\b|浏览)', re.I)
 FILE_DIALOG_CONTROL_PATTERN = re.compile(
     r'(?:filedialog|fileopendialog|filesavedialog|save as|open file|\bopen\b|另存为|打开文件|\b打开\b|浏览\b|browse\b|选择文件|export\b|import\b)', re.I)
-_RISKY_CONTROL = re.compile(r'(?<![a-z0-9])(?:delete|remove|uninstall|install|purchase|buy|pay|checkout|(?:confirm|place|submit) (?:the )?order|确认订单|提交订单|支付订单|确认下单|subscribe|删除|卸载|安装|购买|付款|支付|结账|save|send|submit|post|publish|overwrite|sign in|log in|place order|transfer|share|upload|e-mail|email|保存|另存为|发送|提交|发布|发表|覆盖|登录|下单|转账|分享|上传)(?![a-z0-9])', re.IGNORECASE)
-_RISKY_SCOPE = re.compile(r'(?<![a-z0-9])(?:confirm save as|already exists|overwrite|replace it|确认另存为|已存在|覆盖)(?![a-z0-9])', re.IGNORECASE)
+_RISKY_CONTROL = re.compile(
+    r'(?<![a-z])(?:delete|remove|uninstall|install|purchase|buy|pay|checkout|(?:confirm|place|submit) (?:the )?order|'
+    r'subscribe|save|send|submit|post|publish|overwrite|sign in|log in|transfer|share|upload|e-?mail)(?![a-z])'
+    r'|确认订单|提交订单|支付订单|确认下单|删除|卸载|安装|购买|付款|支付|结账|保存|另存为|发送|提交|发布|发表|覆盖|登录|下单|转账|分享|上传', re.I)
+_RISKY_SCOPE = re.compile(r'(?<![a-z])(?:confirm save as|already exists|overwrite|replace it)(?![a-z])|确认另存为|已存在|覆盖', re.I)
 _RISKY_ACTIONS = frozenset({'invoke', 'toggle', 'select'})
 GENERIC_CONFIRMATION_PATTERN = re.compile(r'^(?:ok|yes|confirm|确认|确定|是|apply|应用|continue|继续)(?:\s*\(&?[a-z]\))?$', re.I)
 UNSAFE_TEXT_INPUT_PATTERN = re.compile(r'(?<![a-z])(?:path|file|cmd|command|url|address|location)(?![a-z])|路径|文件|命令|地址|位置', re.I)
@@ -425,5 +428,7 @@ def needs_approval(action, meta, window):
 
 def approval_control_label(meta, window):
     fields = [window.get('title'), *meta.get('ancestor_labels', ()), meta.get('help_text'),
-              meta.get('name') or meta.get('automation_id') or '控件用途不明']
+              meta.get('automation_id'), meta.get('name')]
+    if not (meta.get('name') or meta.get('automation_id')):
+        fields.append('控件用途不明')
     return ' / '.join(dict.fromkeys(' '.join(field.split()) for field in fields if field))
