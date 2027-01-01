@@ -36,8 +36,8 @@ def record_heart(store, cfg, note):
         store.replace(f'{cfg.id}/recent-experiences.json', {'items': [*items, {'kind': 'heart', **note}]})
 
 
-def last_glance(store, cfg):
-    row = load_json_dict(store.root / cfg.id / 'glance-last.json', {}).get('activity')
+def last_glance(role_dir):
+    row = load_json_dict(role_dir / 'glance-last.json', {}).get('activity')
     if (isinstance(row, dict) and aware_record_time(row.get('started_at'))
             and isinstance(row.get('foreground', {}), dict) and isinstance(row.get('tools', []), list)):
         return row
@@ -140,7 +140,7 @@ def heart_context(store, cfg, replies, cutoff):
 
 
 def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False):
-    glance = last_glance(store, cfg)
+    glance = last_glance(store.root / cfg.id)
     combined = []
     if glance:
         combined.append(dict(_glance_entry(glance, cfg), when=local_time_label(glance['started_at'], now_stamp)))

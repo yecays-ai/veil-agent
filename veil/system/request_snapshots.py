@@ -5,10 +5,10 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from veil.brain.content_safety import redact_text
 from veil.chat.request_context import is_private_heart
 from veil.core.agent_types import UserError, identity_text, now
 from veil.paths import atomic_write_bytes
-from veil.system.diagnostics import redact_text
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool
 
 KEEP_REQUESTS = 40
@@ -344,6 +344,24 @@ def _sent(record):
 def for_request(root, role, request_id, *, include_unsent=False):
     steps = [row for row in _steps(root, role, request_id) if include_unsent or _sent(row)]
     return {'request_id': str(request_id), 'steps': steps} if steps else None
+
+
+TRACE_SCAN_LIMIT = 400
+
+
+def trace_steps(root, role, request_ids, *, run_id, limit=8):
+    """Discover a run in recent role-local snapshots, including ids missing from other logs."""
+    for _, request_id, path in _files(folder(root, role))[:TRACE_SCAN_LIMIT]:
+        if limit <= 0:
+            break
+        record = _read(path)
+        if not isinstance(record, dict) or not record or str(record.get('request_id') or request_id) != request_id:
+            continue
+        saved_run = record.get('autonomy_run_id')
+        if saved_run != run_id and (saved_run or request_id not in request_ids):
+            continue
+        limit -= 1
+        yield {**record, 'request_id': request_id}
 
 
 def recent(root, role, limit=12, *, include_unsent=False, raw=False):

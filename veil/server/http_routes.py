@@ -383,14 +383,7 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
                     return http_response(400, {'error': '参数不对。'})
                 failure = '这一轮的诊断暂时读不到。'
                 chain = diagnostics.trace(root, role, **ids)
-                fields = ('step', 'kind', 'model', 'created_at', 'estimated_tokens', 'request_structure_bytes',
-                          'cache_prefix_bytes', 'cache_prefix_sha256', 'tool_schema_sha256', 'module_chars', 'complete')
-                bundle = request_snapshots.for_request(root, role, chain['request_id'], include_unsent=True)
-                snapshots = [{**{key: row.get(key) for key in fields}, 'blocks': len(row.get('blocks') or [])}
-                             for row in (bundle or {}).get('steps', ())[:8]]
-                if snapshots:
-                    chain.update(confirmed=True, note='')
-                data = {'chain': chain, 'snapshots': snapshots}
+                data = {'chain': chain, 'snapshots': chain.pop('snapshots')}
             elif action == 'report':
                 issue_id = params.get('id', '')
                 if issue_id and not diagnostics.valid_id(issue_id):

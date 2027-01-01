@@ -128,6 +128,21 @@ class IssueTests(Base):
         recovered = next(row for row in recent_issues(self.root, self.role) if row['request_id'] == 'req-9')
         self.assertEqual(recovered['recovery'], 'confirmed')
 
+    def test_module_and_both_reports_agree_on_a_retained_response_without_usage(self):
+        write_rows(diagnostics.provider_path(self.root, self.role), [
+            {'time': iso(9), 'status': 503, 'type': 'fixture', 'request_id': 'req-first'}])
+        write_rows(self.role_root / 'context-log.jsonl', [
+            {'time': iso(8), 'request_id': 'req-first', 'kind': 'tool_step_context', 'usage_status': 'missing',
+             'sent': True, 'latency_seconds': 1.25},
+            *[{'time': iso(7), 'request_id': 'unrelated', 'sent': False}] * 205])
+        for compact in (False, True):
+            result = overview(self.root, self.role, failures_only=compact)
+            issue, = result['issues']
+            self.assertEqual(issue['recovery'], 'confirmed')
+            if not compact:
+                model = next(m for m in result['modules'] if m['id'] == 'model')
+                self.assertEqual(model['state'], 'observed')
+
     def test_autonomy_failure_and_budget_pose_are_kept_apart(self):
         write_rows((self.role_root / 'autonomy.jsonl'), [
             {'started_at': iso(60), 'finished_at': iso(50), 'result': '失败',
@@ -169,6 +184,22 @@ class IssueTests(Base):
         self.assertNotIn('Fictional permission check', report)
         self.assertNotIn('Fixture transport disconnected', report)
 
+    def test_checkpoint_only_issue_traces_the_same_uncertain_call_without_private_evidence(self):
+        item = {'time': iso(3), 'request_id': 'req-old', 'call_id': 'call-old', 'tool': 'scribble',
+                'state': '结果未知', 'read_only': False, 'evidence': 'private checkpoint content'}
+        write_json(self.role_root / 'investigation-checkpoint.json', {'evidence': [item, item]})
+        issue, = overview(self.root, self.role)['issues']
+        for ids in ({'request_id': issue['request_id']}, {'call_id': issue['call_id']}):
+            chain = diagnostics.trace(self.root, self.role, **ids)
+            self.assertTrue(chain['confirmed'])  # Association only; the action is still unconfirmed.
+            receipt, = chain['tools']
+            self.assertEqual((receipt['source'], receipt['state']), ('checkpoint', '结果未确认'))
+            self.assertNotIn('private', json.dumps(chain))
+        item.pop('request_id')
+        write_json(self.role_root / 'investigation-checkpoint.json', {'evidence': [item]})
+        self.assertFalse(overview(self.root, self.role)['issues'][0]['confirmed'])
+        self.assertFalse(diagnostics.trace(self.root, self.role, call_id='call-old')['confirmed'])
+
     def test_checkpoint_uses_latest_exact_terminal_tool_receipt(self):
         unknown = {'time': iso(8), 'tool': 'write_file', 'call': 'saved-signature', 'state': '结果未知',
                    'source': 'Lab/demo', 'evidence': 'started', 'read_only': False}
@@ -186,6 +217,37 @@ class IssueTests(Base):
             waiting = [item for item in data['issues'] if item['kind'] == 'unknown_side_effect']
             self.assertEqual([item['request_id'] for item in waiting], ['other', 'different-tool'])
         self.assertEqual(report_text(self.root, self.role).count('scribble 的结果没有确认'), 2)
+
+    def test_checkpoint_and_ledger_project_one_call_before_applying_the_time_window(self):
+        ledger = self.role_root / 'tools.jsonl'
+        checkpoint = self.role_root / 'investigation-checkpoint.json'
+        call = {'time': iso(12), 'request_id': 'r', 'call_id': 'c', 'tool': 'scribble',
+                'state': '结果未确认', 'detail': 'transport disconnected', 'side_effect': True}
+        write_rows(ledger, [call])
+        issue = overview(self.root, self.role)['issues'][0]
+        legacy = {'time': iso(8), 'request_id': 'r', 'call_id': 'c', 'tool': 'write_file',
+                  'state': '结果未知', 'read_only': False}
+        write_json(checkpoint, {'evidence': [legacy, {**legacy, 'call_id': 'other'},
+                                             {**legacy, 'tool': 'shell'}]})
+
+        def waiting():
+            return [row for row in overview(self.root, self.role, hours=1)['issues']
+                    if row['kind'] == 'unknown_side_effect']
+
+        rows = waiting()
+        self.assertEqual(len(rows), 3)
+        self.assertIn(issue, rows)
+        self.assertEqual({row['call_id'] for row in rows}, {'c', 'other'})
+        self.assertTrue(any(row['title'].startswith('shell') for row in rows))
+
+        # An old receipt isn't made recent by a newer checkpoint, and later verification
+        # settles that same call without suppressing other calls or tools.
+        old = {**call, 'time': iso(80)}
+        write_rows(ledger, [old])
+        self.assertEqual(len(waiting()), 2)
+        write_rows(ledger, [old, {**call, 'state': '已核实执行', 'verified_by': 'user', 'time': iso(1)}])
+        self.assertEqual(len(waiting()), 2)
+
 
 
 class ReportTests(Base):
@@ -248,6 +310,25 @@ class ModuleTests(Base):
         self.assertIn('peek_pc_screen', modules['tools']['reason'])
         self.assertTrue(modules['tools']['last_ok_at'])
 
+    def test_tool_and_memory_module_states_follow_canonical_receipts(self):
+        ledger = self.role_root / 'tools.jsonl'
+        base = {'tool': 'hold', 'request_id': 'r', 'call_id': 'c'}
+        unknown = {**base, 'time': iso(9), 'state': '出错', 'foreground_unknown': True}
+        write_rows(ledger, [unknown, {**base, 'call_id': 'approval', 'time': iso(8),
+                                     'state': '成功', 'fact_status': 'confirmation_required'}])
+
+        def states():
+            data = overview(self.root, self.role)
+            return {row['id']: row['state'] for row in data['modules']}, {row['kind'] for row in data['issues']}
+
+        modules, kinds = states()
+        self.assertEqual((modules['tools'], modules['memory']), ('unknown', 'unknown'))
+        self.assertEqual(kinds, {'unknown_side_effect', 'service_confirmation'})
+        write_rows(ledger, [unknown, {**base, 'time': iso(1), 'state': '已核实执行', 'verified_by': 'user'}])
+        modules, kinds = states()
+        self.assertEqual((modules['tools'], modules['memory']), ('observed', 'observed'))
+        self.assertEqual(kinds, set())
+
     def test_overview_never_raises_on_garbage(self):
         (self.root / self.role).mkdir(parents=True, exist_ok=True)
         (self.root / self.role / 'tools.jsonl').write_text('not json\n', encoding='utf-8')
@@ -267,8 +348,10 @@ class ReviewFixTests(Base):
         write_rows(self.role_root / 'autonomy.jsonl', [{
             'started_at': iso(4), 'result': '搁置', 'awaiting_delivery': True,
             'tools': [{'tool': 'bubble_up', 'queued_ids': ['pending']}] }])
-        with patch.object(diagnostics, 'read_observations', side_effect=AssertionError('full ledger scan')):
+        from veil.system import diagnostic_report
+        with patch.object(diagnostic_report, 'read_observations', wraps=diagnostic_report.read_observations) as reads:
             result = overview(self.root, self.role, hub=hub, failures_only=True)
+        self.assertTrue(all(call.kwargs.get('limit') for call in reads.call_args_list))
         self.assertTrue({'config', 'modules'}.isdisjoint(result))
         self.assertIn('fixture-failure', {row['request_id'] for row in result['issues']})
         self.assertNotIn('recovery', result)
@@ -320,6 +403,32 @@ class ReviewFixTests(Base):
         self.assertEqual(mixed['tools'], [])
         self.assertEqual(mixed['request_ids'], [])
 
+    def test_reused_call_id_needs_its_request_and_missing_evidence_remains_unknown(self):
+        path = self.role_root / 'tools.jsonl'
+        write_rows(path, [{'time': iso(4), 'request_id': rid, 'call_id': call, 'tool': rid,
+                           'state': '成功', 'autonomy_run_id': 'shared-wake'}
+                          for rid, call in (('req-one', 'same'), ('req-two', 'same'), ('req-one', 'another'))])
+        ambiguous = diagnostics.trace(self.root, self.role, call_id='same')
+        self.assertFalse(ambiguous['confirmed'])
+        self.assertEqual(ambiguous['tools'], [])
+        exact = diagnostics.trace(self.root, self.role, request_id='req-one', call_id='same')
+        self.assertEqual(exact['request_ids'], ['req-one'])
+        self.assertEqual([(t['tool'], t['call_id']) for t in exact['tools']], [('req-one', 'same')])
+        self.assertFalse(diagnostics.trace(self.root, self.role, request_id='req-one', call_id='missing')['confirmed'])
+        write_rows(self.role_root / 'provider-errors.jsonl',
+                   [{'time': iso(5), 'request_id': 'older', 'status': 503}] +
+                   [{'time': iso(4), 'request_id': 'recent', 'status': 503}] * 400)
+        write_json(self.role_root / 'investigation-checkpoint.json', {'evidence': 123})
+        self.assertTrue(diagnostics.trace(self.root, self.role, request_id='recent')['confirmed'])
+        outside = diagnostics.trace(self.root, self.role, request_id='older')
+        self.assertFalse(outside['confirmed'])
+        self.assertIn('记录窗口', outside['note'])
+        path.unlink()
+        path.mkdir()  # An unreadable ledger is not evidence that the tool never ran.
+        unknown = diagnostics.trace(self.root, self.role, request_id='req-one')
+        self.assertFalse(unknown['confirmed'])
+        self.assertIn('不能据此判断是否执行', unknown['note'])
+
     def test_corrupt_offline_dream_settings_are_unknown(self):
         path = self.role_root / 'cognitive-consolidation.json'
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -341,9 +450,12 @@ class ReviewFixTests(Base):
         write_rows(self.root / self.role / 'context-log.jsonl', [
             {'time': iso(29), 'request_id': 'req-A', 'kind': 'chat', 'sent': True}])
         write_rows(self.root / 'costs.jsonl', [
-            {'id': 'req-A', 'type': 'settle', 'amount': 0.02}, {'id': 'req-B', 'type': 'settle', 'amount': 0.03}])
+            {'id': 'req-A', 'type': 'reserve', 'character': self.role, 'amount': 0.04},
+            {'id': 'req-A', 'type': 'dispatch'}, {'id': 'req-A', 'type': 'settle', 'amount': 0.02},
+            {'id': 'req-B', 'type': 'reserve', 'character': 'other', 'amount': 0.03},
+            {'id': 'req-B', 'type': 'settle', 'amount': 0.03}])
         chain = diagnostics.trace(self.root, self.role, request_id='req-A')
-        self.assertEqual([row['amount'] for row in chain['costs']], [0.02])
+        self.assertEqual([row['amount'] for row in chain['costs']], [0.04, None, 0.02])
         self.assertEqual(chain['context'][0]['kind'], 'chat')
         self.assertEqual(chain['request_ids'], ['req-A'])
         self.assertEqual(len(chain['messages']), 1)
@@ -354,6 +466,34 @@ class ReviewFixTests(Base):
         self.assertEqual(chain['context'], [])
         self.assertEqual(chain['messages'], [])
         self.assertFalse(diagnostics.trace(self.root, self.role, call_id='missing')['confirmed'])
+
+    def test_trace_costs_require_a_visible_reservation_for_the_current_role(self):
+        from veil.core.budget import Budget
+        from veil.system.ledger_recovery import Store
+
+        store = Store(self.root)
+        budget = Budget(store)
+        ours = budget.reserve_amount(self.role, 'own-fixture', '0.20', 'fixture')
+        theirs = budget.reserve_amount('other', 'other-fixture', '0.30', 'fixture')
+        for reservation in (ours, theirs):
+            budget.mark_dispatched(reservation[0])
+            budget.settle_estimate(reservation, settled_amount='0.10')
+        own = diagnostics.trace(self.root, self.role, request_id=ours[0])
+        self.assertTrue(own['confirmed'])
+        self.assertEqual([row['type'] for row in own['costs']], ['reserve', 'dispatch', 'settle'])
+        self.assertEqual(own['costs'][-1]['amount'], '0.10')
+        for role, other_id in ((self.role, theirs[0]), ('other', ours[0])):
+            foreign = diagnostics.trace(self.root, role, request_id=other_id)
+            self.assertFalse(foreign['confirmed'])
+            self.assertNotIn('costs', foreign)
+        store.append('costs.jsonl', {'id': 'old-orphan', 'type': 'settle', 'amount': '0.40'})
+        old = diagnostics.trace(self.root, self.role, request_id='old-orphan')
+        self.assertFalse(old['confirmed'])
+        self.assertNotIn('costs', old)
+        store.append('costs.jsonl', {'id': 'no-owner', 'type': 'reserve', 'amount': '0.20'})
+        legacy = diagnostics.trace(self.root, self.role, request_id='no-owner')
+        self.assertFalse(legacy['confirmed'])
+        self.assertNotIn('costs', legacy)
 
     def test_redaction_covers_key_values_and_url_credentials(self):
         text = diagnostics.redact_text(
@@ -428,6 +568,30 @@ class ReviewFixTests(Base):
 
 
 class S2MaintenanceClosureTests(Base):
+    def test_background_outcomes_without_tool_calls_reach_status_and_failure_report(self):
+        from veil.autonomy.wake_record import finish_turn
+
+        wake = {'started_at': iso(8), 'finished_at': iso(7), 'tools': []}
+        finish_turn(wake, None, '', SimpleNamespace(name='Fixture'), SimpleNamespace(enabled=lambda: True),
+                    interrupted=False, budget_exhausted=False)
+        write_rows(self.role_root / 'autonomy.jsonl', [wake])
+        glance = {'started_at': iso(4), 'finished_at': iso(3), 'result': '失败', 'result_reason': 'fixture offline'}
+        write_json(self.role_root / 'glance-last.json', {'activity': glance})
+        write_json(self.role_root / 'cognitive-consolidation.json', {'enabled': True})
+        dream_file = self.role_root / 'cognitive-consolidation-state.json'
+        for result in ('failed', 'completed'):
+            dream = {'last_status': result, 'last_run_at': iso(1), 'last_run_id': 'cons-test',
+                     'last_success_at': iso(2) if result == 'completed' else '', 'last_reason': 'fixture'}
+            write_json(dream_file, dream)
+            data = overview(self.root, self.role)
+            modules = {row['id']: row for row in data['modules']}
+            self.assertEqual(modules['autonomy']['last_ok_at'], wake['finished_at'])
+            self.assertEqual(modules['glance']['last_fail_at'], glance['finished_at'])
+            self.assertEqual(modules['consolidation']['state'], 'error' if result == 'failed' else 'observed')
+            errors = {row['run_id']: row for row in recent_issues(self.root, self.role, failures_only=True)}
+            self.assertEqual(errors['glance:' + glance['started_at']]['detail'], 'fixture offline')
+            self.assertEqual('cons-test' in errors, result == 'failed')
+
     def test_historical_success_is_not_live_status(self):
         write_rows((self.role_root / 'context-log.jsonl'), [
             {'time': iso(20), 'request_id': 'req-1', 'sent': True, 'usage_status': 'reported'}])

@@ -338,7 +338,8 @@ test('trusted desktop pages use the backend API without a per-view route table',
   assert.equal((await handler({}, '/api/character-page')).status, 403);
   for (const path of ['https://example.invalid/api/', '//example.invalid/api/', '/api/../media/test'])
     assert.equal((await handler({trusted:true}, path)).status, 403);
-  assert.equal(forwarded.length, 11);
+  assert.equal((await handler({trusted:true}, '/api/diagnostics/trace?request_id=r&run_id=w&call_id=c')).status, 200);
+  assert.equal(forwarded.length, 12);
 });
 
 test('a detached button opens the correct target in its own window or in the main window', () => {

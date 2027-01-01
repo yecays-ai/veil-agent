@@ -702,7 +702,7 @@ class Hub:
                 row.update(call_id=call_id or command['id'], screen_pop_text=command['text'])
                 if str(run_id or '').startswith('glance:'):
                     from veil.brain.recent_experiences import last_glance
-                    active = last_glance(chat.store, chat.cfg)
+                    active = last_glance(chat.store.root / chat.cfg.id)
                     if not active or run_id != 'glance:' + active['started_at']:
                         row['stale_glance'] = True
             append_tool_receipt(chat.store, chat.cfg.id, row)
