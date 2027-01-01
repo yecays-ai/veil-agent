@@ -824,7 +824,7 @@ def save_canvas(tools, target, args, should_stop, summary):
     def save_action(stop):
         cur, app = target(stop)
 
-        def do_save(inner_stop, _snap):
+        def do_save(inner_stop, snap):
             capture = tools.backend.capture_window(cur, inner_stop)
             if not capture or not capture.startswith('data:image/png;base64,'):
                 raise ObservationError('Could not capture window canvas for Lab saving.')
@@ -836,6 +836,8 @@ def save_canvas(tools, target, args, should_stop, summary):
             with _locked_lab_directories(lab_root, dest.parent):
                 if dest.parent.resolve() != dest.parent:
                     raise ObservationError('Lab destination directory changed.')
+                if inner_stop() or tools.input_monitor.changed_since(snap):
+                    raise InteractionPaused('Canvas saving stopped before writing the file.')
                 atomic_write_bytes(dest, png_bytes, mode=None, sync_parent=False, replace=False)
             return png_bytes
 

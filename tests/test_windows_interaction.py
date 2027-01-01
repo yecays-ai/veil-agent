@@ -1168,6 +1168,22 @@ idle_seconds = 3
             self.assertNotEqual(state, '成功')
             self.assertFalse((Path(outside) / 'sun.png').exists())
 
+    def test_canvas_stop_while_locking_destination_prevents_write(self):
+        lab, _, _, tools = self.make_canvas()
+        stopped = False
+
+        @contextlib.contextmanager
+        def lock(*_):
+            nonlocal stopped
+            stopped = True
+            yield
+
+        args = dict(app_id='app_paint', window_id=WINDOW_ID, action='save_to_lab', lab_path='sun.png')
+        with patch('veil.windows.windows_input._locked_lab_directories', lock):
+            _, state, _ = tools.invoke('poke_canvas', args, should_stop=lambda: stopped)
+        self.assertEqual(state, '中断')
+        self.assertFalse((lab / 'sun.png').exists())
+
     def test_canvas_save_removes_partial_file_after_write_failure(self):
         lab, _, perform, _ = self.make_canvas()
         with patch('veil.windows.windows_interaction.os.fsync', side_effect=OSError('fake disk failure')):
