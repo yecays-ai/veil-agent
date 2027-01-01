@@ -356,7 +356,7 @@ class ModelRouter:
                          'capabilities': caps, 'pricing': pricing,
                          'health': self.candidate_health(p, state)})
         return {'role': role, 'configured': configured, 'active': active, 'candidates': rows, 'budget': budget_info,
-                'paused_task': find_paused_task(state) if find_paused_task else None}
+                'paused_task': find_paused_task() if find_paused_task else None}
 
     def _should_check_key(self, cfg, model, *, for_select=False):
         models = getattr(cfg, 'models', None)

@@ -1288,15 +1288,20 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.now_dt = datetime.now().astimezone()
         _, store, _, chat, _ = self._make_chat(harness)
         runner = self._activity_runner(chat)
-        runner._save_alarms([dict(alarm_id=str(i), state='pending', reason=note,
-                                  at=(self.now_dt - timedelta(minutes=1)).isoformat())
-                             for i, note in enumerate(('SYNTHETIC_ALARM_TEST', *extra))])
+        at = (self.now_dt - timedelta(minutes=1)).isoformat()
+        alarms = [dict(alarm_id=str(i), state='pending', reason=note, at=at)
+                  for i, note in enumerate(('SYNTHETIC_ALARM_TEST', *extra))]
+        store.replace('test/autonomy-alarm.json', {'alarms': alarms})
         self.assertTrue(runner.claim_due())
         runner.run()
         task = chat.paused_tasks.paused_task()
         self.assertEqual(task['status'], 'waiting')
         self.assertEqual(runner._read_alarms()[0]['state'], 'claimed')
         self.assertEqual(runner._missed_alarm_text(), '')
+        saved = json.loads(chat.paused_tasks.path.read_text(encoding='utf-8'))
+        self.assertFalse(saved['alarms'])
+        self.assertEqual([a['reason'] for a in saved['paused_tasks'][0]['alarms']], [a['reason'] for a in alarms])
+        self.assertNotIn('paused_tasks', json.loads(chat.model_router.path.read_text(encoding='utf-8')))
         return harness, recover, store, chat, runner, task
 
     def test_alarm_retry_only_consumes_once_after_restart_and_model_receives_note(self):
@@ -1333,18 +1338,36 @@ class G202ModelRoutingTests(unittest.TestCase):
 
     def test_snapshot_and_restart_preserve_claim_when_routing_is_unreadable(self):
         _, _, _, chat, runner, _ = self._paused_alarm()
-        chat.paused_tasks.path.write_text('{', encoding='utf-8')
+        chat.model_router.path.write_text('{', encoding='utf-8')
         runner.hub.autonomy = runner
-        with patch.object(runner, '_save_alarms', side_effect=AssertionError):
+        with patch.object(chat.paused_tasks, 'save', side_effect=AssertionError):
             runner.hub.snapshot(0, context='brief')
             self.assertFalse(runner.due())
         restarted = type(runner)(chat, runner.hub)
         self.assertEqual(restarted._read_alarms()[0]['state'], 'claimed')
+        self.assertEqual(restarted.set_my_alarm(dict(at='', cancel='all'))[1], '成功')
+        self.assertFalse(chat.paused_tasks.has_paused_tasks())
+        self.assertEqual(chat.model_router.path.read_text(encoding='utf-8'), '{')
+
+    def test_existing_waiting_work_moves_once_even_after_interrupted_import(self):
+        harness, _, store, chat, _, task = self._paused_alarm()
+        routes = json.loads(chat.model_router.path.read_text(encoding='utf-8'))
+        alarms = task.pop('alarms')
+        task['alarm_ids'] = [a['alarm_id'] for a in alarms]
+        routes['paused_tasks'] = [task]
+        store.replace('test/autonomy-alarm.json', {'alarms': alarms})
+        for _ in range(2):
+            chat.model_router.path.write_text(json.dumps(routes), encoding='utf-8')
+            _, _, _, chat, _ = self._make_chat(harness, authorized=None)
+            runner = self._activity_runner(chat)
+            self.assertEqual(len(chat.paused_tasks.read()['paused_tasks']), 1)
+            self.assertEqual(runner._read_alarms(), alarms)
+            self.assertNotIn('paused_tasks', json.loads(chat.model_router.path.read_text(encoding='utf-8')))
 
     def test_cancelled_alarm_recovery_marks_missed_only_after_terminal_state(self):
         _, _, _, chat, runner, task = self._paused_alarm()
         chat.paused_tasks.cancel_paused_task(task_id=task['id'])
-        self.assertEqual(json.loads(runner.alarm_path.read_text(encoding='utf-8'))['alarms'][0]['state'], 'missed')
+        self.assertEqual(json.loads(chat.paused_tasks.path.read_text(encoding='utf-8'))['alarms'][0]['state'], 'missed')
         self.assertIn('wake recovery ended before model input', runner._missed_alarm_text())
         self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
 

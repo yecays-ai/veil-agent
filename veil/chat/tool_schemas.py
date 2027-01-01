@@ -45,7 +45,7 @@ AUTONOMY_HISTORY = _fn('my_log', description=_ACTIVITY_DESCRIPTION,
 _FOLLOWUP_REF = _p('string', description='life/task/ongoing/thought/memory/ledger/garden:ID')
 AUTONOMY_SET_NEXT_WAKE = _fn(
     'set_my_alarm',
-    description='One-time future local alarm. Too soon returns the earliest allowed time. Survives restarts and silent rhythm. Respects night quiet hours and daily wake quota.',
+    description='One-time future local alarm. Survives restarts and silent rhythm. Respects night quiet hours and daily wake quota.',
     props={'at': _p('string', description='Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.'),
            'ref': _FOLLOWUP_REF,
            'reason': _p('string', description='Required when scheduling. Note to your future self.'),
