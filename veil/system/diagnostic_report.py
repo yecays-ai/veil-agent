@@ -275,9 +275,19 @@ def trace(root, role, request_id='', run_id='', call_id=''):
         else:
             conflict = True
 
+    from veil.system import request_snapshots
     selected_request = request_id
     ids = dict.fromkeys(_text(row['request_id']) for row in (*evidence, *contexts, *failures)
                         if run_id and row.get('request_id') and (row.get('autonomy_run_id') or row.get('run_id')) == run_id)
+    steps = []
+    if not conflict:
+        if request_id:
+            bundle = request_snapshots.for_request(root, role, request_id, include_unsent=True)
+            steps = (bundle or {}).get('steps', [])
+        elif run_id:
+            steps = list(request_snapshots.trace_steps(root, role, ids, run_id=run_id))
+        if run_id:
+            ids.update((row['request_id'], None) for row in steps if row.get('autonomy_run_id') == run_id)
     if request_id:
         conflict = conflict or bool(run_id and request_id not in ids)
         ids = {request_id: None}
@@ -314,17 +324,11 @@ def trace(root, role, request_id='', run_id='', call_id=''):
                                                'time': _time_text(row.get('time')),
                                                'detail': redact_text(row.get('detail'))[:400]})
 
-    from veil.system import request_snapshots
     fields = ('step', 'kind', 'model', 'created_at', 'estimated_tokens', 'request_structure_bytes',
               'cache_prefix_bytes', 'cache_prefix_sha256', 'tool_schema_sha256', 'module_chars', 'complete')
-    if len(ids) > 1:
-        steps = request_snapshots.trace_steps(root, role, ids)
-    else:
-        bundle = request_snapshots.for_request(root, role, request_id, include_unsent=True)
-        steps = (bundle or {}).get('steps', ())[:8]
     chain['snapshots'] = [{**{key: row.get(key) for key in fields}, 'request_id': row.get('request_id'),
                            'blocks': len(row.get('blocks') or [])}
-                          for row in steps if matches(row)]
+                          for row in steps if matches(row)][:8]
 
     if ids:
         chats = _rows(base / 'chat.jsonl', 2000)
@@ -404,8 +408,9 @@ def trace(root, role, request_id='', run_id='', call_id=''):
         chain['note'] = '同一调用标识对应多个工具，不能确认唯一的调用结果，请分别核对原始回执。'
     elif run_id.startswith('glance:') and 'glance' not in chain:
         chain['note'] = '该次瞄一眼的结果不在当前记录窗口，只显示仍可关联的请求或工具证据。'
-    if len(ids) > 1:
-        chain['snapshot_note'] = '最多显示该活动最近 8 步匹配的请求快照，不代表完整历史。'
+    if run_id and not selected_request:
+        chain['snapshot_note'] = (f'在最近 {request_snapshots.TRACE_SCAN_LIMIT} 个角色快照文件中最多显示该活动最近 8 步，'
+                                  '不代表完整历史。')
     if wake is not None:
         keys = ('started_at', 'finished_at', 'decision', 'reason', 'result', 'result_reason',
                 'current_focus', 'next_step', 'cost_cny')

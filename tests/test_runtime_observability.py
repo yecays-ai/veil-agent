@@ -141,6 +141,58 @@ class RuntimeReceiptTests(unittest.TestCase):
         data = request('/api/diagnostics/trace?request_id=first&run_id=multi-wake')
         self.assertEqual([row['request_id'] for row in data['snapshots']], ['first'] * 5)
 
+    def test_diagnostics_snapshot_alone_proves_its_recorded_run_and_role(self):
+        from veil.system import request_snapshots
+
+        hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
+        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store)
+        request = self._start_fixture_http(hub)
+        for role, rid, run in (('fixture', 'snapshot-only', 'snapshot-wake'),
+                               ('other', 'other-request', 'snapshot-wake'),
+                               ('fixture', 'old-format', None)):
+            record = request_snapshots.build([{'role': 'user', 'content': 'private fixture'}], {},
+                                             request_id=rid, kind='autonomy', model='fixture', autonomy_run_id=run)
+            request_snapshots.save(self.store.root, role, record)
+        for query in ('request_id=snapshot-only', 'request_id=snapshot-only&run_id=snapshot-wake',
+                      'run_id=snapshot-wake'):
+            data = request('/api/diagnostics/trace?' + query)
+            self.assertTrue(data['chain']['confirmed'])
+            self.assertEqual(data['chain']['request_ids'], ['snapshot-only'])
+            self.assertEqual([row['request_id'] for row in data['snapshots']], ['snapshot-only'])
+            self.assertNotIn('private fixture', json.dumps(data))
+        for query in ('request_id=snapshot-only&run_id=wrong', 'run_id=wrong',
+                      'request_id=old-format&run_id=snapshot-wake', 'request_id=other-request&run_id=snapshot-wake',
+                      'request_id=other-request'):
+            data = request('/api/diagnostics/trace?' + query)
+            self.assertFalse(data['chain']['confirmed'])
+            self.assertEqual(data['snapshots'], [])
+
+    def test_diagnostics_snapshot_run_discovery_is_bounded_without_losing_exact_request_read(self):
+        from os import utime
+        from veil.system import request_snapshots
+
+        hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
+        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store)
+        request = self._start_fixture_http(hub)
+        old = request_snapshots.build([], {}, request_id='older-request', kind='autonomy', model='fixture',
+                                      autonomy_run_id='older-wake')
+        request_snapshots.save(self.store.root, 'fixture', old)
+        directory = request_snapshots.folder(self.store.root, 'fixture')
+        old_path = next(directory.glob('older-request.*.json'))
+        utime(old_path, (1, 1))
+        # Simulate the retained files of more recent requests; no provider calls.
+        for i in range(request_snapshots.TRACE_SCAN_LIMIT):
+            rid, step = f'newer-{i // 12}', i % 12 + 1
+            (directory / f'{rid}.{step}.json').write_text(
+                json.dumps({'request_id': rid, 'step': step, 'autonomy_run_id': 'newer-wake'}), encoding='utf-8')
+        data = request('/api/diagnostics/trace?run_id=older-wake')
+        self.assertFalse(data['chain']['confirmed'])
+        self.assertIn('400', data['chain']['snapshot_note'])
+        self.assertEqual(data['snapshots'], [])
+        exact = request('/api/diagnostics/trace?request_id=older-request&run_id=older-wake')
+        self.assertTrue(exact['chain']['confirmed'])
+        self.assertEqual([row['request_id'] for row in exact['snapshots']], ['older-request'])
+
     def test_diagnostics_trace_matches_only_exact_glance_and_dream_fact(self):
         from veil.system import diagnostics
 

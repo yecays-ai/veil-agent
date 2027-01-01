@@ -346,17 +346,22 @@ def for_request(root, role, request_id, *, include_unsent=False):
     return {'request_id': str(request_id), 'steps': steps} if steps else None
 
 
-def trace_steps(root, role, request_ids, limit=8):
-    """Select recent snapshot files from the existing role-local retention window."""
-    for _, request_id, path in _files(folder(root, role)):
+TRACE_SCAN_LIMIT = 400
+
+
+def trace_steps(root, role, request_ids, *, run_id, limit=8):
+    """Discover a run in recent role-local snapshots, including ids missing from other logs."""
+    for _, request_id, path in _files(folder(root, role))[:TRACE_SCAN_LIMIT]:
         if limit <= 0:
             break
-        if request_id not in request_ids:
+        record = _read(path)
+        if not isinstance(record, dict) or not record or str(record.get('request_id') or request_id) != request_id:
+            continue
+        saved_run = record.get('autonomy_run_id')
+        if saved_run != run_id and (saved_run or request_id not in request_ids):
             continue
         limit -= 1
-        record = _read(path)
-        if isinstance(record, dict) and record and str(record.get('request_id') or request_id) == request_id:
-            yield {**record, 'request_id': request_id}
+        yield {**record, 'request_id': request_id}
 
 
 def recent(root, role, limit=12, *, include_unsent=False, raw=False):
