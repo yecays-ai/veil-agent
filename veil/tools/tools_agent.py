@@ -192,9 +192,7 @@ def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
     interaction = WindowsInteractionTools(
         interaction_settings.get('enabled', False), max_result_bytes=max_bytes,
         backend=backend, platform_enabled=os.name == 'nt', idle_seconds=interaction_settings.get('idle_seconds', 3),
-        store=store, character_id=cfg.id, cfg=cfg, lab=files.lab, observer=windows)
-    if files.lab:
-        interaction.lab_max_write_bytes = files.lab_max_write_bytes
+        store=store, character_id=cfg.id, cfg=cfg, observer=windows)
     windows.application_id_for, windows.candidate_for_window = interaction.application_id_for, interaction.candidate_for_window
     screen_enabled = lambda: (getattr(cfg, 'screen_pop', None) or {}).get('enabled') is True
     screen = partial(invoke_screen_pop, cfg)

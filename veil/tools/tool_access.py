@@ -19,8 +19,7 @@ LOCAL_TOOL_POLICIES = {
                      'memory_history', 'memory_timeline'), 'allow'),
     **dict.fromkeys(('eye_window',
                      'scout_desktop'), 'desktop_read'),
-    **dict.fromkeys(('open_app', 'herd_window', 'poke_control',
-                     'poke_canvas', 'tidy_icons'), 'desktop_control'),
+    **dict.fromkeys(('open_app', 'herd_window', 'poke_control', 'tidy_icons'), 'desktop_control'),
     **dict.fromkeys(('test_drive', 'launch_game'), 'lab'),
 }
 

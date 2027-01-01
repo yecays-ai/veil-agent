@@ -26,8 +26,7 @@ ALWAYS_ON = frozenset({
 
 GROUP_TOOL_NAMES = {
     'web': frozenset({'rabbit_hole', 'skim_page'}),
-    'desktop_control': frozenset({'open_app', 'herd_window', 'poke_control',
-                                  'poke_canvas'}),
+    'desktop_control': frozenset({'open_app', 'herd_window', 'poke_control'}),
     'memory_admin': frozenset({'memory_checkup', 'trace_mem', 'memory_history', 'mem_shelf', 'memory_timeline'}),
     'lab': frozenset({'minime', 'mcp_local'}),
     'self': frozenset({'adjust_my_clock', 'card_action', 'swap_brain', 'generate_image', 'pocket', 'ledger', 'decorate_chat'}),

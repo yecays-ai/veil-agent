@@ -412,10 +412,9 @@ class WindowsDesktopBackend:
             raise ObservationError('The page changed during capture; no screenshot was attached.')
         if ((frame := getattr(image, 'screenshot_frame', None)) and geometry is not None
                 and geometry == _safe_attr(lambda: self._visual_geometry(after))):
-            (left, top, right, bottom), (cl, ct, cr, cb), _ = geometry
+            (left, top, right, bottom), _, _ = geometry
             if (frame['width'], frame['height']) == (right - left, bottom - top):
                 frame['frame_id'] = self._visual_frame_id(current, geometry)
-                frame['client_rect'] = [cl - left, ct - top, cr - left, cb - top]
         return image
 
     @staticmethod

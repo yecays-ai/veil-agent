@@ -73,7 +73,7 @@ def _tool_approval(chat, name, autonomy):
     approval, should_stop = turn_approval(chat, autonomy), _stop_check(chat, autonomy)
     bg = chat.bg if autonomy else None
     if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
-            and not chat.turn.dream and (name in ('poke_control', 'poke_canvas') or (name.startswith('mcp__')
+            and not chat.turn.dream and (name == 'poke_control' or (name.startswith('mcp__')
             and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge')))):
         wake_stop = should_stop
         def should_stop():

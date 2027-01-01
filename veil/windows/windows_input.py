@@ -1,17 +1,13 @@
-"""Native Windows input monitoring, UI Automation execution, and canvas drawing."""
+"""Native Windows input monitoring and UI Automation execution."""
 import contextlib
-import math
 import ntpath
 import os
 import shlex
 import subprocess
 import threading
 import time
-from pathlib import Path
 
 from veil.core.agent_types import identity_text
-from veil.paths import atomic_write_bytes, is_reparse_or_link
-from veil.tools import approvals
 from veil.windows.desktop_access import (
     _windows_input_clock,
     program_input_made,
@@ -27,10 +23,8 @@ from veil.windows.windows_desktop import (
     MAX_SCAN_CONTROLS,
     MAX_TREE_DEPTH,
     ObservationError,
-    ObservationPaused,
     ProtectedWindow,
     WindowsDesktopBackend,
-    WindowsToolResult,
     _control_identity,
     _control_labels,
     _control_patterns,
@@ -39,8 +33,6 @@ from veil.windows.windows_desktop import (
 )
 from veil.windows.windows_discovery import (
     ACTION_CONTEXT_PATTERN,
-    approval_control_label,
-    needs_approval,
     safe_window_capture,
     sensitive_control_label,
 )
@@ -405,16 +397,12 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             raise InteractionUncertain('The window did not leave the minimized state.')
         raise ObservationError('Unsupported window action.')
 
-    def frame_geometry(self, window, frame_id):
-        geometry = self._visual_geometry(window)
-        if self._visual_frame_id(window, geometry) != frame_id:
-            raise ObservationError('The observed window moved, resized, or changed scale; observe it again.')
-        return geometry
-
     def visual_click_target(self, selected, frame_id, point, stopped):
         current = self._revalidate(selected, stopped)
         self._check_default_desktop()
-        geometry = self.frame_geometry(current, frame_id)
+        geometry = self._visual_geometry(current)
+        if self._visual_frame_id(current, geometry) != frame_id:
+            raise ObservationError('The observed window moved, resized, or changed scale; observe it again.')
         if not safe_window_capture(self.read_controls(current, stopped)):
             raise ObservationError('The selected window now has protected or incomplete controls.')
         (left, top, right, bottom), (cl, ct, cr, cb), _ = geometry
@@ -425,7 +413,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         self._check_visual_hit(current, geometry, hit, stopped)
         return geometry, hit, self.inspect_visual_point(hit, stopped)
 
-    def inspect_visual_point(self, point, stopped, *, canvas=False):
+    def inspect_visual_point(self, point, stopped):
         self._cancelled(stopped)
         auto = self._uia()
         with self._uia_search(auto), self._physical_desktop_coordinates():
@@ -460,7 +448,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             if kind in ('EditControl', 'DocumentControl') and sensitive_control_label(element, name, auto_id, help_text, *labels):
                 raise ProtectedWindow('A protected security or credential input was detected.')
             rect = None
-            if canvas or not auto_id and kind in ('ButtonControl', 'TabItemControl', 'TreeItemControl', 'HyperlinkControl',
+            if not auto_id and kind in ('ButtonControl', 'TabItemControl', 'TreeItemControl', 'HyperlinkControl',
                                         'ListItemControl', 'RadioButtonControl', 'DataItemControl', 'CheckBoxControl'):
                 bounds = _safe_attr(lambda: element.BoundingRectangle)
                 if bounds and bounds.left < bounds.right and bounds.top < bounds.bottom:
@@ -549,107 +537,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             with input_monitor.own_input():
                 self._send_visual_input(steps, clicks)
 
-    def canvas_target(self, selected, point, stopped):
-        import win32gui
-        import win32process
-
-        self._check_default_desktop()
-        hwnd = selected['handle']
-        with self._physical_desktop_coordinates():
-            origin = win32gui.ClientToScreen(hwnd, (0, 0))
-            screen = (origin[0] + point[0], origin[1] + point[1])
-            hit = win32gui.WindowFromPoint(screen)
-            if (not hit or win32gui.GetAncestor(hit, 2) != hwnd
-                    or win32process.GetWindowThreadProcessId(hit)[1] != selected['pid']):
-                raise ObservationError('Another window owns the drawing point. Observe the target again.')
-            meta = self.inspect_visual_point(screen, stopped, canvas=True)
-            if rect := meta.get('control_rect'):
-                meta['control_rect'] = tuple(v - origin[i % 2] for i, v in enumerate(rect))
-            meta['window'] = (selected.get('class_name'), selected.get('title'))
-            return meta
-
-    def apply_canvas_action(self, selected, action, paths, stopped, input_monitor, snapshot, *, targets, frame_id):
-        current = self._revalidate(selected, stopped)
-        self._check_default_desktop()
-        api, hwnd = self._window_api(), current['handle']
-        _, (ox, oy, right, bottom), _ = self.frame_geometry(current, frame_id)
-        cw, ch = right - ox, bottom - oy
-        if cw < 10 or ch < 10:
-            raise ObservationError('The target window has no valid client drawing area.')
-
-        for path in paths:
-            for x, y in path:
-                if not (0 <= x < cw and 0 <= y < ch):
-                    raise ObservationError(f'Coordinate ({x}, {y}) is outside target window client bounds (0, 0, {cw}, {ch}).')
-
-        auto = self._uia()
-        pointer = None
-
-        def check_target():
-            self._require_unchanged_input(input_monitor, snapshot)
-            self._cancelled(stopped)
-            if pointer is not None and auto.GetCursorPos() != pointer:
-                raise HumanTookOver('The pointer moved away from the drawing path.')
-            if (self._foreground_window() != hwnd or api.GetClientRect(hwnd) != (0, 0, cw, ch)
-                    or api.ClientToScreen(hwnd, (0, 0)) != (ox, oy)):
-                raise ObservationError('The canvas window lost the foreground or its client area changed.')
-
-        def move(x, y):
-            nonlocal pointer
-            check_target()
-            with input_monitor.own_input():
-                if not auto.SetCursorPos(x, y):
-                    raise ObservationError('Could not move the pointer to the canvas point.')
-            pointer = (x, y)
-
-        dispatched = False
-        with self._physical_desktop_coordinates():
-            try:
-                for points, expected in zip(paths, targets, strict=True):
-                    fx, fy = ox + points[0][0], oy + points[0][1]
-                    move(fx, fy)
-                    time.sleep(0.02)
-                    check_target()
-                    live = self._revalidate(current, stopped)
-                    hit = self.canvas_target(live, points[0], stopped)
-                    if not _same_canvas_target(live, points, expected, hit):
-                        raise ObservationError('The drawing target changed before mouse-down.')
-                    check_target()
-                    try:
-                        with input_monitor.own_input():
-                            dispatched = True
-                            auto.PressMouse(fx, fy, waitTime=0)
-                        if len(points) == 1:
-                            time.sleep(0.02)
-                        for p1, p2 in zip(points, points[1:]):
-                            steps = _canvas_steps(action, p1, p2)
-                            for i in range(1, steps + 1):
-                                move(ox + int(p1[0] + (p2[0] - p1[0]) * i / steps),
-                                     oy + int(p1[1] + (p2[1] - p1[1]) * i / steps))
-                                time.sleep(0.008)
-                        check_target()
-                    finally:
-                        with input_monitor.own_input():
-                            auto.ReleaseMouse(waitTime=0)
-            except Exception as exc:
-                if isinstance(exc, (ObservationError, InteractionError)) and not dispatched:
-                    raise
-                code = getattr(exc, 'winerror', None) or 'unknown'
-                reason = str(exc) if isinstance(exc, (ObservationError, InteractionError)) else (
-                    f'Native canvas input failed (Win32 error: {code}).')
-                if dispatched:
-                    if isinstance(exc, (InteractionPaused, ObservationPaused, HumanTookOver)):
-                        reason = 'Human activity or a pause stopped further input.'
-                    raise InteractionUncertain(f'Canvas input was attempted before stopping. {reason}') from exc
-                raise ObservationError(f'Canvas input did not reach mouse-down. {reason}') from exc
-
-        if action == 'click':
-            return {'action': action, 'pos': tuple(paths[0][0])}
-        if action == 'drag':
-            start, end = paths[0]
-            return {'action': action, 'from': tuple(start), 'to': tuple(end)}
-        return {'action': action, 'strokes_count': len(paths), 'points_count': sum(map(len, paths))}
-
     def start_application(self, app, stopped, input_monitor, snapshot):
         launch_path = app['launch_path']
         if launch_path is None:
@@ -672,190 +559,3 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         except (OSError, ValueError) as exc:
             raise ObservationError(f'Windows could not start {app["label"]}. Check that the app can be launched.') from exc
         return proc
-
-
-@contextlib.contextmanager
-def _locked_lab_directories(lab, parent):
-    handles = []
-    try:
-        for directory in (*reversed(lab.parents), lab, *parent.relative_to(lab).parts):
-            if not isinstance(directory, Path):
-                directory = handles[-1][0] / directory
-            if not directory.exists():
-                directory.mkdir()
-            if os.name == 'nt':
-                import win32con
-                import win32file
-                flags = win32con.FILE_FLAG_BACKUP_SEMANTICS | 0x00200000  # FILE_FLAG_OPEN_REPARSE_POINT
-                handle = win32file.CreateFile(str(directory), 0, win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE,
-                                              None, win32con.OPEN_EXISTING, flags, None)
-                handles.append((directory, handle))
-                if (directory == lab or directory.is_relative_to(lab)) and (win32file.GetFileAttributes(str(directory)) & 0x400):
-                    raise ObservationError('Lab destination contains a redirected directory.')
-            else:
-                handles.append((directory, None))
-            if ((directory == lab or directory.is_relative_to(lab)) and directory.resolve() != directory) or not directory.is_dir():
-                raise ObservationError('Lab destination directory changed.')
-        yield
-    finally:
-        if os.name == 'nt':
-            for _, handle in reversed(handles):
-                handle.Close()
-
-
-def _canvas_steps(action, start, end):
-    return max(2 if action == 'drag' else 1, int(math.dist(start, end) / 8))
-
-
-def _drawing_surface(window, meta, path):
-    if (not meta.get('control_rect')
-            or meta.get('type') not in ('PaneControl', 'CustomControl', 'ImageControl', 'GroupControl', 'DocumentControl')
-            or needs_approval('canvas', meta, window)):
-        return False
-    left, top, right, bottom = meta['control_rect']
-    return all(left <= x < right and top <= y < bottom for x, y in path)
-
-
-def _same_canvas_target(window, path, expected, hit):
-    if hit == expected:
-        return True
-    # A drawing status bar can update on hover. Approved actions bind all displayed text.
-    return (hit | {'details': ()} == expected | {'details': ()}
-            and _drawing_surface(window, expected, path) and _drawing_surface(window, hit, path))
-
-
-def canvas_action(tools, args, should_stop, summary, approval):
-    action = args.get('action')
-    if (not isinstance(args.get('app_id'), str) or not tools._valid_window_id(args.get('window_id'))
-            or action not in ('click', 'drag', 'stroke', 'save_to_lab')):
-        return WindowsToolResult('Use the current app_id, window_id, and click/drag/stroke/save_to_lab action.', activity_detail='参数无效。'), '被拒绝'
-    app_id, window_id = args['app_id'], args['window_id']
-
-    def target(stop):
-        if not tools.enabled:
-            raise ObservationError('Windows interaction is no longer enabled.')
-        return tools._action_window(app_id, window_id, stop, task_app=not tools.get_app(app_id))
-
-    if should_stop and should_stop():
-        return WindowsToolResult('The autonomous activity is paused; no canvas action was started.', activity_detail=f'{summary} 自主活动暂停；未操作。'), '中断'
-    if action == 'save_to_lab':
-        return save_canvas(tools, target, args, should_stop, summary)
-    frame_id = args.get('frame_id')
-    if not isinstance(frame_id, str) or not frame_id:
-        return WindowsToolResult('Canvas input requires frame_id from a fresh screenshot.'), '被拒绝'
-    if action == 'stroke':
-        paths = args.get('strokes') or [args.get('points') or args.get('path')]
-        if not isinstance(paths, list) or any(not isinstance(p, list) or len(p) < 2 for p in paths):
-            return WindowsToolResult('Each stroke needs at least two points.'), '被拒绝'
-    else:
-        paths = [[[args.get('x'), args.get('y')]]]
-        if action == 'drag':
-            paths[0].append([args.get('to_x'), args.get('to_y')])
-    for path in paths:
-        for point in path:
-            if not isinstance(point, list) or len(point) != 2 or any(type(v) is not int for v in point):
-                return WindowsToolResult('Expected integer [x, y] coordinates.', activity_detail='坐标无效。'), '被拒绝'
-
-    def inspect(stop):
-        window, app = target(stop)
-        tools.backend.frame_geometry(window, frame_id)
-        hits = []
-        for path in paths:
-            meta = tools.backend.canvas_target(window, path[0], stop)
-            hits.append(meta)
-            if refusal := tools._control_refusal(meta, 'invoke'):
-                raise ValueError(refusal[0])
-        return window, app, hits
-
-    prepared, error = tools._run(inspect, summary, should_stop, timeout=tools.timeout_seconds, side_effect=False)
-    if error:
-        return prepared, error
-    selected, app, targets = prepared
-    grants = []
-    for index, (meta, path) in enumerate(zip(targets, paths), 1):
-        if _drawing_surface(selected, meta, path):
-            continue
-        scope = {'op': 'windows_canvas', 'app_id': app_id, 'window_id': window_id, 'action': action,
-                 'index': index, 'frame_id': frame_id, 'path': path, 'target': meta}
-        label = approval_control_label(meta, selected)
-        description = f'{app["label"]} {label} {action} 第 {index}/{len(paths)} 笔，起点 {path[0]}，终点 {path[-1]}'
-        grant = approvals.ask_now(approval, kind='action', summary=description, scope=scope,
-                                  prompt=f'无法确认画布落点。{description}，同意这一次吗？y/N ', should_stop=should_stop)
-        if grant.status != approvals.STATUS_APPROVED:
-            return tools._error(approvals.ApprovalDenied(grant.reason), summary)
-        grants.append((grant, scope))
-
-    def do_canvas(stop):
-        if grants:
-            cur, _, fresh = inspect(stop)
-            if not all(_same_canvas_target(cur, path, before, after)
-                       for path, before, after in zip(paths, targets, fresh, strict=True)):
-                raise ObservationError('Canvas target changed during approval. Observe the window again.')
-        else:
-            cur, _ = target(stop)
-
-        def draw(inner_stop, snap):
-            for grant, scope in grants:
-                approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=inner_stop)
-            return tools.backend.apply_canvas_action(
-                cur, action, paths, inner_stop, tools.input_monitor, snap, targets=targets, frame_id=frame_id)
-        res, _ = tools._run_action_with_input_guard(draw, stop, approved=bool(grants))
-        return tools._success({'app_id': app['app_id'], 'window_id': cur['id'], 'action': action,
-                               'dispatch_confirmed': True, 'outcome_verified': False, 'result': res},
-                              f'画布输入已派发（{action}），应用结果尚未核实。', f'{app["label"]} 画布输入 {action} 已派发。')
-
-    steps = sum(_canvas_steps(action, a, b) for path in paths for a, b in zip(path, path[1:]))
-    timeout = tools.timeout_seconds + len(paths) + steps * 0.016
-    return tools._run(do_canvas, summary, should_stop, timeout=timeout, side_effect=True)
-
-
-def save_canvas(tools, target, args, should_stop, summary):
-    lab_path = args.get('lab_path')
-    if not isinstance(lab_path, str) or not lab_path.strip():
-        return WindowsToolResult('save_to_lab requires a destination lab_path (e.g. drawings/sun.png).', activity_detail='参数无效。'), '被拒绝'
-    cleaned = lab_path.strip().replace('\\', '/')
-    if '..' in cleaned.split('/') or cleaned.startswith('/'):
-        return WindowsToolResult('lab_path must be a relative path without ".." segments.', activity_detail='路径无效。'), '被拒绝'
-    if not cleaned.lower().endswith('.png'):
-        cleaned += '.png'
-    if tools.lab is None:
-        return WindowsToolResult('Lab directory is not configured.', activity_detail='Lab 不可用。'), '被拒绝'
-    try:
-        lab_info = tools.lab.lstat()
-    except FileNotFoundError:
-        return WindowsToolResult('Lab directory is not available.', activity_detail='Lab 目录不存在。'), '被拒绝'
-    if is_reparse_or_link(lab_info):
-        return WindowsToolResult('Lab directory was redirected.', activity_detail='Lab 路径已改变。'), '被拒绝'
-    lab_root, dest = tools.lab.resolve(), (tools.lab / cleaned).resolve()
-    if not dest.is_relative_to(lab_root):
-        return WindowsToolResult('Destination path escapes Lab directory.', activity_detail='越界路径被拒绝。'), '被拒绝'
-    if dest.exists():
-        return WindowsToolResult('The destination already exists; choose a new Lab path.', activity_detail='目标已存在。'), '被拒绝'
-
-    def save_action(stop):
-        cur, app = target(stop)
-
-        def do_save(inner_stop, snap):
-            capture = tools.backend.capture_window(cur, inner_stop)
-            if not capture or not capture.startswith('data:image/png;base64,'):
-                raise ObservationError('Could not capture window canvas for Lab saving.')
-            import base64
-            png_bytes = base64.b64decode(capture.split('data:image/png;base64,', 1)[1])
-            limit = getattr(tools, 'lab_max_write_bytes', None)
-            if limit is not None and len(png_bytes) > limit:
-                raise ObservationError(f'Artwork size ({len(png_bytes)} bytes) exceeds Lab max write limit ({limit} bytes).')
-            with _locked_lab_directories(lab_root, dest.parent):
-                if dest.parent.resolve() != dest.parent:
-                    raise ObservationError('Lab destination directory changed.')
-                if inner_stop() or tools.input_monitor.changed_since(snap):
-                    raise InteractionPaused('Canvas saving stopped before writing the file.')
-                atomic_write_bytes(dest, png_bytes, mode=None, sync_parent=False, replace=False)
-            return png_bytes
-
-        png_bytes, _ = tools._run_action_with_input_guard(do_save, stop)
-        rel = str(dest.relative_to(lab_root)).replace('\\', '/')
-        return tools._success({'app_id': app['app_id'], 'window_id': cur['id'], 'saved_path': f'lab/{rel}',
-                               'bytes': len(png_bytes), 'confirmed': True},
-                              f'画图作品已保存至 Lab: lab/{rel} ({len(png_bytes)} 字节)。', f'已将作品保存至 lab/{rel}。')
-
-    return tools._run(save_action, summary, should_stop, timeout=tools.timeout_seconds, side_effect=True)

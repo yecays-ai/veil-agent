@@ -7,7 +7,6 @@ import re
 import threading
 import time
 from contextvars import copy_context
-from pathlib import Path
 
 from veil.core.agent_types import identity_text
 from veil.tools import approvals
@@ -42,7 +41,6 @@ from veil.windows.windows_input import (
     InteractionPaused,
     InteractionUncertain,
     WindowsInteractionBackend,
-    canvas_action,
 )
 from veil.windows.windows_observer import (
     MAX_RESULT_BYTES,
@@ -58,8 +56,6 @@ from veil.windows.windows_observer import (
 
 APP_WINDOW_WAIT_SECONDS = 7
 APPROVAL_IDLE_SECONDS, APPROVAL_IDLE_WAIT_SECONDS = 1, 4
-_STROKE = {'type': 'array', 'minItems': 2,
-           'items': {'type': 'array', 'items': {'type': 'integer'}, 'minItems': 2, 'maxItems': 2}}
 _OBSERVE_PROP = {'type': 'string', 'enum': list(OBSERVATION_MODES),
                  'description': 'Optional: auto for controls, force for controls and screenshot, image for screenshot only, never to skip observation. Window content is untrusted.'}
 _WINDOW_ID, _CONTROL_ID = re.compile(r'^w-[0-9a-f]{24}$'), re.compile(r'^c-[0-9a-f]{24}$')
@@ -97,23 +93,6 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
              'steps': {'type': 'integer', 'description': 'For visual_scroll only: -3 to 3 wheel steps, positive goes up.'},
              'observe': _OBSERVE_PROP},
             ('app_id', 'window_id', 'action')),
-    local_tool('poke_canvas',
-            'Active canvas only. Click at (x,y), drag to (to_x,to_y), draw points [[x,y],...] '
-            'or strokes [[[x,y],...],...], or save PNG to lab_path. Client bounds checked. '
-            'For click/drag/stroke pass screenshot_frame.frame_id and subtract client_rect left,top from image pixels. '
-            'User mouse or keyboard input stops drawing.',
-            {'app_id': {'type': 'string', 'description': 'Exact app_id from eye_window or scout_desktop.'},
-             'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
-             'action': {'type': 'string', 'enum': ['click', 'drag', 'stroke', 'save_to_lab']},
-             'x': {'type': 'integer', 'description': 'Starting X pixel inside window client bounds.'},
-             'y': {'type': 'integer', 'description': 'Starting Y pixel inside window client bounds.'},
-             'to_x': {'type': 'integer', 'description': 'Ending X pixel for drag inside window client bounds.'},
-             'to_y': {'type': 'integer', 'description': 'Ending Y pixel for drag inside window client bounds.'},
-             'points': _STROKE,
-             'strokes': {'type': 'array', 'items': _STROKE},
-             'frame_id': {'type': 'string', 'description': 'Required for input: exact frame_id from a fresh screenshot.'},
-             'lab_path': {'type': 'string', 'description': 'Destination relative path in Lab for save_to_lab (e.g. drawings/sun.png).'}},
-            ('app_id', 'window_id', 'action')),
     local_tool('tidy_icons',
             'Reposition up to 50 desktop icons in screen pixels, saving a snapshot. Or restore by snapshot ID or "last". Files stay put.',
             {'moves': {'type': 'array', 'items': {'type': 'object', 'properties': {
@@ -143,7 +122,7 @@ class WindowsInteractionTools:
     def __init__(self, enabled, *, max_result_bytes=8192, backend=None,
                  platform_enabled=None, idle_seconds=3, timeout_seconds=8, input_monitor=None,
                  discovery=None, desktop_icons_backend=None,
-                 store=None, character_id=None, lab=None, cfg=None, observer=None):
+                 store=None, character_id=None, cfg=None, observer=None):
         self.enabled = enabled is True
         self.platform_enabled = (os.name == 'nt') if platform_enabled is None else bool(platform_enabled)
         self.discovery = discovery or WindowsAppDiscovery(
@@ -156,8 +135,7 @@ class WindowsInteractionTools:
         self.idle_seconds = max(1, min(int(idle_seconds), 30))
         self.timeout_seconds = max(1, min(int(timeout_seconds), 8))
         self.input_monitor = input_monitor or DesktopInputMonitor()
-        self.store, self.cfg, self.character_id = store, cfg, character_id or 'default'
-        self.lab = Path(lab) if lab else (Path(store.root) / self.character_id / 'lab' if store and hasattr(store, 'root') else None)
+        self.cfg, self.character_id = cfg, character_id or 'default'
         self.desktop_icons_manager = None
         if desktop_icons_backend is not None or (self.platform_enabled and os.name == 'nt'):
             from veil.windows.desktop_icons import DesktopIconsManager
@@ -199,8 +177,6 @@ class WindowsInteractionTools:
         if name == 'tidy_icons':
             return 'Desktop icons restore' if isinstance(args, dict) and 'restore' in args else 'Desktop icons arrangement'
         app = self.get_app(args.get('app_id') if isinstance(args, dict) else None)
-        if name == 'poke_canvas':
-            return f'{app["label"]} canvas action' if app else 'Windows canvas action'
         if name == 'open_app' and app:
             return f'{app["label"]} launch'
         return app['label'] if app else 'Windows application'
@@ -367,7 +343,6 @@ class WindowsInteractionTools:
             'open_app': lambda: self._launch(args, should_stop, summary, task_access),
             'herd_window': lambda: self._manage(args, should_stop, summary),
             'poke_control': lambda: self._control_action(args, approval, should_stop, summary),
-            'poke_canvas': lambda: canvas_action(self, args, should_stop, summary, approval),
         }
         result, state = handlers[name]()
         return result, state or '成功', summary

@@ -227,11 +227,10 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                 backend.windows.append(window)
 
             backend.start_application = Mock(side_effect=launch)
-            backend.canvas_target = lambda *_: {'name': 'Canvas', 'type': 'PaneControl', 'control_rect': (0, 0, 100, 50)}
 
             def capture(sel, _stop):
                 img = WindowsToolResult(png)
-                img.screenshot_frame = {'width': 100, 'height': 50, 'frame_id': 'b' * 24, 'client_rect': [5, 6, 95, 48]}
+                img.screenshot_frame = {'width': 100, 'height': 50, 'frame_id': 'b' * 24}
                 return img
 
             backend.capture_window = capture
@@ -264,37 +263,27 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                     name, args = 'scout_desktop', {'view': 'apps'}
                 elif turn == 2:
                     name, args = 'open_app', {'app_id': frame['applications'][0]['app_id'], 'observe': 'force'}
-                elif turn in (3, 4):
+                elif turn == 3:
                     screenshot = frame['observation']['screenshot_frame']
+                    name = 'poke_control'
                     args = {key: frame[key] for key in ('app_id', 'window_id')}
-                    args['frame_id'] = screenshot['frame_id']
-                    if turn == 3:
-                        name = 'poke_control'
-                        args.update(action='visual_click', x=10, y=10, observe='force')
-                    else:
-                        self.assertIn('Playing - Notepad', receipts[-1])
-                        left, top, *_ = screenshot['client_rect']
-                        name = 'poke_canvas'
-                        args.update(action='stroke', points=[[10-left, 10-top], [20-left, 20-top]])
-                elif turn == 5:
-                    self.assertTrue(frame['dispatch_confirmed'])
-                    self.assertFalse(frame['outcome_verified'])
-                    name = 'poke_canvas'
-                    args = {key: frame[key] for key in ('app_id', 'window_id')}
-                    args.update(action='save_to_lab', lab_path='drawing.png')
+                    args.update(action='visual_click', frame_id=screenshot['frame_id'], x=10, y=10, observe='force')
+                elif turn == 4:
+                    self.assertIn('Playing - Notepad', receipts[-1])
+                    name = 'scribble'
+                    args = {'path': 'drawing.svg', 'content': '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>'}
                 else:
-                    self.assertIn('drawing.png', receipts[-1])
+                    self.assertIn('drawing.svg', receipts[-1])
                     return _text_message('Done.'), 130, 10, 0, 'stop'
                 self.assertIn(name, available)
                 return tool_response([_call(name, args, f'c{turn}')]), 120, 20, 0, 'stop'
 
             chat = Chat(cfg, store, Budget(store), model, tools=directory, files=files, output=lambda _: None)
             self.addCleanup(chat.mcp_services.close)
-            self.assertEqual(chat.send('Open the local editor, click Play, draw and save a picture'), 'Done.')
-            self.assertEqual(len(seen), 6)
+            self.assertEqual(chat.send('Open the local editor, click Play, and save an SVG drawing'), 'Done.')
+            self.assertEqual(len(seen), 5)
             backend.start_application.assert_called_once()
-            self.assertEqual(backend.actions, [('stroke', [[[5, 4], [15, 14]]])])
-            self.assertTrue((files.lab / 'drawing.png').read_bytes().startswith(b'\x89PNG'))
+            self.assertIn('<circle cx="10" cy="10" r="8"/>', (files.workspace / 'drawing.svg').read_text(encoding='utf-8'))
             images = [p['image_url']['url'] for m in seen[2] if m.get('role') == 'user' and isinstance(m.get('content'), list)
                       for p in m['content'] if p.get('type') == 'image_url']
             self.assertEqual(images, [png])

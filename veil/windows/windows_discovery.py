@@ -428,7 +428,7 @@ def is_unsafe_text_input(metadata: Dict[str, Any]) -> bool:
 
 
 def needs_approval(action, meta, window):
-    if action not in _RISKY_ACTIONS and action != 'canvas':
+    if action not in _RISKY_ACTIONS:
         return False
     name = (meta.get('name') or '').strip()
     if action == 'invoke' and re.fullmatch(r'(?:取消|cancel)(?:\s*\(&?[a-z]\))?', name, re.I):
@@ -441,9 +441,7 @@ def needs_approval(action, meta, window):
     if confirmation:
         return is_ambiguous_confirmation(meta, window) or any(
             ACTION_CONTEXT_PATTERN.search(label) or _RISKY_CONTROL.search(label) for label in context)
-    return action == 'canvas' and any(
-        ACTION_CONTEXT_PATTERN.search(label) or _RISKY_CONTROL.search(label)
-        for label in (*meta.get('ancestor_labels', ()), window.get('title') or ''))
+    return False
 
 
 def approval_control_label(meta, window):
