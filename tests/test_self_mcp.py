@@ -1,20 +1,19 @@
 """Offline model, real owner chat turn, shell, role files and stdio."""
-from tests.chat_fixture import _call, _text_message, tool_response
-from tests.file_tool_fixture import file_tool_options
 import os
-from pathlib import Path
 import re
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
 
+from tests.chat_fixture import _call, _text_message, tool_response
+from tests.file_tool_fixture import file_tool_options
 from tests.test_subagents import _make_role, _process_exited, _wait
 from veil.core.budget import Budget
 from veil.core.veil_agent import Chat
 from veil.integrations.mcp_services import MCPServices
 from veil.system.backup_restore import create_backup, restore_backup
 from veil.tools.tools_agent import FilesystemTools
-
 
 SOURCE = '''import os, sys
 from mcp.server.fastmcp import FastMCP
@@ -251,9 +250,10 @@ class LocalMCPTest(unittest.TestCase):
 
     def test_failed_install_conflict_retry_disable_and_remove_keep_existing_worker(self):
         import sys
+        from threading import Event
+
         from veil.integrations.mcp_local import change_local
         from veil.integrations.mcp_services import MCPConfigError
-        from threading import Event
 
         manager = MCPServices(self.path, host_execution_allowed=lambda: True)
         self.addCleanup(manager.close)
@@ -324,6 +324,7 @@ class LocalMCPTest(unittest.TestCase):
 
     def check_pending_install(self, action):
         from threading import Event, Thread
+
         from veil.integrations.mcp_local import change_local
         from veil.integrations.mcp_services import MCPConfigError
 
@@ -373,6 +374,7 @@ class LocalMCPTest(unittest.TestCase):
     def test_no_launch_while_old_process_retires_or_service_limit_is_exceeded(self):
         from threading import Event
         from unittest.mock import patch
+
         from veil.integrations.mcp_local import change_local
         from veil.integrations.mcp_services import MCPConfigError
 
@@ -439,6 +441,7 @@ class LocalMCPTest(unittest.TestCase):
 
     def test_local_timeout_and_stop_preserve_unknown_after_side_effect(self):
         from unittest.mock import patch
+
         from veil.chat.tool_dispatch import invoke_mcp
         from veil.integrations.mcp_local import change_local
 

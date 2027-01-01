@@ -138,9 +138,7 @@ enabled = true
 enabled = true
 
 [windows_interaction]
-# Ticket 112: application paths and process identities are maintained in windows-apps.toml.
 enabled = true
-apps_file = "windows-apps.toml"
 # A short idle window keeps the prompt's own final keystroke from blocking a requested action.
 idle_seconds = 3
 

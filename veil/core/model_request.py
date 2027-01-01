@@ -3,7 +3,7 @@ from dataclasses import replace
 from decimal import Decimal
 
 from veil.chat.attachment_utils import outbound_voice_receipts, project_media
-from veil.core.agent_types import BudgetExceeded
+from veil.core.agent_types import CHAT_MODEL_SLOT, BudgetExceeded
 from veil.core.facts import minimum_output_tokens
 from veil.core.model_settings import request_output_capacity
 
@@ -75,7 +75,7 @@ def fit_attempt_output(chat, cfg, role, model_messages, tools, *, tool_turn, res
     ceiling = ceiling or cfg.max_output_tokens
     notices = getattr(chat, 'user_notices', None)
     wake_room = remaining_wake_budget(chat) if role == 'autonomy' and (tools is not None or chat.turn.closing_wake) else None
-    has_bg = role == 'peter' and any(manager and manager.active_count() for manager in (
+    has_bg = role == CHAT_MODEL_SLOT and any(manager and manager.active_count() for manager in (
         getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None)))
     tokens, input_tokens = chat.budget.fit_request(
         cfg, ceiling, messages=model_messages, tools=tools, reserved=reserved or Decimal(0), remaining_cny=wake_room,

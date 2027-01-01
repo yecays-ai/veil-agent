@@ -1,19 +1,19 @@
 """Ticket 430 / P1: Brain retrieval over a fictional brain.db. No model, no network."""
-from contextlib import closing
-from decimal import Decimal
 import sqlite3
 import struct
 import tempfile
 import unittest
+from contextlib import closing
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from embedding_fixture import embedding_client
+
 from veil.brain.recall import brain_retrieval
-from veil.brain.storage import brain_writer
-from veil.brain.storage import veil_brain
 from veil.brain.recall.recall_lifecycle import RecallLifecycle
+from veil.brain.storage import brain_writer, veil_brain
 from veil.core.budget import Budget
 from veil.system.ledger_recovery import Store
 

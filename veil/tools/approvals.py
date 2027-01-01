@@ -1,13 +1,19 @@
 """Unified approval request, grant, expiry, revocation, and single-entry consumption rules (B5-1)."""
+import json
+import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-import json
 from pathlib import Path
-import threading
-import uuid
 
-from veil.core.agent_types import NOT_ASKED, NOT_ASKED_TEXT, UserError, identity_text, not_asked
+from veil.core.agent_types import (
+    NOT_ASKED,
+    NOT_ASKED_TEXT,
+    UserError,
+    identity_text,
+    not_asked,
+)
 from veil.core.budget import MAX_RUN_BUDGET_REQUEST
 from veil.paths import atomic_write_bytes
 from veil.tools.host_turn import current_execution_task

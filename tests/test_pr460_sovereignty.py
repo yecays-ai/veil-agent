@@ -5,9 +5,9 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from tests.test_learned_context import add_note, replace_note
 from veil.brain.learned_context import LearnedContext
 from veil.chat.tool_dispatch import execute_profile_tool
-from tests.test_learned_context import add_note, replace_note
 
 
 class SovereigntyTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class SovereigntyTests(unittest.TestCase):
                 if section == 'ongoing':
                     result = self.profile.invoke('ongoing', {'action': 'add', 'text': wrong})
                 else:
-                    result = self.profile.invoke('jot_about_lan', {'section': section, 'ops': [
+                    result = self.profile.invoke('profile_edit', {'section': section, 'ops': [
                         {'op': 'add', 'text': wrong},
                     ]})
                 self.assertEqual(result[1], '被拒绝')
@@ -58,7 +58,7 @@ class SovereigntyTests(unittest.TestCase):
             self.profile.save_relationship([{'id': 'r', 'text': updated, 'status': 'confirmed'}])
 
         with patch('veil.chat.tool_dispatch.approvals.authorize_now', side_effect=concurrent_save) as ask:
-            text, state, _ = execute_profile_tool(chat, 'jot_about_lan', args, autonomy=False, request_id='r1', tool_call_id='c1')
+            text, state, _ = execute_profile_tool(chat, 'profile_edit', args, autonomy=False, request_id='r1', tool_call_id='c1')
         ask.assert_called_once()
         self.assertEqual('被拒绝', state)
         self.assertIn('changed after you read it', text)
@@ -82,7 +82,7 @@ class SovereigntyTests(unittest.TestCase):
             ])
             self.profile.save_relationship([])
         new_instance = LearnedContext(Path(self.tmp.name), 'test', {'file': 'learned.json'})
-        result = new_instance.invoke('jot_about_lan', {'section': 'relationship', 'ops': [
+        result = new_instance.invoke('profile_edit', {'section': 'relationship', 'ops': [
             {'op': 'add', 'text': first},
         ]})
         self.assertEqual(result[1], '被拒绝')

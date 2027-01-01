@@ -12,26 +12,56 @@ from functools import partial
 from pathlib import Path, PureWindowsPath
 
 from veil.brain.memory_tool_protocol import NATIVE_TOOLS
-from veil.core.agent_types import identity_text, UserError
-from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link, lab_name_problem, path_key
-from veil.tools import approvals, tool_failures
-from veil.tools.tool_access import ToolBinding, ToolDirectory, local_tool, tool_policy
-from veil.core.capability_state import capability_transaction, save_capabilities, record_update
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
+from veil.core.agent_types import UserError, identity_text
+from veil.core.capability_state import (
+    capability_transaction,
+    record_update,
+    save_capabilities,
+)
 from veil.integrations.web_tools import WEB_TOOL_NAMES
-from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS, invoke_run_command
-from veil.tools.host_turn import SUBAGENT_RESULT_BYTES, current_subagent_id
+from veil.paths import (
+    atomic_write_bytes,
+    file_identity,
+    is_reparse_or_link,
+    lab_name_problem,
+    path_key,
+)
+from veil.tools import approvals, tool_failures
+from veil.tools.host_execution import (
+    HOST_COMMAND_TOOL_NAME,
+    HOST_TOOL_SCHEMAS,
+    invoke_run_command,
+)
 from veil.tools.host_files import (
-    GIFT_PREFIXES, HOST_FILE_TOOL_NAMES, WRITE_OPERATIONS, workspace_relative_path,
-    file_tool_for_role, host_file_operation, invoke_host_file_tool, keep_previous_version, resolve_host_path,
-    _ScanStopped, listing_page, read_text_page, windows_path, write_workspace_bytes,
+    GIFT_PREFIXES,
+    HOST_FILE_TOOL_NAMES,
+    WRITE_OPERATIONS,
+    _ScanStopped,
+    file_tool_for_role,
+    host_file_operation,
+    invoke_host_file_tool,
+    keep_previous_version,
+    listing_page,
+    read_text_page,
+    resolve_host_path,
+    windows_path,
+    workspace_relative_path,
+    write_workspace_bytes,
+)
+from veil.tools.host_turn import SUBAGENT_RESULT_BYTES, current_subagent_id
+from veil.tools.tool_access import ToolBinding, ToolDirectory, local_tool, tool_policy
+from veil.tools.windows_file_scope import WindowsFileScope
+from veil.windows.screen_pop import (
+    SCREEN_POP_TOOL,
+    normalize_screen_pop_args,
+    screen_state,
+)
+from veil.windows.windows_interaction import (
+    WindowsInteractionBackend,
+    WindowsInteractionTools,
 )
 from veil.windows.windows_observer import WindowsObservationTools
-from veil.windows.windows_interaction import (
-    WindowsInteractionBackend, WindowsInteractionTools, load_application_allowlist,
-)
-from veil.windows.screen_pop import SCREEN_POP_TOOL, normalize_screen_pop_args, screen_state
-from veil.tools.windows_file_scope import WindowsFileScope
 
 VERSION = 1
 _SCREEN_POP_ERRORS = {
@@ -154,21 +184,15 @@ def open_tool_services(stack, files, native, web_factory, jobs, *, budget=None):
     cfg, store, root = files.cfg, files.store, files.root
     settings = cfg.tools or {}
     interaction_settings = getattr(cfg, 'windows_interaction', None) or {}
-    applications, notices = {}, []
-    if os.name == 'nt' and interaction_settings.get('enabled') is True:
-        try:
-            applications = load_application_allowlist(root, cfg.id, interaction_settings)
-        except (OSError, ValueError, TypeError):
-            notices.append('Windows 界面交互白名单无效；启动、窗口动作与 UIA 工具已关闭。')
+    notices = []
     backend = WindowsInteractionBackend()
     max_bytes = settings.get('max_result_bytes', 8192)
     windows = WindowsObservationTools((getattr(cfg, 'windows_observation', None) or {}).get('enabled', False),
                                      max_bytes, backend=backend)
     interaction = WindowsInteractionTools(
-        interaction_settings.get('enabled', False), applications, max_result_bytes=max_bytes,
+        interaction_settings.get('enabled', False), max_result_bytes=max_bytes,
         backend=backend, platform_enabled=os.name == 'nt', idle_seconds=interaction_settings.get('idle_seconds', 3),
-        store=store, character_id=cfg.id, cfg=cfg, lab=files.lab, observer=windows,
-        approved_apps_path=store.root / cfg.id / 'windows-approved-apps.json')
+        store=store, character_id=cfg.id, cfg=cfg, lab=files.lab, observer=windows)
     if files.lab:
         interaction.lab_max_write_bytes = files.lab_max_write_bytes
     windows.application_id_for, windows.candidate_for_window = interaction.application_id_for, interaction.candidate_for_window
@@ -362,7 +386,7 @@ class FilesystemTools:
                 save_capabilities(self.cap_path, row)
         except Exception:
             self.enabled = False
-            raise UserError('能力清单无法读取或保存，文件工具已停止；请保留 data 文件夹。')
+            raise UserError('能力清单无法读取或保存，文件工具已停止；请保留 data 文件夹。') from None
 
     def invoke(self, name, args, approval=input, *, should_stop=None, owner_host_turn=False):
         if tool_policy(name) == 'deny' or name not in {t.name for t in self.tools}:

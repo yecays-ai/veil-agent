@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
-
+# Persisted model slot shared by every character, independent of character identity.
+CHAT_MODEL_SLOT = 'peter'
 AUTONOMY_WAKE = object()
 GLANCE_WAKE = object()
 

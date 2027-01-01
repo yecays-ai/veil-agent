@@ -1,12 +1,11 @@
 """Coalesce saved setting facts and deliver system-originated turns."""
-from veil.tools.user_notices import scoped_budget_receipt
 import logging
 from decimal import Decimal
 
-
 from veil.autonomy import phone_push
-from veil.core.agent_types import identity_text, user_name, UserError, format_cny
+from veil.core.agent_types import UserError, format_cny, identity_text, user_name
 from veil.tools.pending_approvals import is_screen_share
+from veil.tools.user_notices import scoped_budget_receipt
 
 
 def notify_user_action(hub, text):

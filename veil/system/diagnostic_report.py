@@ -1,12 +1,12 @@
 """Text projection of diagnostic facts for the clipboard and offline CLI."""
-from datetime import datetime
-from itertools import islice
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import time
+from datetime import datetime
+from itertools import islice
+from pathlib import Path
 
 from veil.brain.content_safety import redact_text
 from veil.core.facts import UNCONFIRMED_STATES

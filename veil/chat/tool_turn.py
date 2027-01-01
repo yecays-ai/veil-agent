@@ -501,8 +501,8 @@ class ToolTurn:
         from veil.brain.memory_tool_protocol import turn_provenance
         from veil.brain.storage.brain_authority import dream_writes
         writes = {} if self.turn.dream and attempt.name in ('hold', 'trace_mem') else None
-        prov = self._live_memory_provenance() if attempt.name in ('hold', 'trace_mem', 'profile_sheet', 'jot_about_lan', 'ongoing') else None
-        if sheet or attempt.name in ('jot_about_lan', 'ongoing'):
+        prov = self._live_memory_provenance() if attempt.name in ('hold', 'trace_mem', 'profile_sheet', 'profile_edit', 'ongoing') else None
+        if sheet or attempt.name in ('profile_edit', 'ongoing'):
             prov = {**(prov or {}), 'profile_versions': revisions if sheet else self.profile_versions}
         if prov is not None:
             prov['chat_versions'] = self.chat_versions
@@ -596,7 +596,7 @@ class ToolTurn:
 
     def _record_dream_change(self, attempt, execution):
         name, args = attempt.name, attempt.args if isinstance(attempt.args, dict) else {}
-        if name not in ('hold', 'trace_mem', 'jot_about_lan', 'ongoing', 'thought'):
+        if name not in ('hold', 'trace_mem', 'profile_edit', 'ongoing', 'thought'):
             return
         if name in ('ongoing', 'thought') and args.get('action') in ('list', 'list_closed', 'detail'):
             return

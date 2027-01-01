@@ -1,17 +1,17 @@
 """Leaf helpers shared by brain, chat, tools and autonomy: request size, usage parsing, stable hashes, activity summaries."""
-from collections import Counter
-from dataclasses import dataclass
-from datetime import datetime
 import hashlib
 import json
 import math
 import re
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime
 from urllib.parse import urlsplit
 
 from veil.brain.content_safety import contains_secret
 from veil.core.agent_types import UserError
 from veil.core.chatgpt_plan import PLAN_PROTOCOL
-from veil.tools.recorded_tools import recorded_tool_name, recorded_target
+from veil.tools.recorded_tools import recorded_target, recorded_tool_name
 
 MESSAGE_FRAMING_BYTES = 16
 DEFAULT_IMAGE_TOKENS = 4096

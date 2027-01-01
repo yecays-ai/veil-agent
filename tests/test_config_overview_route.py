@@ -1,5 +1,6 @@
 import json
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import parse_qs, urlparse
+
 """The configuration view is role-bound and never changes settings."""
 from types import SimpleNamespace
 from unittest import TestCase

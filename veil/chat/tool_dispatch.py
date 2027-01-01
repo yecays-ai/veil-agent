@@ -11,7 +11,13 @@ from veil.chat import bubbles, followups, message_actions, reply_text
 from veil.chat import tool_schemas as chat_tools
 from veil.chat.message_actions import RecallRejected
 from veil.chat.turn import turn_approval
-from veil.core.agent_types import ToolRejected, UserError, _ToolExecution, now
+from veil.core.agent_types import (
+    CHAT_MODEL_SLOT,
+    ToolRejected,
+    UserError,
+    _ToolExecution,
+    now,
+)
 from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil.core.model_settings import request_output_capacity
 from veil.integrations.mcp_local import change_local
@@ -63,18 +69,12 @@ def local_mcp_tool(chat, arguments, autonomy):
         return 'Local MCP file operation failed.', '出错', 'mcp_local'
 
 
-def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy, *, expected_read_only=False):
-    if not (chat.cfg.tools or {}).get('enabled', True):
-        return 'MCP tools are unavailable for this role.', '被拒绝', name
-    if name == 'mcp__printer__preview_image':
-        try:
-            args = preview_args(args, chat.attachment_reader)
-        except ValueError as exc:
-            return str(exc), '被拒绝', name
+def _tool_approval(chat, name, autonomy):
     approval, should_stop = turn_approval(chat, autonomy), _stop_check(chat, autonomy)
     bg = chat.bg if autonomy else None
     if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
-            and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge') and not chat.turn.dream):
+            and not chat.turn.dream and (name in ('poke_control', 'poke_canvas') or (name.startswith('mcp__')
+            and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge')))):
         wake_stop = should_stop
         def should_stop():
             return chat.bg is not bg or wake_stop()
@@ -87,6 +87,19 @@ def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy, *, expected
             return False
         def approval(prompt):
             return runner.hub.approval(prompt, should_stop=stop_waiting)
+    return approval, should_stop
+
+
+def invoke_mcp(chat, name, args, request_id, tool_call_id, autonomy, *, expected_read_only=False):
+    if not (chat.cfg.tools or {}).get('enabled', True):
+        return 'MCP tools are unavailable for this role.', '被拒绝', name
+    if name == 'mcp__printer__preview_image':
+        try:
+            args = preview_args(args, chat.attachment_reader)
+        except ValueError as exc:
+            return str(exc), '被拒绝', name
+    approval, should_stop = _tool_approval(chat, name, autonomy)
+    bg = chat.bg if autonomy else None
     ctx = getattr(type(chat.mcp_services), 'tool_context', None)
     with (ctx(chat.mcp_services, name, request_id, tool_call_id, bg.run_id if bg else None) if callable(ctx) else nullcontext()):
         return chat.mcp_services.invoke(
@@ -234,7 +247,7 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
     if name == 'dig_back':
         from veil.chat.chat_search import query_chat_history
         return (*query_chat_history(chat, args, wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
-    if chat.profile and name in ('profile_sheet', 'jot_about_lan', 'ongoing'):
+    if chat.profile and name in ('profile_sheet', 'profile_edit', 'ongoing'):
         return execute_profile_tool(chat, name, args, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
     if name == 'life_record':
         if (args.get('kind') == 'care' and args.get('action') != 'list'
@@ -263,15 +276,15 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
         'expand_capability': lambda: chat_tools.expand_capability(chat, args),
         'mcp_status': lambda: chat.mcp_services.status_tool(
             args, host_task=chat.host_turn.host_access(), should_stop=_stop_check(chat, autonomy),
-            can_request=any(s['function']['name'] == 'beg_lan' for s in offered)),
+            can_request=any(s['function']['name'] == 'request_approval' for s in offered)),
         'mcp_local': lambda: local_mcp_tool(chat, args, autonomy),
         'swap_brain': lambda: chat.model_router.invoke_tool(
             chat.cfg, chat.budget, chat.model, args,
-            role='glance' if (chat.bg and chat.bg.is_glance) else 'autonomy' if autonomy else 'peter',
+            role='glance' if (chat.bg and chat.bg.is_glance) else 'autonomy' if autonomy else CHAT_MODEL_SLOT,
             messages=messages, tools=offered, autonomy=chat.turn.autonomy, actual_model=chat.turn.actual_model,
             find_paused_task=chat.paused_tasks.find, hold=chat.turn.next_reservation),
         'my_log': lambda: read_activity(chat, args),
-        'beg_lan': lambda: approval_requests.request(chat, args),
+        'request_approval': lambda: approval_requests.request(chat, args),
         'thought': lambda: reply_text.manage_thought(chat, args),
         'minime': lambda: _invoke_subagent_tool(chat, args, autonomy),
         'generate_image': lambda: _invoke_generate_image(chat, args, autonomy),
@@ -325,11 +338,12 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                     if pending_only:
                         args['_pending_ids'] = chat.turn.dream_pending.get(name, frozenset())
                 visual = name in WINDOWS_DESKTOP_TOOL_NAMES or name == 'test_drive'
-                kw = {'should_stop': _stop_check(chat, autonomy)}
+                approval, should_stop = _tool_approval(chat, name, autonomy)
+                kw = {'should_stop': should_stop}
                 if (name in ('poke_control', 'herd_window', 'open_app')
                         or (not visual and getattr(chat.files, 'host_execution_enabled', False) is True)):
                     kw['owner_host_turn'] = not autonomy and chat.host_turn.host_access()
-                result, state, summary = chat.tools.invoke(name, args, turn_approval(chat, autonomy), **kw)
+                result, state, summary = chat.tools.invoke(name, args, approval, **kw)
                 if visual:
                     activity_detail = getattr(result, 'activity_detail', None)
             else:

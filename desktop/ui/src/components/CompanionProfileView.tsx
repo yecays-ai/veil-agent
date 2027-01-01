@@ -69,7 +69,7 @@ export function LiveProfileView(props: LiveProfileProps & { member?: "user" | "c
 
   useEffect(() => {
     let alive = true;
-    api<PersonaPage>("/api/peter-page")
+    api<PersonaPage>("/api/character-page")
       .then((v) => {
         if (alive) {
           setPage(v);
@@ -97,7 +97,7 @@ export function LiveProfileView(props: LiveProfileProps & { member?: "user" | "c
     setEdit(kind);
   };
 
-  const changePage = async (body: Record<string, unknown>) => setPage(await api<PersonaPage>("/api/peter-page", body));
+  const changePage = async (body: Record<string, unknown>) => setPage(await api<PersonaPage>("/api/character-page", body));
   const updatePage = (body: Record<string, unknown>) => task.run(() => changePage(body));
 
   function save() {

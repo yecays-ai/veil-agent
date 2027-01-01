@@ -5,13 +5,22 @@ import re
 from contextvars import ContextVar
 from urllib.parse import urlsplit, urlunsplit
 
-from veil.chat.attachment_utils import CaptureToolResult, MAX_PHOTO_BYTES, read_attachment
+from veil.chat.attachment_utils import (
+    MAX_PHOTO_BYTES,
+    CaptureToolResult,
+    read_attachment,
+)
 from veil.chat.stickers import MIME_BY_SUFFIX, download_image, sniff
 from veil.core.agent_types import UserError
-from veil.tools.tool_access import local_tool
 from veil.integrations.qq_history import event_key
-from veil.integrations.qq_protocol import NullSpaceList, ProtocolError, UnknownDelivery, UnsupportedOperation, identifier
-
+from veil.integrations.qq_protocol import (
+    NullSpaceList,
+    ProtocolError,
+    UnknownDelivery,
+    UnsupportedOperation,
+    identifier,
+)
+from veil.tools.tool_access import local_tool
 
 space_request = ContextVar('qq_space_request', default=None)
 POST_TID = re.compile(r'[0-9a-fA-F]{24}')

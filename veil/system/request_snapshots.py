@@ -5,9 +5,9 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from veil.paths import atomic_write_bytes
 from veil.chat.request_context import is_private_heart
-from veil.core.agent_types import identity_text, UserError, now
+from veil.core.agent_types import UserError, identity_text, now
+from veil.paths import atomic_write_bytes
 from veil.system.diagnostics import redact_text
 from veil.tools.tool_activity import PRIVATE_BROWSER_RESULT, private_browser_tool
 

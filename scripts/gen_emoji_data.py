@@ -6,7 +6,8 @@
 Only emoji up to Emoji 15.0 are kept, because Windows' Segoe UI Emoji draws nothing newer.
 The chat window's CSP allows scripts from 'self' only, so the list ships as a local file.
 """
-import json, sys
+import json
+import sys
 
 ZH = {'smileys_emotion': '表情', 'people_body': '人物', 'animals_nature': '动物与自然', 'food_drink': '食物',
       'travel_places': '旅行与地点', 'activities': '活动', 'objects': '物品', 'symbols': '符号', 'flags': '旗帜'}
@@ -16,7 +17,8 @@ def main(source, target):
     groups = json.load(open(source, encoding='utf-8'))
     out = []
     for group in groups:
-        if group['slug'] not in ZH: continue
+        if group['slug'] not in ZH:
+            continue
         items = [[e['emoji'], e['name']] for e in group['emojis'] if float(e['emoji_version']) <= MAX_VERSION]
         out.append([ZH[group['slug']], items])
     body = json.dumps(out, ensure_ascii=False, separators=(',', ':'))

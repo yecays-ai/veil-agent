@@ -3,7 +3,6 @@ import json
 import re
 from urllib.parse import urlsplit, urlunsplit
 
-
 SECRET = re.compile(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\s+\S+|'
                     r'(?:api[_ -]?key|password|access[_ -]?token|密码|密钥)\s*[:=：]\s*\S+)', re.I)
 

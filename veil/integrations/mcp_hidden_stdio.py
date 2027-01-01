@@ -1,7 +1,7 @@
 """Run a stdio MCP command without creating a Windows console."""
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 _ROOT = str(Path(__file__).resolve().parents[2])
 if _ROOT not in sys.path:

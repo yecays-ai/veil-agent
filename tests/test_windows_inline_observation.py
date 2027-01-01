@@ -45,8 +45,9 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         discovery.discover_applications.return_value = list(discovery_items)
         apps = {'notepad': {'app_id': 'notepad', 'label': 'Notepad', 'launch_path': NOTEPAD_PATH,
                             'process_paths': (NOTEPAD_PATH.lower(),), 'actions': frozenset({'activate', 'minimize', 'restore', 'invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text'})}}
-        tools = WindowsInteractionTools(True, apps, backend=backend, platform_enabled=True,
+        tools = WindowsInteractionTools(True, backend=backend, platform_enabled=True,
                                         input_monitor=FakeInputMonitor(), discovery=discovery, observer=observer)
+        tools.discovered_applications.update(apps)
         observer.application_id_for, observer.candidate_for_window = tools.application_id_for, tools.candidate_for_window
         return tools, observer, backend, discovery, png
 
@@ -145,7 +146,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
             windows=[mini],
             controls=lambda w: [{'type': 'PaneControl', 'name': w['title']}],
         )
-        tools.applications['player'] = {'app_id': 'player', 'label': 'Player', 'launch_path': None,
+        tools.discovered_applications['player'] = {'app_id': 'player', 'label': 'Player', 'launch_path': None,
                                         'process_paths': (player_exe.lower(),),
                                         'actions': frozenset({'activate', 'invoke'})}
         backend.visual_click_target = lambda sel, fid, pt, _s: ((), pt, {'type': 'ButtonControl', 'name': 'Play', 'automation_id': '', 'ancestor_labels': ()})
@@ -210,15 +211,9 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'characters/test').mkdir(parents=True)
-            (root / 'characters/test/windows-apps.toml').write_text(
-                f'[applications.notepad]\nlabel = "Notepad"\nlaunch_path = "{NOTEPAD_PATH.replace(chr(92), chr(92) * 2)}"\n'
-                f'process_paths = ["{NOTEPAD_PATH.replace(chr(92), chr(92) * 2)}"]\n'
-                'actions = ["activate", "minimize", "restore", "invoke", "select", "toggle", "expand", "collapse", "set_text"]\n',
-                encoding='utf-8',
-            )
             cfg = write_chat_character(
                 root, input_tokens=32768, persona='Persona',
-                config='[windows_observation]\nenabled = true\n[windows_interaction]\nenabled = true\napps_file = "windows-apps.toml"',
+                config='[windows_observation]\nenabled = true\n[windows_interaction]\nenabled = true',
             )
             cfg = replace(cfg, tools={'enabled': True, 'max_steps': 5})
             store, files = Store(root / 'data'), FilesystemTools(root, cfg, Store(root / 'data'))
@@ -245,6 +240,10 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
                  patch('veil.tools.tools_agent.WindowsInteractionBackend', return_value=backend), \
                  patch('veil.windows.windows_interaction.DesktopInputMonitor', return_value=FakeInputMonitor()):
                 directory, windows, interaction, _ = open_tool_services(stack, files, None, None, None)
+            interaction.discovery.discover_raw_candidates = lambda: [
+                {'name': 'Notepad', 'target': NOTEPAD_PATH, 'args': '', 'source': 'system32'}]
+            interaction.discovery.backend.file_exists = lambda path: path == NOTEPAD_PATH
+            interaction.discovery.backend.resolve_executable = lambda path: path
             seen = []
 
             def model(messages, **kwargs):
@@ -402,7 +401,7 @@ class InlineObservationAndEfficiencyTests(unittest.TestCase):
 
     def test_launch_only_app_returns_no_observation_and_bad_mode_never_dispatches(self):
         tools, observer, backend, _, _ = self._setup_pair()
-        tools.applications['notepad']['can_observe'] = False
+        tools.discovered_applications['notepad']['can_observe'] = False
         observer.invoke = Mock(side_effect=AssertionError('launch-only app must not be read'))
         res, state, _ = tools.invoke('open_app', {'app_id': 'notepad', 'observe': 'force'})
         self.assertEqual(state, '成功', res)

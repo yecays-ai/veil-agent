@@ -1,13 +1,14 @@
 """Read-only repository health report: size, history, modules and large files."""
 
 import argparse
-from collections import defaultdict
-from datetime import datetime, time as dt_time, timedelta, timezone
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from datetime import time as dt_time
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_SUFFIXES = {'.py', '.ts', '.tsx', '.js', '.cjs', '.mjs', '.css', '.html', '.ps1', '.cmd', '.bat', '.vbs'}
@@ -566,7 +567,7 @@ def main():
             print_markdown(report)
     except (RuntimeError, OSError, ValueError) as exc:
         print(f'仓库健康统计失败：{exc}', file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None
 
 
 if __name__ == '__main__':

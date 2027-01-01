@@ -1,11 +1,15 @@
 """Recall across tool steps, history trimming and chat restarts."""
 import re
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock
 
-from test_recall_budget_419 import CAT_STAGES, ChatAssemblyFixture, message_text, native_chat_tools
-
+from test_recall_budget_419 import (
+    CAT_STAGES,
+    ChatAssemblyFixture,
+    message_text,
+    native_chat_tools,
+)
 
 from tests.chat_fixture import _text_message, _tool_message
 from veil.brain.memory_native import NativeMemoryTools

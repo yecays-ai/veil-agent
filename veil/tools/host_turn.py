@@ -1,9 +1,9 @@
 """Who is acting for whom: the owner request, execution task and sub-agent bound to the current call."""
+import threading
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-import threading
-import time
 
 SUBAGENT_RESULT_BYTES = 12000
 

@@ -5,7 +5,6 @@ const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { connect, validRoot, readEndpoint, availableRoles, waitForEndpointRemoval } = require('./backend.cjs');
-const { allowedChatRequest } = require('./api-allowlist.cjs');
 const { createScreenPopHost } = require('./screen-pop-host.cjs');
 const { createVoiceWake } = require('./voice-wake.cjs');
 
@@ -311,8 +310,7 @@ function detachedViewFromEvent(event) {
 const fromChatPage = event => fromChat(event) || detachedViewFromEvent(event) !== null;
 ipcMain.handle('chat:choose-character', event => fromChatPage(event) ? chooseCharacter() : false);
 ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
-  const detachedView = detachedViewFromEvent(event);
-  if (!fromChatPage(event) || typeof pathname !== 'string' || !allowedChatRequest(pathname, body ? 'POST' : 'GET', detachedView, body))
+  if (!fromChatPage(event) || typeof pathname !== 'string' || !pathname.startsWith('/api/'))
     return { ok: false, status: 403, data: { error: '请求未允许。' } };
   if (body && (typeof body !== 'object' || Array.isArray(body)))
     return { ok: false, status: 400, data: { error: '无效请求。' } };
@@ -320,7 +318,10 @@ ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
   if (roleSwitching || !endpoint) return { ok: false, status: roleSwitching ? 409 : 503, data: { error: '角色切换中或尚未连接。' } };
   try {
     const token = new URL(endpoint.url).searchParams.get('t');
-    const response = await fetch(`${endpoint.origin}${pathname}`, {
+    const url = new URL(pathname, endpoint.origin);
+    if (url.origin !== endpoint.origin || !url.pathname.startsWith('/api/'))
+      return { ok: false, status: 403, data: { error: '请求未允许。' } };
+    const response = await fetch(url.href, {
       method: body ? 'POST' : 'GET', redirect: 'error',
       headers: { 'X-Token': token, ...(body ? { 'Content-Type': 'application/json', ...(['/api/send','/api/composing'].includes(pathname) ? { Origin: endpoint.origin } : {}) } : {}) },
       body: body ? JSON.stringify(body) : undefined,

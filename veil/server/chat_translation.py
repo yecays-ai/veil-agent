@@ -1,9 +1,9 @@
 """Optional display-only translation, outside chat history and model context."""
+import json
+import re
 from collections import OrderedDict
 from concurrent.futures import Future, TimeoutError
 from hashlib import sha256
-import json
-import re
 from threading import BoundedSemaphore, Lock
 from unicodedata import normalize
 
@@ -13,7 +13,12 @@ from openai import APIError, APITimeoutError
 from veil import prompts
 from veil.core.agent_types import BudgetExceeded, UserError
 from veil.core.model_client import ProviderHTTPError
-from veil.core.model_settings import PLAN_PROTOCOL, SettingsError, read_request_key, request_config
+from veil.core.model_settings import (
+    PLAN_PROTOCOL,
+    SettingsError,
+    read_request_key,
+    request_config,
+)
 from veil.system.ledger_recovery import is_unverified
 
 _SLOT, _LOCK, _ACTIVE = BoundedSemaphore(3), Lock(), {}

@@ -1,8 +1,8 @@
 """Role-local QQ event archive using the existing durable Store; not a second chat or Brain."""
 
 import json
-from itertools import islice
 from hashlib import sha256
+from itertools import islice
 
 
 def event_key(account, peer, kind, remote):

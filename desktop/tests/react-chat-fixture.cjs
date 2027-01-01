@@ -47,6 +47,11 @@ function latestReceipt(kind) {
   const latest = events.findLast(e => e.kind === 'user');
   if (latest) event(kind, {message_id: latest.message_id});
 }
+let pending=null;
+contextBridge.exposeInMainWorld('fixtureLiveApproval',text=>{
+  pending=event('approval',{text}).id;
+  return pending;
+});
 const pendingApprovals=[];
 contextBridge.exposeInMainWorld('fixturePendingApproval',()=>{
   const base={status:'pending',kind:'action',created_at:now(),expires_at:new Date(Date.now()+600000).toISOString()};
@@ -68,7 +73,8 @@ contextBridge.exposeInMainWorld('veilDesktop',{
     const path=new URL(url,'https://fixture.invalid').pathname;
     if(body!==undefined)calls.push({path,body});
     let data={ok:true};
-    if(path==='/api/events')data={events:events.filter(e=>e.id>Number(new URL(url,'https://fixture.invalid').searchParams.get('after'))),ready:true,busy,started_at:1,pet_action:petAction,role_id:fixtureRole,character_name:'Ghost',name:'Ghost',user_name:'Mira',models:modelView()};
+    if(path==='/api/approve')pending=null;
+    else if(path==='/api/events')data={pending,events:events.filter(e=>e.id>Number(new URL(url,'https://fixture.invalid').searchParams.get('after'))),ready:true,busy,started_at:1,pet_action:petAction,role_id:fixtureRole,character_name:'Ghost',name:'Ghost',user_name:'Mira',models:modelView()};
     else if(path==='/api/chat/search'){const q=new URL(url,'https://fixture.invalid').searchParams;data={items:q.has('id')?oldRows.filter(row=>row.id===q.get('id')):oldRows.filter(row=>row.favorite),more:false};}
     else if(path==='/api/models/use'){activeModel=body.model;data={models:modelView()};}
     else if(path==='/api/pending-approvals') {

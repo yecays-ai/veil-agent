@@ -3,28 +3,53 @@
 The model decides what is worth keeping; Brain SQLite stores memories, versions and events.
 The role can request deletion. The user decides.
 """
-from contextlib import closing
 import re
 import unicodedata
 import uuid
+from contextlib import closing
 
 from veil.brain.experience_memory import chat_source_version, visible_chat
 from veil.brain.memory_agent import record_memory
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
 from veil.brain.memory_tool_protocol import (
-    CONTENT_LIMIT, MEMORY_TOOLS,
-    MERGED_MEMORY_LIMIT_BYTES, PINNED_LIMIT, TITLE_LIMIT, WHY_LIMIT,
-    MemoryToolResult, turn_provenance,
+    CONTENT_LIMIT,
+    MEMORY_TOOLS,
+    MERGED_MEMORY_LIMIT_BYTES,
+    PINNED_LIMIT,
+    TITLE_LIMIT,
+    WHY_LIMIT,
+    MemoryToolResult,
+    turn_provenance,
 )
 from veil.brain.recall.brain_retrieval import match_terms, recall_text
 from veil.brain.recall.recall_budget import excerpt
 from veil.brain.storage.brain_authority import (
-    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionConflict, ProjectionLocked, UnconfirmedWrite, trace_changes,
+    AmbiguousMemoryPassage,
+    EditedMemoryBody,
+    ProjectionConflict,
+    ProjectionLocked,
+    UnconfirmedWrite,
+    trace_changes,
 )
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_read import BrainRead, effective_memory_body, read_dream_memories
-from veil.brain.storage.brain_writer import MemoryCapacityError, WriteConflict, connect_write, save_delete_request
-from veil.brain.storage.primitives import archived_card, card_revision, event_clock_time, parse_frontmatter, recall_visible
+from veil.brain.storage.brain_read import (
+    BrainRead,
+    effective_memory_body,
+    read_dream_memories,
+)
+from veil.brain.storage.brain_writer import (
+    MemoryCapacityError,
+    WriteConflict,
+    connect_write,
+    save_delete_request,
+)
+from veil.brain.storage.primitives import (
+    archived_card,
+    card_revision,
+    event_clock_time,
+    parse_frontmatter,
+    recall_visible,
+)
 from veil.core.agent_types import identity_text
 from veil.core.facts import visible_activity
 from veil.tools import approvals

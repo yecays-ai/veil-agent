@@ -1,16 +1,15 @@
 """Real child-process interruption contracts for local task and restore state."""
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 
-from veil.system import backup_restore
 from veil.core.veil_agent import Store, UserError
-
+from veil.system import backup_restore
 
 REPO = Path(__file__).resolve().parents[1]
 READY = "READY-FOR-KILL"

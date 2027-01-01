@@ -1,16 +1,15 @@
 """P2-A: authority adapter routes hold/trace to Brain and never calls Ombre."""
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
-from threading import Event
-from test_brain_writer import seed_memory
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Event
 from types import SimpleNamespace
 
-from veil.brain.storage import brain_authority
-from veil.brain.storage import brain_writer
-from veil.brain.storage import veil_brain
+from test_brain_writer import seed_memory
+
+from veil.brain.storage import brain_authority, brain_writer, veil_brain
 
 
 class AuthorityTests(unittest.TestCase):

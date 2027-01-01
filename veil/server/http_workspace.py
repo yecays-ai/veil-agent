@@ -248,46 +248,6 @@ class WorkspaceRoutes:
             except OSError:
                 return http_response(500, {'error': 'MCP 配置保存失败。'})
 
-    def _windows_apps_path(self):
-        chat = self.hub.chat
-        interaction = chat.windows_interaction if chat else None
-        return getattr(interaction, 'approved_apps_path', None), interaction
-
-    def _windows_apps_view(self, path, interaction):
-        from veil.windows.windows_interaction import list_approved_apps
-        approved = list_approved_apps(path, interaction.configured_app_ids if interaction else ()) if path else []
-        ids = {row['app_id'] for row in approved}
-        builtin, candidates = [], []
-        if interaction is not None:
-            builtin = [{'app_id': a, 'label': app['label']} for a, app in interaction.applications.items() if a not in ids]
-            candidates = interaction.list_candidates()
-        return {'apps': approved, 'builtin': builtin, 'candidates': candidates}
-
-    def _get_windows_apps(self, _query):
-        path, interaction = self._windows_apps_path()
-        try:
-            view = self._windows_apps_view(path, interaction)
-        except UserError as exc:
-            return http_response(500, {'error': str(exc)})
-        return http_response(200, view)
-
-    def _post_windows_apps(self, body):
-        """Lan adds an open app to Peter's list, or removes one she added (both take effect at once)."""
-        path, interaction = self._windows_apps_path()
-        body = body if isinstance(body, dict) else {}
-        try:
-            if path is not None and isinstance(body.get('add'), str):
-                if interaction is None or not interaction.approve_open_app(body['add']):
-                    return http_response(400, {'error': '没找到这个软件的窗口，请先把它打开再添加。'})
-            elif not (path is not None and isinstance(body.get('remove'), str)
-                      and interaction.revoke_approved_app(body['remove'])):
-                return http_response(400, {'error': 'remove'})
-            return http_response(200, self._windows_apps_view(path, interaction))
-        except UserError as exc:
-            return http_response(400, {'error': str(exc)})
-        except OSError as exc:
-            return http_response(500, {'error': f'保存失败：{exc}'})
-
     def _post_exit(self, _body):
         state = self.hub.request_stop()
         active = state in {'accepted', 'stopping'}

@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from veil.core import runtime_env
 from veil.brain.memory_agent import Memory
+from veil.core import runtime_env
 
 
 class RuntimeEnvTests(unittest.TestCase):

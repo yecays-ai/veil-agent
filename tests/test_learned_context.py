@@ -4,12 +4,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from veil.core.agent_types import UserError
 from veil.brain.learned_context import LearnedContext
+from veil.core.agent_types import UserError
 
 
 def add_note(profile, section, text, **evidence):
-    return profile.invoke('jot_about_lan', {'section': section, 'ops': [
+    return profile.invoke('profile_edit', {'section': section, 'ops': [
         {'op': 'add', 'text': text, **evidence},
     ]})
 
@@ -24,7 +24,7 @@ def note_id(profile, section, text):
 def replace_note(profile, section, old, new, **evidence):
     ref = note_id(profile, section, old)
     op = {'op': 'replace', 'id': ref, 'text': new, **evidence} if new else {'op': 'retire', 'id': ref}
-    return profile.invoke('jot_about_lan', {'section': section, 'ops': [op]})
+    return profile.invoke('profile_edit', {'section': section, 'ops': [op]})
 
 
 class LearnedContextTests(unittest.TestCase):
@@ -94,11 +94,11 @@ class LearnedContextTests(unittest.TestCase):
 
     def test_append_and_replace_report_a_three_value_success(self):
         result, state, name = add_note(self.ctx, 'growth', 'She hates being managed.')
-        self.assertEqual((state, name), ('成功', 'jot_about_lan'))
+        self.assertEqual((state, name), ('成功', 'profile_edit'))
         self.assertIn('Saved', result)
 
         result, state, name = replace_note(self.ctx, 'growth', 'She hates being managed.', 'She hates being managed, not being cared for.')
-        self.assertEqual((state, name), ('成功', 'jot_about_lan'))
+        self.assertEqual((state, name), ('成功', 'profile_edit'))
         self.assertIn('Saved', result)
         self.assertIn('not being cared for', self.ctx.read()['growth']['text'])
 
@@ -171,7 +171,7 @@ class LearnedContextTests(unittest.TestCase):
         self.assertEqual(state, '被拒绝')
         self.assertIn('growth is full', result)
         self.assertIn('of 40 UTF-8 bytes', result)
-        self.assertIn('jot_about_lan', result)
+        self.assertIn('profile_edit', result)
         self.assertEqual(small.read()['growth']['text'], '')
         # Another section with available budget still succeeds.
         _, rel_state, _ = add_note(small, 'relationship', 'Agree to keep things concise.', status='uncertain')
@@ -180,7 +180,7 @@ class LearnedContextTests(unittest.TestCase):
     def test_replace_only_within_section(self):
         add_note(self.ctx, 'growth', 'growth only')
         ref = note_id(self.ctx, 'facts', 'Lan likes blue.')
-        result, state, _ = self.ctx.invoke('jot_about_lan', {'section': 'growth', 'ops': [
+        result, state, _ = self.ctx.invoke('profile_edit', {'section': 'growth', 'ops': [
             {'op': 'replace', 'id': ref, 'text': 'x'},
         ]})
         self.assertEqual(state, '被拒绝')

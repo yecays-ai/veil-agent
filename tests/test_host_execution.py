@@ -1,8 +1,5 @@
 """Host command execution, real-path file tools, process-tree cleanup and direct task permissions."""
 
-from tests.chat_fixture import _call, _text_message, tool_response, write_character
-from tests.file_tool_fixture import file_tool_options
-from veil.chat import tool_schemas as chat_tools
 import json
 import os
 import sys
@@ -13,8 +10,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.chat_fixture import _call, _text_message, tool_response, write_character
+from tests.file_tool_fixture import file_tool_options
 from veil.brain.memory_native import NativeMemoryTools
-from veil.tools.tools_agent import mount_tools
+from veil.chat import tool_schemas as chat_tools
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.tools.host_execution import (
     DEFAULT_MAX_RESULT_BYTES,
@@ -26,7 +25,7 @@ from veil.tools.host_execution import (
     terminate_process_tree,
 )
 from veil.tools.host_files import invoke_host_file_tool
-from veil.tools.tools_agent import FilesystemTools
+from veil.tools.tools_agent import FilesystemTools, mount_tools
 
 
 def _spawn_grandchild_writer_command(child_script: Path) -> str:
@@ -1374,10 +1373,11 @@ enabled = true
         self.assertEqual((row['output'], row['next_offset']), ('中文', 8196))
 
     def test_running_job_pages_utf8_without_hiding_log_cap(self):
+        from unittest.mock import patch
+
         from veil.autonomy.long_tasks import LongTaskStore
         from veil.tools.host_turn import execution_task
         from veil.tools.user_notices import UserNotices
-        from unittest.mock import patch
 
         project = self.root / 'log-project'
         project.mkdir()
@@ -1430,10 +1430,10 @@ enabled = true
 
     @unittest.skipUnless(os.name == 'nt', 'Windows product acceptance')
     def test_background_jobs_run_through_chat_and_resume_from_notice(self):
-        from veil.tools.user_notices import deliver
-        from veil.tools.host_jobs import HostJobs
-        from veil.tools.user_notices import UserNotices
         import re
+
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.user_notices import UserNotices, deliver
 
         project = self.root / 'project'
         project.mkdir()
@@ -1759,6 +1759,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "lab", "self", "othe
 
     def test_long_docx_and_pdf_page_without_losing_text(self):
         import re
+
         from docx import Document
 
         word = Document()

@@ -6,20 +6,54 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
-from veil.core.facts import ToolHistory, activity_actions, long_task_rows, project_activity_rows
-from veil.tools.recorded_tools import recorded_tool_name
-from veil.tools.tool_facts import tool_fact_rows, tool_fact_status
+
 from veil.autonomy import phone_push
 from veil.brain.content_safety import redact_text
 from veil.brain.memory_tool_protocol import NATIVE_TOOLS
-from veil.system.diagnostic_report import (
-    AUTONOMY_LOG, CONSOLIDATION_STATE, CONTEXT_LOG,
-    MEMORY_DIAGNOSTICS, PROVIDER_LOG, TOOLS_LOG,
-    _guard, _json, _now, _parse_time, _unconfirmed_actions,
-    _dir_size as _dir_size, _git_info as _git_info, read_observations,
-    _role_dir, _rows, _text, _time_text, format_report, provider_path as provider_path,
-    service_error_path, service_info, trace as trace, valid_id as valid_id,
+from veil.core.facts import (
+    ToolHistory,
+    activity_actions,
+    long_task_rows,
+    project_activity_rows,
 )
+from veil.system.diagnostic_report import (
+    AUTONOMY_LOG,
+    CONSOLIDATION_STATE,
+    CONTEXT_LOG,
+    MEMORY_DIAGNOSTICS,
+    PROVIDER_LOG,
+    TOOLS_LOG,
+    _guard,
+    _json,
+    _now,
+    _parse_time,
+    _role_dir,
+    _rows,
+    _text,
+    _time_text,
+    _unconfirmed_actions,
+    format_report,
+    read_observations,
+    service_error_path,
+    service_info,
+)
+from veil.system.diagnostic_report import (
+    _dir_size as _dir_size,
+)
+from veil.system.diagnostic_report import (
+    _git_info as _git_info,
+)
+from veil.system.diagnostic_report import (
+    provider_path as provider_path,
+)
+from veil.system.diagnostic_report import (
+    trace as trace,
+)
+from veil.system.diagnostic_report import (
+    valid_id as valid_id,
+)
+from veil.tools.recorded_tools import recorded_tool_name
+from veil.tools.tool_facts import tool_fact_rows, tool_fact_status
 
 ISSUE_LIMIT = 200
 STATE_LABELS = {

@@ -14,7 +14,12 @@ from pathlib import Path
 from veil.brain.experience_memory import chat_source_guard, erase_experience_drafts
 from veil.brain.recall.recall_lifecycle import RecallLifecycle
 from veil.brain.storage import brain_writer
-from veil.brain.storage.brain_authority import ProjectionLocked, Sidecar, attach_authority, prepare_write_receipts
+from veil.brain.storage.brain_authority import (
+    ProjectionLocked,
+    Sidecar,
+    attach_authority,
+    prepare_write_receipts,
+)
 from veil.brain.storage.brain_lock import event_write_lock, write_lock
 from veil.brain.storage.brain_migrate import migrate_role
 from veil.brain.storage.brain_read import BrainRead, effective_memory_body

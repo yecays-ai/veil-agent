@@ -2,9 +2,9 @@
 import argparse
 import sys
 
+from veil.chat.session import run_chat
 from veil.core.agent_types import UserError
 from veil.core.budget import ActivityState
-from veil.chat.session import run_chat
 from veil.core.veil_agent import load_chat_profile, prepare_chat
 from veil.paths import PROJECT_ROOT as ROOT
 from veil.system.ledger_recovery import Store

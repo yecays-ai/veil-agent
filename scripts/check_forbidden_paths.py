@@ -5,7 +5,6 @@ import re
 import subprocess
 import sys
 
-
 FORBIDDEN = re.compile(
     r'(^|/)(?:\.env(?:\.[^/]*)?(?:/|$)|persona/[^/]+\.md$|'
     r'(?:data|logs?|memory|node_modules|\.venv)/|[^/]+\.(?:log|pem|pfx|key)$|'

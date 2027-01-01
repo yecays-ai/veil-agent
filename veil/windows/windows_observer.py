@@ -7,13 +7,22 @@ import re
 import threading
 import time
 
-from veil.tools.tool_access import local_tool
 from veil import prompts
+from veil.tools.tool_access import local_tool
 from veil.windows.desktop_access import DesktopBusy, desktop_access
 from veil.windows.windows_desktop import (
-    MAX_WINDOW_TITLE, ObservationDegraded, ObservationError, ObservationPaused,
-    ProtectedWindow, WindowsDesktopBackend, WindowsToolResult, _SHELL_CLASSES,
-    _is_protected_window, _safe_attr, _text, cancel_synchronous_io,
+    _SHELL_CLASSES,
+    MAX_WINDOW_TITLE,
+    ObservationDegraded,
+    ObservationError,
+    ObservationPaused,
+    ProtectedWindow,
+    WindowsDesktopBackend,
+    WindowsToolResult,
+    _is_protected_window,
+    _safe_attr,
+    _text,
+    cancel_synchronous_io,
 )
 from veil.windows.windows_discovery import BROWSER_PROCESSES, safe_window_capture
 

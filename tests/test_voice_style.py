@@ -5,11 +5,17 @@ import unittest
 from pathlib import Path
 
 from tests.chat_fixture import write_character
+from veil import prompts
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store
-from veil import prompts
+from veil.persona.voice_style import (
+    MAX_CHARS,
+    VoiceStyle,
+    clean,
+    sample_count,
+    voice_path,
+)
 from veil.system.request_snapshots import for_request
-from veil.persona.voice_style import MAX_CHARS, VoiceStyle, clean, sample_count, voice_path
 
 SAMPLE = '# Rules\n\n- Short answers.\n\n# Samples\n\n> hello\nPeter: hi\nPeter： what now?\n\n\n\n> Lan: bye\nokay\n'
 
@@ -105,6 +111,7 @@ class ChatTests(unittest.TestCase):
 
     def test_phone_save_updates_the_desktop_context_and_next_chat(self):
         from test_mobile_lan import KEY, LOCAL_KEY, MobileLanTest, serve
+
         from veil.core.budget import ActivityState
         from veil.server.mobile_gateway import create_server
         from veil.server.web_agent import Hub, create_local_server

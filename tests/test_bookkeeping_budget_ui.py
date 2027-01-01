@@ -78,7 +78,8 @@ class BookkeepingBudgetUiTest(TestCase):
                         with page.expect_response(lambda res: "/api/bookkeeping" in res.url and res.request.method == "GET"):
                             draft.evaluate("el=>el.ownerDocument.defaultView.dispatchEvent(new Event('focus'))")
                         expect(draft).to_have_value("250" if amount == 25000 else "321.50")
-                        if amount == 25000: draft.fill("321.50")
+                        if amount == 25000:
+                            draft.fill("321.50")
                     sheet.get_by_role("button",name="保存预算").click()
                     expect(sheet.get_by_role('status')).to_contain_text('本月预算已变更')
                     expect(draft).to_have_value('321.50')

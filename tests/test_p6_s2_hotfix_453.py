@@ -8,8 +8,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from veil.brain.event_memory import EventMemory
 from test_p6_s2_review_fixes import BrainMemoryFixture
+
+from veil.brain.event_memory import EventMemory
 
 
 class LengthEmbedder:

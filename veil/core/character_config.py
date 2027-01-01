@@ -1,20 +1,19 @@
 """Resolve a role's startup configuration and model/tool settings."""
+import re
+import tomllib
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-import re
-import tomllib
 
 from veil.brain.learned_context import SECTION_BUDGETS
 from veil.brain.relationship_base import settings as relationship_settings
-from veil.core.agent_types import UserError
+from veil.core.agent_types import CHAT_MODEL_SLOT, UserError
 from veil.core.model_settings import ModelSettings, SettingsError
 from veil.paths import lab_name_problem
 from veil.persona import persona_versions
 from veil.persona.background import background_path
 from veil.persona.voice_style import voice_path
 from veil.tools.tool_groups import TOOL_GROUPS
-
 
 
 @dataclass
@@ -144,7 +143,7 @@ def _startup_models(root, character_id, cfg):
     raw_tools = cfg.get('tools') or {}
     models.output_defaults = {'chat': default_output,
                               'tools': positive_int(raw_tools.get('max_output_tokens', default_output))}
-    chat_choice = models.startup_choice('peter')
+    chat_choice = models.startup_choice(CHAT_MODEL_SLOT)
     if chat_choice is None:
         provider_name, provider = '', dict(MISSING_PROVIDER)
     else:
@@ -220,21 +219,11 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
     windows_interaction = cfg.get('windows_interaction')
     if windows_interaction is not None:
         enabled = _enabled_table(windows_interaction, 'windows_interaction')
-        apps_file = windows_interaction.get('apps_file', 'windows-apps.toml')
-        if (not isinstance(apps_file, str) or Path(apps_file).name != apps_file
-                or apps_file in ('', '.', '..') or not apps_file.endswith('.toml')):
-            raise ValueError('windows_interaction.apps_file must be a local TOML filename')
         idle_seconds = positive_int(windows_interaction.get('idle_seconds', 3))
         if not 1 <= idle_seconds <= 30:
             raise ValueError('windows_interaction.idle_seconds must be from 1 to 30')
-        if enabled:
-            character_root = (root / 'characters' / character_id).resolve()
-            app_file = (character_root / apps_file).resolve()
-            if not app_file.is_relative_to(character_root) or not app_file.is_file():
-                raise ValueError('the Windows app allowlist must exist inside this character folder')
         windows_interaction = {
             'enabled': enabled,
-            'apps_file': apps_file,
             'idle_seconds': idle_seconds,
         }
     screen_pop = cfg.get('screen_pop')

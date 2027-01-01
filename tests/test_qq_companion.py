@@ -3,12 +3,13 @@
 import base64
 import json
 import re
-from dataclasses import replace
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from openai.types.chat import ChatCompletionMessage
+
 from tests.chat_fixture import _tool_message
 from tests.qq_fixture import PNG, QQFixture, eventually
 from veil.core.veil_agent import Store
@@ -255,8 +256,8 @@ class QQBridgeTest(QQFixture):
         self.assertIn('during an autonomous wake via QQ', str(self.requests[-1][0]))
 
     def test_owner_sticker_is_an_image_in_both_protocol_and_timeline(self):
-        from veil.chat.tool_dispatch import invoke_mcp
         from veil.chat.stickers import StickerLibrary
+        from veil.chat.tool_dispatch import invoke_mcp
 
         library = StickerLibrary(self.store.root / 'stickers')
         library.add_bytes('Art', 'Postcard', PNG, create_pack=True)

@@ -1,7 +1,5 @@
 """Recall allocation, protected history, sentence previews and marked unbroken excerpts."""
 import json
-from test_native_memory import fixture_event_append
-from veil import prompts
 import re
 import tempfile
 import types
@@ -9,17 +7,22 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from veil.brain.memory_native import NativeMemoryTools
+from test_native_memory import fixture_event_append
+from test_recall_rotation import FakeEmbedder, RecallMemoryFixture, seed_brain_rows
 
+from veil import prompts
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
+from veil.brain.memory_native import NativeMemoryTools
+from veil.brain.recall.recall_budget import (
+    assemble,
+    bookends,
+    protected_recent_tokens,
+    split,
+    tokens_for,
+)
 from veil.brain.storage.brain_authority import Sidecar
-from veil.brain.recall.recall_budget import (assemble, bookends, protected_recent_tokens, split,
-                           tokens_for)
-from test_recall_rotation import FakeEmbedder
-from test_recall_rotation import RecallMemoryFixture, seed_brain_rows
 from veil.core.veil_agent import Store, estimate_message_tokens
-
 
 LONG_PARAGRAPHS = [
     'The first evening we found the little brass lamp and polished it until the table shook.',

@@ -93,7 +93,7 @@ class LearnedContextChatTests(unittest.TestCase):
             _, fact = match
             instruction = next(row['content'] for row in messages if 'Current user message references' in (row.get('content') or ''))
             source = re.findall(r'chat:[a-zA-Z0-9_-]+', instruction)[-1]
-            self.assertIn('jot_about_lan', {t['function']['name'] for t in kwargs['tools']})
+            self.assertIn('profile_edit', {t['function']['name'] for t in kwargs['tools']})
             results = [row['content'] for row in messages if row['role'] == 'tool']
             if not results:
                 return response(name='profile_sheet', args={'section': 'facts'})
@@ -101,7 +101,7 @@ class LearnedContextChatTests(unittest.TestCase):
                 entries = json.loads(results[-1])['sections']['facts']['entries']
                 old = next((row for row in entries if row['text'] == dialogue[0][1]), None)
                 op = {'op': 'replace', 'id': old['id']} if old else {'op': 'add'}
-                return response(name='jot_about_lan', args={'section': 'facts', 'ops': [
+                return response(name='profile_edit', args={'section': 'facts', 'ops': [
                     {**op, 'text': fact, 'sources': [source]}]})
             self.assertIn('Saved', results[-1])
             return response('got it')
@@ -212,7 +212,7 @@ class LearnedContextChatTests(unittest.TestCase):
                 self.assertIn(original, visible)
                 ref = re.search(r'\[(chat:[\w-]+)\]', visible)[1]
                 message_actions.edit_message(chat, ref.removeprefix('chat:'), 'I meant Saturdays.')
-                call = ('note', 'jot_about_lan', {'section': 'relationship', 'ops': [{
+                call = ('note', 'profile_edit', {'section': 'relationship', 'ops': [{
                     'op': 'add', 'text': 'Sunday walks together.', 'sources': [ref], 'status': 'confirmed'}]})
             else:
                 receipts.append(results['note'])
@@ -247,7 +247,7 @@ class LearnedContextChatTests(unittest.TestCase):
                         receipts[cid] = body
 
                     def note(cid, day):
-                        return (cid, 'jot_about_lan', {'section': 'relationship', 'ops': [{
+                        return (cid, 'profile_edit', {'section': 'relationship', 'ops': [{
                             'op': 'add', 'text': f'{day} walks together.', 'sources': [ref], 'status': 'confirmed'}]})
 
                     if not cid:

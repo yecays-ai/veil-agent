@@ -1,6 +1,4 @@
-import { useState } from "react";
 import type { MobilePushState } from "../mobileTransport";
-import { api } from "../liveChat";
 import type { ThemeId } from "../types/veil";
 import { THEME_OPTIONS, type DesktopAppearance } from "./VeilWallpaperLayer";
 import { AppearanceControls } from "./AppearanceControls";
@@ -8,7 +6,6 @@ import {
   HairlineSwitch,
   VEIL_BUTTON,
   VEIL_PANEL,
-  useAsyncTask,
 } from "./uiPrimitives";
 
 type ConfigObservation = { status?: string; value?: unknown; source?: string | null };
@@ -65,44 +62,6 @@ function formatConfigEntry(entry: ConfigOverviewEntry) {
   ].filter(Boolean).join("；");
 }
 
-type WindowsApp = { app_id: string; label: string; text_input?: boolean };
-type WindowsAppList = Record<"builtin" | "apps" | "candidates", WindowsApp[]>;
-
-function WindowsAppsCard() {
-  const [list, setList] = useState<WindowsAppList | null>(null);
-  const { busy, error, run } = useAsyncTask(true);
-  const load = (change?: { add: string } | { remove: string }) =>
-    void run(async () => setList(await api<WindowsAppList>("/api/windows-apps", change)));
-  const button = (label: string, click: () => void) => (
-    <button type="button" className={VEIL_BUTTON} disabled={busy} onClick={click}>{label}</button>
-  );
-  const headings = { builtin: "内置软件", apps: "已允许", candidates: "当前可添加" };
-  return (
-    <section className={VEIL_PANEL + " veil-card-strong"} aria-label="可操作的软件">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-medium">可操作的软件</h2>
-        {button(list ? "刷新软件列表" : "查看软件列表", () => load())}
-      </div>
-      <p className="text-xs mt-1 text-ink-muted">先在电脑上打开软件，再为它添加或撤销操作权限。</p>
-      {error && <p role="alert">{error}</p>}
-      {list && (["builtin", "apps", "candidates"] as const).map((group) => (
-        <div key={group} className="mt-3 text-sm">
-          <h3>{headings[group]}</h3>
-          {!list[group].length && <p className="text-xs text-ink-muted">暂无</p>}
-          {list[group].map((app) => (
-            <div key={app.app_id} className="flex items-center gap-2 py-1">
-              <span className="flex-1">{app.label || app.app_id}</span>
-              {group === "apps" && !app.text_input && button("允许普通输入", () => load({ add: app.app_id }))}
-              {group === "apps" && button("撤销", () => load({ remove: app.app_id }))}
-              {group === "candidates" && button("允许点击和普通输入", () => load({ add: app.app_id }))}
-            </div>
-          ))}
-        </div>
-      ))}
-    </section>
-  );
-}
-
 export type AppearanceProps = {
   theme?: ThemeId;
   phonePush?: MobilePushState | null;
@@ -118,7 +77,6 @@ export function SettingsAppearanceTab(props: AppearanceProps & { configOverview:
   const { theme = "parchment", phonePush, configOverview } = props;
   return (
     <div className="space-y-5">
-      {phonePush === undefined && <WindowsAppsCard />}
       {phonePush && (
         <div className={`${VEIL_PANEL} flex items-center justify-between gap-3 veil-card-strong`}>
           <div>

@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 
+from veil.core.veil_agent import Store
 from veil.windows.desktop_icons import (
     DesktopIcon,
     DesktopIconsManager,
@@ -9,7 +10,6 @@ from veil.windows.desktop_icons import (
     generate_icon_id,
     validate_layout_plan,
 )
-from veil.core.veil_agent import Store
 
 
 class FakeDesktopIconsBackend:
@@ -218,6 +218,7 @@ class DesktopIconsComReleaseTests(unittest.TestCase):
         import sys
         import types
         from unittest.mock import patch
+
         from veil.windows.desktop_icons import Win32DesktopIconsBackend
 
         class FakeShell:

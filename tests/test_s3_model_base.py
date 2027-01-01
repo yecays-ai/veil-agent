@@ -1,11 +1,11 @@
 """S3 verification tests: unified Gemini native protocol, modality routing, lock-free I/O, optional image_gen & face reference."""
 import base64
-from decimal import Decimal
 import json
-from pathlib import Path
 import tempfile
 import threading
 import unittest
+from decimal import Decimal
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from veil.chat.tool_dispatch import _execute_tool_call
@@ -15,7 +15,11 @@ from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.model_client import make_model
 from veil.core.veil_agent import Chat
-from veil.persona.persona_versions import peter_page, read_identity_reference, save_peter_page
+from veil.persona.persona_versions import (
+    peter_page,
+    read_identity_reference,
+    save_peter_page,
+)
 from veil.system.ledger_recovery import Store
 
 TOML = '''

@@ -5,8 +5,8 @@ d = read-only subagent mode may use it, f = full subagent (including non-host wo
 o = polling: confirmed repeats are safe in a fresh wake after an interruption.
 This module owns registration policy and model-facing availability. Implementations enforce their operation-specific scope.
 """
-from dataclasses import dataclass
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Protocol
 
@@ -26,7 +26,7 @@ LOCAL_TOOL_POLICIES = {
 
 
 def tool_policy(name):
-    return 'allow' if name in ('set_my_alarm', 'adjust_my_clock', 'beg_lan') else LOCAL_TOOL_POLICIES.get(name, 'deny')
+    return 'allow' if name in ('set_my_alarm', 'adjust_my_clock', 'request_approval') else LOCAL_TOOL_POLICIES.get(name, 'deny')
 
 
 def local_tool(name, description, properties, required=()):
@@ -68,7 +68,7 @@ WINDOWS_WRITES = frozenset(name for name, policy in LOCAL_TOOL_POLICIES.items() 
 TOOL_ACCESS = {
     **dict.fromkeys(WINDOWS_WRITES, 'w'),
     **dict.fromkeys(('append_file', 'create_directory', 'delete_file', 'edit_file', 'hold',
-                     'jot_about_lan', 'trace_mem'), 'w'),
+                     'profile_edit', 'trace_mem'), 'w'),
     **dict.fromkeys(('shell', 'scribble'), 'wf'),
     **dict.fromkeys(('directory_tree', 'get_file_info', 'case_the_lab',
                      'list_directory_with_sizes', 'read_multiple_files', 'read_notes', 'search_files',

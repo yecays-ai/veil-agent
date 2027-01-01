@@ -3,6 +3,7 @@ import unittest
 
 from test_memory import seed_brain_memory
 from test_memory_363 import Fixture
+
 from veil.brain.memory_native import PINNED_LIMIT
 from veil.brain.storage.brain_read import BrainRead
 

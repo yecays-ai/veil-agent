@@ -1,6 +1,5 @@
-"""Windows persistent app permissions and approval-bound actions."""
+"""Windows actions and one-time approvals."""
 import contextlib
-import json
 import os
 import tempfile
 import unittest
@@ -10,30 +9,17 @@ from unittest.mock import Mock, patch
 
 from tests.windows_interaction_fixture import (
     CONTROL_ID,
-    NOTEPAD_PATH,
     WINDOW_ID,
     FakeInputMonitor,
     FakeInteractionBackend,
 )
-from veil.windows.windows_desktop import ObservationError
 from veil.windows.windows_input import InteractionUncertain, WindowsInteractionBackend
 from veil.windows.windows_interaction import (
     WindowsInteractionTools,
-    validate_applications,
 )
 
 
-class OptionalLaunchPathTests(unittest.TestCase):
-    def test_app_without_launch_path_is_allowed_but_cannot_be_started(self):
-        apps = validate_applications({'fastorange': {
-            'label': 'FastOrange', 'actions': ['invoke'],
-            'process_paths': ['C:\\Profiles\\AppData\\Local\\Apps\\2.0\\*\\*\\fast*\\FastOrange.exe']}})
-        self.assertIsNone(apps['fastorange']['launch_path'])
-        with self.assertRaises(ObservationError):
-            WindowsInteractionBackend().start_application(apps['fastorange'], lambda: False, None, None)
-
-
-class ApprovedAppCardTests(unittest.TestCase):
+class WindowsActionTests(unittest.TestCase):
     PATH = 'c:\\profiles\\appdata\\local\\apps\\2.0\\ab\\cd\\ef\\fast..tion_1\\fastorange.exe'
     WID = 'w-' + '4' * 24
 
@@ -42,11 +28,7 @@ class ApprovedAppCardTests(unittest.TestCase):
         backend.windows.append({'id': self.WID, 'handle': 101, 'pid': 201, 'created': 301,
                                 'process_path': self.PATH, 'process': 'fastorange.exe', 'app': 'FastOrange',
                                 'title': '', 'state': 'visible', 'foreground': False})
-        applications = validate_applications({'notepad': {
-            'label': 'Notepad', 'launch_path': NOTEPAD_PATH, 'process_paths': [NOTEPAD_PATH], 'actions': ['activate']}})
-        tools = WindowsInteractionTools(True, applications, backend=backend, platform_enabled=True,
-                                        input_monitor=FakeInputMonitor(),
-                                        approved_apps_path=Path(directory) / 'approved.json')
+        tools = WindowsInteractionTools(True, backend=backend, platform_enabled=True, input_monitor=FakeInputMonitor())
         asked = []
         def approval(prompt):
             asked.append(prompt)
@@ -83,14 +65,15 @@ class ApprovedAppCardTests(unittest.TestCase):
             invoke_args = app_args | {'control_id': CONTROL_ID, 'action': 'invoke'}
             deny = Mock(return_value='n')
             with execution_task('fixture-deny'):
-                tools.invoke('poke_control', invoke_args, deny)
+                self.assertEqual(tools.invoke('poke_control', invoke_args, deny)[1], '成功')
+                deny.assert_not_called()
                 work = HostWork(tools.character_id, 'revoked task')
                 work.cancelled.set()
                 with host_work_scope(work):
                     tools.invoke('poke_control', invoke_args, deny, owner_task=True)
                 with subagent_scope('fixture-child'):
                     tools.invoke('poke_control', invoke_args, deny, owner_task=True, autonomous=True)
-            self.assertEqual(len(backend.actions), 3)
+            self.assertEqual(len(backend.actions), 4)
             self.assertEqual(tools.invoke('poke_control', invoke_args, approval, autonomous=True)[1], '成功')
             approval.assert_not_called()
 
@@ -125,7 +108,6 @@ class ApprovedAppCardTests(unittest.TestCase):
                 self.assertEqual(call()[1], '被拒绝')
                 meta.update(name='OK', ancestor_labels=('Confirmation dialog',))
                 self.assertEqual(call()[1], '被拒绝')
-                tools.applications['notepad']['actions'] = ['activate', 'invoke']
                 self.assertEqual(call(app_id='notepad', window_id=WINDOW_ID)[1], '被拒绝')
                 meta['ancestor_labels'] = ()
                 for label in ('Purchase', 'Place order', 'Confirm order', '确认订单'):
@@ -133,7 +115,7 @@ class ApprovedAppCardTests(unittest.TestCase):
                     self.assertEqual(call()[1], '被拒绝')
                 self.assertEqual(call(effect='ordinary')[1], '被拒绝')
                 self.assertEqual(backend.apply_visual_input.call_count, 8)
-                self.assertEqual(denied.call_count, 6)
+                self.assertEqual(denied.call_count, 11)
                 self.assertEqual(tools.invoke('poke_control', args, denied)[1], '被拒绝')
             tools.cfg = SimpleNamespace(tools={'host_execution': True})
             meta.update(type='ButtonControl', name='Play', automation_id='', ancestor_labels=())
@@ -144,6 +126,24 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertFalse((Path(directory) / 'approved.json').exists())
 
     @unittest.skipUnless(os.name == 'nt', 'Uses Win32 SendInput')
+    def test_visual_confirmation_shows_consequence_and_cancel_does_not_prompt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tools, backend, _, _ = self.make(directory, [])
+            args = dict(app_id='fastorange', window_id=self.WID, action='visual_click', frame_id='0'*24, x=8, y=12)
+            meta = {'type': 'ButtonControl', 'name': '确认', 'automation_id': 'confirm'}
+            backend.visual_click_target = lambda *a: ((), (8, 12), dict(meta))
+            backend.apply_visual_input = Mock()
+            deny = Mock(return_value='n')
+            for title in ('删除文件', '订单明细' * 200 + '支付订单 ¥12,345.67，付款后不可撤销'):
+                backend.windows[1]['title'] = title
+                self.assertEqual(tools.invoke('poke_control', args, deny, autonomous=True)[1], '被拒绝')
+                self.assertIn(title, deny.call_args.args[0])
+            backend.windows[1]['title'] = '另存为'
+            meta.update(name='取消', help_text='取消保存', automation_id='cancel')
+            self.assertEqual(tools.invoke('poke_control', args, deny, autonomous=True)[1], '成功')
+            backend.apply_visual_input.assert_called_once()
+            self.assertEqual(deny.call_count, 2)
+
     def test_visual_double_click_dispatches_one_native_sequence(self):
         import ctypes
         events = []
@@ -268,127 +268,62 @@ class ApprovedAppCardTests(unittest.TestCase):
                 backend.read_controls.assert_called_once()
                 approval.assert_not_called()
 
-    def test_unlisted_open_app_asks_once_then_is_remembered_across_restarts(self):
+    def test_sensitive_action_on_open_window_requires_a_fresh_decision(self):
         with tempfile.TemporaryDirectory() as directory:
-            tools, _backend, approval, asked = self.make(directory, ['y'])
-            window = tools.backend.list_windows(None)[1]
-            self.assertEqual(tools.candidate_for_window(window)['app_id'], 'fastorange')
-            self.assertEqual(tools.candidate_for_window(window)['pattern'],
-                             'c:\\profiles\\appdata\\local\\apps\\2.0\\*\\fastorange.exe')
-            args = {'app_id': 'fastorange', 'window_id': self.WID, 'action': 'activate'}
-            _result, state, _ = tools.invoke('herd_window', args, approval)
-            self.assertEqual(state, '成功')
-            self.assertEqual(len(asked), 1)
-            self.assertIn('fastorange', (Path(directory) / 'approved.json').read_text(encoding='utf-8'))
-            _result, state, _ = tools.invoke('herd_window', args, approval)
-            self.assertEqual(len(asked), 1, 'approved apps must not ask again')
-            again, _b, approval2, asked2 = self.make(directory, [])
-            self.assertIn('fastorange', again.applications)
-            _result, state, _ = again.invoke('herd_window', args, approval2)
-            self.assertEqual((state, asked2), ('成功', []))
+            tools, backend, approve, asked = self.make(directory, ['n', 'y', 'n'])
+            backend.control.update(type='ButtonControl', name='Send', patterns=['invoke'])
+            app_id = tools.candidate_for_window(backend.windows[1])['app_id']
+            args = dict(app_id=app_id, window_id=self.WID, control_id=CONTROL_ID, action='invoke')
+            for expected in ('被拒绝', '成功', '被拒绝'):
+                result, state, _ = tools.invoke('poke_control', args, approve)
+                self.assertEqual(state, expected, result)
+            self.assertEqual(backend.actions, [('invoke', None)])
+            self.assertEqual(len(asked), 3)
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
-    def test_declining_stores_nothing_and_blocked_apps_are_never_offered(self):
+    def test_stop_while_permission_card_is_open_prevents_execution(self):
         with tempfile.TemporaryDirectory() as directory:
-            tools, backend, approval, asked = self.make(directory, ['n'])
-            args = {'app_id': 'fastorange', 'window_id': self.WID, 'action': 'activate'}
-            _result, state, _ = tools.invoke('herd_window', args, approval)
-            self.assertEqual(state, '被拒绝')
-            self.assertFalse((Path(directory) / 'approved.json').exists())
-            backend.windows[1]['process_path'] = 'c:\\windows\\system32\\cmd.exe'
-            self.assertIsNone(tools.candidate_for_window(backend.windows[1]))
-
-    def test_settings_page_can_list_and_revoke_approved_apps(self):
-        from veil.windows.windows_interaction import (
-            list_approved_apps,
-            remove_approved_app,
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            tools, _backend, approval, _asked = self.make(directory, ['y'])
-            tools.invoke('herd_window', {'app_id': 'fastorange', 'window_id': self.WID, 'action': 'activate'}, approval)
-            path = Path(directory) / 'approved.json'
-            self.assertEqual([a['app_id'] for a in list_approved_apps(path)], ['fastorange'])
-            self.assertFalse(remove_approved_app(path, 'nope'))
-            self.assertTrue(remove_approved_app(path, 'fastorange'))
-            self.assertEqual(list_approved_apps(path), [])
-            self.assertEqual(list_approved_apps(Path(directory) / 'missing.json'), [])
-
-    def test_legacy_app_text_input_requires_owner_settings_upgrade(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'approved.json'
-            path.write_text(json.dumps({'fastorange': {
-                'label': 'Fast Orange', 'process_paths': [self.PATH]}}), encoding='utf-8')
-            tools, _, _, _ = self.make(directory, [])
-            self.assertIn('invoke', tools.applications['fastorange']['actions'])
-            self.assertNotIn('set_text', tools.applications['fastorange']['actions'])
-            self.assertTrue(tools.approve_open_app('fastorange'))
             tools, backend, _, _ = self.make(directory, [])
-            self.assertIn('set_text', tools.applications['fastorange']['actions'])
-            result, state, _ = tools.invoke('poke_control', {
-                'app_id': 'fastorange', 'window_id': self.WID, 'control_id': CONTROL_ID,
-                'action': 'set_text', 'text': 'Sunflower',
-            }, Mock(side_effect=AssertionError('ordinary input must not ask')))
+            backend.control.update(type='ButtonControl', name='Send', patterns=['invoke'])
+            stopped = False
+
+            def approve(prompt):
+                nonlocal stopped
+                stopped = True
+                return 'y'
+
+            args = dict(app_id='fastorange', window_id=self.WID, control_id=CONTROL_ID, action='invoke')
+            _, state, _ = tools.invoke('poke_control', args, approve, should_stop=lambda: stopped)
+            self.assertEqual(state, '已停止')
+            self.assertEqual(backend.actions, [])
+
+    def test_autonomous_sensitive_action_uses_live_card_and_stops_on_user_input(self):
+        from threading import Event
+
+        from veil.chat.tool_dispatch import _tool_approval
+
+        hub = Mock()
+        hub.is_user_composing.return_value = False
+        hub.approval.side_effect = lambda prompt, should_stop: 'cancel' if should_stop() else 'y'
+        bg = SimpleNamespace(is_glance=False, should_yield=None, approval=Mock())
+        chat = SimpleNamespace(bg=bg, turn=SimpleNamespace(dream=False), user_stop=Event(),
+                               autonomy_controller=SimpleNamespace(hub=hub))
+        approve, stop = _tool_approval(chat, 'poke_control', True)
+        self.assertEqual(approve('Send?'), 'y')
+        hub.is_user_composing.return_value = True
+        self.assertEqual(approve('Send again?'), 'cancel')
+        hub.background_state.request_interrupt.assert_called_once()
+        bg.approval.assert_not_called()
+        chat.bg = None
+        self.assertTrue(stop())
+
+    def test_window_without_ascii_executable_name_uses_its_observed_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tools, backend, _, _ = self.make(directory, [])
+            window = backend.windows[1]
+            window['process_path'] = r'C:\Program Files\绘图\绘图.exe'
+            observed = tools.candidate_for_window(window)
+            args = dict(app_id=observed['app_id'], window_id=window['id'], action='restore')
+            result, state, _ = tools.invoke('herd_window', args)
             self.assertEqual(state, '成功', result)
-            self.assertEqual(backend.value, 'Sunflower')
-
-    def test_shadowed_approval_does_not_change_role_configured_app(self):
-        from veil.windows.windows_interaction import list_approved_apps
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'approved.json'
-            path.write_text(json.dumps({'notepad': {'label': 'Notepad', 'process_paths': [NOTEPAD_PATH]}}), encoding='utf-8')
-            tools, _, _, _ = self.make(directory, [])
-            before = tools.applications['notepad'].copy()
-            self.assertEqual(list_approved_apps(path, tools.configured_app_ids), [])
-            self.assertFalse(tools.approve_open_app('notepad'))
-            self.assertFalse(tools.revoke_approved_app('notepad'))
-            self.assertEqual(tools.applications['notepad'], before)
-            from veil.windows.windows_interaction import (
-                _read_approved_apps,
-                _validated_approved_apps,
-            )
-            configured = _validated_approved_apps(_read_approved_apps(path))
-            identical = WindowsInteractionTools(True, configured, backend=tools.backend, platform_enabled=True,
-                                                input_monitor=FakeInputMonitor(), approved_apps_path=path)
-            self.assertEqual(list_approved_apps(path, identical.configured_app_ids), [])
-            self.assertFalse(identical.approve_open_app('notepad'))
-            self.assertFalse(identical.revoke_approved_app('notepad'))
-            self.assertEqual(identical.applications, configured)
-
-    def test_settings_page_can_add_an_open_app_without_a_card(self):
-        from veil.windows.windows_interaction import list_approved_apps
-        with tempfile.TemporaryDirectory() as directory:
-            tools, _backend, _approval, asked = self.make(directory, [])
-            self.assertEqual([c['app_id'] for c in tools.list_candidates()], ['fastorange'])
-            self.assertFalse(tools.approve_open_app('notopen'))
-            self.assertTrue(tools.approve_open_app('fastorange'))
-            self.assertIn('fastorange', tools.applications)
-            self.assertEqual(tools.list_candidates(), [])
-            self.assertEqual([a['app_id'] for a in list_approved_apps(Path(directory) / 'approved.json')], ['fastorange'])
-            self.assertEqual(asked, [])
-            self.assertIn('set_text', tools.applications['fastorange']['actions'])
-
-    def test_approval_is_not_granted_when_persistence_fails(self):
-        with tempfile.TemporaryDirectory() as directory:
-            tools, _backend, approval, _asked = self.make(directory, ['y'])
-            args = {'app_id': 'fastorange', 'window_id': self.WID, 'action': 'activate'}
-            with patch.object(tools, '_save_approved_app', side_effect=PermissionError('fixture')):
-                with self.assertRaises(PermissionError):
-                    tools.approve_open_app('fastorange')
-                _result, state, _ = tools.invoke('herd_window', args, approval)
-            self.assertEqual(state, '被拒绝')
-            self.assertNotIn('fastorange', tools.applications)
-
-    def test_corrupt_approved_apps_file_is_reported_and_never_overwritten(self):
-        from veil.core.agent_types import UserError
-        from veil.windows.windows_interaction import list_approved_apps
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'approved.json'
-            for before in ('{broken', '{"other": []}'):
-                with self.subTest(contents=before):
-                    path.write_text(before, encoding='utf-8')
-                    with self.assertRaises(UserError):
-                        list_approved_apps(path)
-                    tools, _backend, _approval, _asked = self.make(directory, [])
-                    with self.assertRaises(UserError):
-                        tools.approve_open_app('fastorange')
-                    self.assertEqual(path.read_text(encoding='utf-8'), before)
-                    self.assertNotIn('fastorange', tools.applications)
+            self.assertEqual(backend.actions, [('restore', None)])

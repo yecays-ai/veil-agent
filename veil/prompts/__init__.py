@@ -2,11 +2,12 @@
 import re
 from pathlib import Path
 
+from veil.paths import PROJECT_ROOT as ROOT
+
 from . import registry
 from .store import PromptStore
 from .tools import ToolText
 
-from veil.paths import PROJECT_ROOT as ROOT
 DEFAULTS = Path(__file__).with_name('defaults')
 OVERRIDES = ROOT / 'persona' / 'instructions'
 

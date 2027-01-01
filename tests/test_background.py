@@ -1,12 +1,17 @@
-from veil.chat.turn import BackgroundContext
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from veil.persona.background import (LIMITS, append_context_log, chunk_paragraph,
-                        select_background, split_background)
+from veil.chat.turn import BackgroundContext
 from veil.core.veil_agent import Budget, Character, Chat, Store
+from veil.persona.background import (
+    LIMITS,
+    append_context_log,
+    chunk_paragraph,
+    select_background,
+    split_background,
+)
 
 LIBRARY = '''Queens is home. Small apartment, broken radiator, rent that's always a little overdue.
 Keywords: Queens, 皇后区, apartment

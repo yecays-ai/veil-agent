@@ -68,11 +68,11 @@ class ControlReadResult(list):
         self.truncated = bool(truncated)
 
 
-def _text(value, maximum):
+def _text(value, maximum=None):
     if value is None:
         return ''
     s = ' '.join(str(value).replace('\x00', '').split())
-    return s if len(s) <= maximum else s[:maximum] + '…'
+    return s if maximum is None or len(s) <= maximum else s[:maximum] + '…'
 
 
 def _safe_attr(fn, default=None):
@@ -110,7 +110,7 @@ def _is_protected_window(w):
 
 
 def _control_labels(control):
-    return _text(control.Name, 240), _safe_attr(lambda: _text(control.AutomationId, 160), '')
+    return _text(control.Name), _safe_attr(lambda: _text(control.AutomationId), '')
 
 
 def _control_identity(window_id, control, path, auto_id, kind, name):
@@ -221,7 +221,7 @@ class WindowsDesktopBackend:
         for row in rows:
             self._cancelled(stopped)
             cls = _text(row['class_name'], 100)
-            title = _text(row['title'], MAX_WINDOW_TITLE)
+            title = _text(row['title'])
             if (row['cloaked'] or cls in _SHELL_CLASSES or SENSITIVE_WINDOW_TITLE.search(title)
                     or (not row['minimized'] and row['width'] <= 120 and row['height'] <= 100)):
                 continue
@@ -305,7 +305,7 @@ class WindowsDesktopBackend:
                     sens_input = sens_parent or (sensitive and kind in ('EditControl', 'DocumentControl'))
                     if not bool(control.IsOffscreen):
                         item = {'control_id': _control_identity(current['id'], control, path, auto_id, kind, name), 'type': kind[:80],
-                                'name': '' if sens_parent else name, 'automation_id': auto_id, 'parent_type': parent_type,
+                                'name': '' if sens_parent else _text(name, 240), 'automation_id': _text(auto_id, 160), 'parent_type': parent_type,
                                 'enabled': bool(control.IsEnabled), 'offscreen': False}
                         if kind in ('EditControl', 'DocumentControl') and (ro := _safe_attr(lambda c=control: bool(c.IsReadOnly))) is not None:
                             item['read_only'] = ro

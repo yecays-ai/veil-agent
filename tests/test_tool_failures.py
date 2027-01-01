@@ -1,15 +1,16 @@
-from tests.chat_fixture import write_character
-from veil.chat import tool_dispatch as chat_dispatch, tool_schemas as chat_tools
 import json
 import tempfile
-from contextlib import ExitStack
 import unittest
-from unittest.mock import Mock, patch
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from veil.tools.tool_failures import finalize, refusal
+from tests.chat_fixture import write_character
+from veil.chat import tool_dispatch as chat_dispatch
+from veil.chat import tool_schemas as chat_tools
 from veil.core.veil_agent import Budget, Chat, Store
+from veil.tools.tool_failures import finalize, refusal
 from veil.tools.tools_agent import FilesystemTools, open_tool_services
 from veil.windows.windows_observer import WindowsObservationTools
 

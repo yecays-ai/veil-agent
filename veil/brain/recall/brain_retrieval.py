@@ -1,15 +1,15 @@
 """Retrieve memory candidates from the local Brain index."""
 from __future__ import annotations
 
-from datetime import date
-from decimal import Decimal
-from functools import lru_cache
 import math
-from pathlib import Path
 import re
 import sqlite3
 import threading
 import time
+from datetime import date
+from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
 
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.storage.primitives import sha256_hex

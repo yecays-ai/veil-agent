@@ -1,6 +1,6 @@
 """Pinned, role-scoped Nowhere MCP runtime configuration."""
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from veil.paths import PROJECT_ROOT
 

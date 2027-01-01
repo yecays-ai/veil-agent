@@ -4,20 +4,20 @@ All tests run strictly offline in isolated TemporaryDirectory fixtures with zero
 and zero access to real user data.
 """
 from __future__ import annotations
-from tests.chat_fixture import record_fixture
 
-from contextlib import closing
-from decimal import Decimal
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 
+from tests.chat_fixture import record_fixture
 from veil.brain import brain_p4_api
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory

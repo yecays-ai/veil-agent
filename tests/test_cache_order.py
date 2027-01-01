@@ -7,9 +7,9 @@ from unittest.mock import patch
 
 from tests.timeline_support import timeline_payload
 from veil import prompts
-from veil.prompts.store import PromptStore
 from veil.core.facts import parse_cache_usage
 from veil.core.veil_agent import Budget, Character, Chat, Store
+from veil.prompts.store import PromptStore
 
 
 class CacheOrderTests(unittest.TestCase):

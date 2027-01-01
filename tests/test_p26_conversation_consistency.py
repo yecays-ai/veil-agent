@@ -330,7 +330,7 @@ class ConversationConsistencyTests(ChatTestCase):
         sources = []
 
         def model(messages, **kwargs):
-            self.assertIn('jot_about_lan', {tool['function']['name'] for tool in kwargs['tools']})
+            self.assertIn('profile_edit', {tool['function']['name'] for tool in kwargs['tools']})
             sources.append([m['content'].splitlines()[-1] for m in messages
                             if m['role'] == 'system' and 'chat:source-first' in m['content']])
             if len(sources) == 1:
@@ -674,9 +674,9 @@ class ConversationConsistencyTests(ChatTestCase):
         from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
         model, sent = _model_script(
-            _tool_message(('write', 'jot_about_lan', _fact_edit('fictional fact'))),
+            _tool_message(('write', 'profile_edit', _fact_edit('fictional fact'))),
             RuntimeError('provider unavailable'),
-            _tool_message(('write-again', 'jot_about_lan', _fact_edit('fictional fact'))),
+            _tool_message(('write-again', 'profile_edit', _fact_edit('fictional fact'))),
             _text_message('the file was already saved'),
         )
 
@@ -723,11 +723,11 @@ class ConversationConsistencyTests(ChatTestCase):
         from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '\u6210\u529f', 'file'))
         args = _fact_edit('fictional record')
-        model, _ = _model_script(_tool_message(('write', 'jot_about_lan', args)),
+        model, _ = _model_script(_tool_message(('write', 'profile_edit', args)),
                                  RuntimeError('provider unavailable'))
 
         chat, _, _ = self.make_chat(model)
-        chat.investigation.record('separate unfinished task', 'old-request', 'jot_about_lan',
+        chat.investigation.record('separate unfinished task', 'old-request', 'profile_edit',
                                   _fact_edit('unrelated'), '\u6210\u529f', 'other file', 'saved')
         chat.investigation.interrupt('tool_failure', 'old-request')
         with patch.object(chat_dispatch, '_execute_tool_call', execute):
@@ -735,7 +735,7 @@ class ConversationConsistencyTests(ChatTestCase):
                 chat.send('save the current fact')
         self.assertEqual(chat.investigation.read()['request_id'], 'old-request')
 
-        actions = iter([_tool_message(('again', 'jot_about_lan', args)),
+        actions = iter([_tool_message(('again', 'profile_edit', args)),
                         _text_message('the current fact was already saved')])
         reopened, _, shown = self.make_chat(lambda *a, **k: (next(actions), 10, 2, 0))
         inputs = iter([ChatAction('request_reply', {}), '/quit'])
@@ -769,7 +769,7 @@ class ConversationConsistencyTests(ChatTestCase):
     def test_request_reply_after_new_conversation_does_not_resume_or_close_old_failure(self):
         from veil.core.agent_types import _ToolExecution
         model, sent = _model_script(
-            _tool_message(('write', 'jot_about_lan', _fact_edit('old failed task'))),
+            _tool_message(('write', 'profile_edit', _fact_edit('old failed task'))),
             RuntimeError('fictional provider failure'),
             _text_message('a fresh reply'),
         )
@@ -785,7 +785,7 @@ class ConversationConsistencyTests(ChatTestCase):
     def test_retry_with_supplement_keeps_read_position_and_original_tool_receipt(self):
         from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
-        save = _tool_message(('save', 'jot_about_lan', _fact_edit('save once')))
+        save = _tool_message(('save', 'profile_edit', _fact_edit('save once')))
         steps = iter([save, None, 'wait', 'retried', save, 'regenerated'])
 
         def model(messages, **kwargs):
@@ -1001,10 +1001,10 @@ class ConversationConsistencyTests(ChatTestCase):
         from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
         model, _ = _model_script(
-            _tool_message(('a', 'jot_about_lan', _fact_edit('fact A'))), _text_message('version one'),
-            _tool_message(('repeat-a', 'jot_about_lan', _fact_edit('fact A')),
-                          ('b', 'jot_about_lan', _fact_edit('fact B'))), _text_message('version two'),
-            _tool_message(('a-again', 'jot_about_lan', _fact_edit('fact A'))), _text_message('version three'),
+            _tool_message(('a', 'profile_edit', _fact_edit('fact A'))), _text_message('version one'),
+            _tool_message(('repeat-a', 'profile_edit', _fact_edit('fact A')),
+                          ('b', 'profile_edit', _fact_edit('fact B'))), _text_message('version two'),
+            _tool_message(('a-again', 'profile_edit', _fact_edit('fact A'))), _text_message('version three'),
         )
         chat, hub, shown = self.make_chat(model)
         with patch.object(chat_dispatch, '_execute_tool_call', execute):
@@ -1091,7 +1091,7 @@ class ConversationConsistencyTests(ChatTestCase):
             with self.subTest(state=state):
                 arguments = _fact_edit('unconfirmed fact')
                 calls = iter([_text_message('old wording'),
-                              _tool_message(('repeat', 'jot_about_lan', arguments)),
+                              _tool_message(('repeat', 'profile_edit', arguments)),
                               _text_message('check the earlier result first')])
                 chat, hub, shown = self.make_chat(lambda *a, **k: (next(calls), 10, 2, 0))
                 execute = Mock()
@@ -1100,12 +1100,12 @@ class ConversationConsistencyTests(ChatTestCase):
                 request_id = self.store.read(chat.path)[-1]['request_id']
                 self.store.append('test/tools.jsonl', {
                     'request_id': request_id, 'call_id': 'uncertain',
-                    'tool': 'jot_about_lan', 'state': '进行中',
+                    'tool': 'profile_edit', 'state': '进行中',
                     'arguments_hash': tool_arguments_hash(json.dumps(arguments))})
                 if state != '进行中':
                     self.store.append('test/tools.jsonl', {
                         'request_id': request_id, 'call_id': 'uncertain',
-                        'tool': 'jot_about_lan', 'state': state, 'detail': 'interrupted during execution'})
+                        'tool': 'profile_edit', 'state': state, 'detail': 'interrupted during execution'})
                 request = processing.prepare_regeneration(chat, processing.latest_reply_message_id(chat))
                 inputs = iter([ChatAction('regenerate', request), '/quit'])
                 with patch.object(chat_dispatch, '_execute_tool_call', execute):

@@ -1,20 +1,18 @@
 """Ticket 133: wake count, quiet hours, honest approvals, own-work rewrite/trash, wake input window."""
-from tests.chat_fixture import write_character
-from veil.autonomy.wake_record import read_activity
 import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-
-from veil.core.agent_types import NOT_ASKED_TEXT, not_asked, TooLong
+from tests.chat_fixture import write_character
 from veil.autonomy.autonomy import AutonomyController
-from veil.tools.tools_agent import FilesystemTools
-from veil.core.veil_agent import ActivityState, Budget, Chat, Store
+from veil.autonomy.wake_record import read_activity
+from veil.core.agent_types import NOT_ASKED_TEXT, TooLong, not_asked
 from veil.core.character_config import parse_quiet_hours
+from veil.core.veil_agent import ActivityState, Budget, Chat, Store
 from veil.server.web_agent import Hub
-
+from veil.tools.tools_agent import FilesystemTools
 
 CONFIG = '''[autonomy]
 interval_minutes = 90

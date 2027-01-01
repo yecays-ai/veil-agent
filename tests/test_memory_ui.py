@@ -7,10 +7,11 @@ import urllib.request
 from types import SimpleNamespace
 
 import test_event_memory as fixtures
-from test_chat_send_ui import open_renderer, RENDERER_URL
+from test_chat_send_ui import RENDERER_URL, open_renderer
+
 from tests.renderer_fixture import RendererTestCase
-from veil.core.veil_agent import ActivityState
 from veil.brain.brain_p4_api import memory_sha256
+from veil.core.veil_agent import ActivityState
 from veil.server.web_agent import Hub, create_local_server
 
 
@@ -353,14 +354,15 @@ window.veilDesktop = new Proxy({
         self.assertFalse(errors, errors)
 
     def test_phone_and_desktop_show_actual_failures_and_keep_trace_and_health(self):
-        from veil.core.agent_types import now
+        from playwright.sync_api import expect
+
         from veil.brain.brain_health import load_health_settings, load_latest_report
         from veil.brain.experience_memory import ExperienceMemory, load_settings
         from veil.brain.storage.brain_migrate import migrate_role
+        from veil.core.agent_types import now
         from veil.server.mobile_gateway import create_server
         from veil.server.web_agent import start_server
         from veil.tools.user_notices import UserNotices
-        from playwright.sync_api import expect
 
         fixture = fixtures.EventMemoryTests()
         fixture.setUp()
