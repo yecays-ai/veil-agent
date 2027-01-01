@@ -1168,7 +1168,7 @@ daily_budget_cny = "2"
         self.save_activity_limits(self.chat, {'daily_max_runs': 1})
         self.controller.run()
         self.assertEqual(self.controller._eligible_count(), 1)
-        self.assertIsNone(self.controller.next_wake())
+        self.assertGreater(self.controller.next_wake().date(), datetime.now().astimezone().date())
         past = datetime.now().astimezone() - timedelta(minutes=1)
         with patch.object(self.controller, '_periodic_next_wake', return_value=past):
             self.assertFalse(self.controller.claim_due())

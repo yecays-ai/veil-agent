@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ChatMessage, NavId, StickerCatalog } from "../types/veil";
-import type { MobileDraftState, MobilePushState } from "../mobileTransport";
+import type { MobilePushState } from "../mobileTransport";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
 import { api, changesQuote, isConversationMessage, projectEvents, decorateChatMessage, previewChatText, fetchArchive } from "../liveChat";
@@ -25,7 +25,7 @@ export interface ChatWorkspaceProps {
   chatScope: boolean;
   mobile: boolean;
   onBackMobile?: () => void;
-  isEditingMobileDraft?: () => MobileDraftState;
+  isEditingMobileDraft?: () => boolean;
   timeline: ReturnType<typeof useLiveTimeline>;
   characterStyle: boolean;
   onCharacterStyle: (enabled: boolean) => void;
@@ -84,10 +84,11 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
 
   const ime = useRef(false);
   const composerPresence = () => {
-    const field = document.activeElement, mobileDraft = isEditingMobileDraft?.();
+    const field = document.activeElement;
     const editing = field instanceof HTMLTextAreaElement && field.matches("[data-chat-draft]") &&
-      (mobileDraft ?? document.hasFocus()) && (mobileDraft === "keyboard" || ime.current || !!field.value.trim());
-    return lock.current || delivery.stickerPending() || (!document.hidden && (tray.current || editing));
+      (isEditingMobileDraft?.() ?? document.hasFocus()) && (ime.current || !!field.value.trim());
+    const keyboard = mobile && document.documentElement.classList.contains("phone-keyboard-open");
+    return lock.current || delivery.stickerPending() || (!document.hidden && (keyboard || tray.current || editing));
   };
 
   function syncComposing(active = composerPresence(), reason?: "input" | "sent" | "renew") {

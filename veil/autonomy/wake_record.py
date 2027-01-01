@@ -77,8 +77,11 @@ def read_activity(chat, args):
         record = capability_record(chat.store.root / chat.cfg.id / 'capabilities.json')
         return record or 'No capability changes are recorded yet.', '成功', name
     if view == 'alarms' and chat.autonomy_controller and not chat.turn.dream:
-        alarms = {alarm['alarm_id']: alarm for alarm in chat.autonomy_controller._pending_alarms()}
-        return directory_page(args, 'alarms', list(alarms), alarms.get, ('alarm_id', 'at', 'reason', 'ref'))
+        alarms = {a['alarm_id']: a for a in chat.autonomy_controller._pending_alarms(recovering=True)}
+        for alarm in alarms.values():
+            if alarm['state'] == 'claimed':
+                alarm['state'] = 'waiting_for_recovery'
+        return directory_page(args, 'alarms', list(alarms), alarms.get, ('alarm_id', 'at', 'reason', 'ref', 'state'))
     if view == 'current':
         if not chat.turn.autonomy or chat.turn.dream or not chat.bg or not chat.bg.run_id:
             return 'No current wake.', '被拒绝', name

@@ -53,7 +53,7 @@ class WakeControlTests(unittest.TestCase):
         clock = patcher.start()
         clock.now.side_effect = lambda: self.current
         self.chat.budget.clock = lambda: self.current.isoformat()
-        return clock
+        self.record_wake(self.current - timedelta(hours=6))
 
     def record_wake(self, stamp=None):
         at = (stamp or self.current).isoformat()
@@ -61,24 +61,17 @@ class WakeControlTests(unittest.TestCase):
                                      current_focus='', next_step='', tools=[], lab_files_changed=[], result='完成', cost_cny='0'))
 
     def schedule_alarm(self, at, note):
-        result, state, _ = self.controller.set_my_alarm({'at': at.isoformat(), 'reason': note})
-        self.assertEqual(state, '成功', result)
-        return result
+        args = json.dumps({'at': at.isoformat(), 'reason': note})
+        call = SimpleNamespace(function=SimpleNamespace(name='set_my_alarm', arguments=args))
+        return chat_dispatch._execute_tool_call(self.chat, call, 'request', 'call', False).result
 
     def test_last_ordinary_slot_is_reserved_until_alarm_rings(self):
         self.reservation_clock()
-        self.record_wake(self.current - timedelta(hours=6))
         at = self.current + timedelta(hours=8)
-        # Use the actual tool dispatcher so the model receives the corrected receipt.
-        call = SimpleNamespace(function=SimpleNamespace(name='set_my_alarm', arguments=json.dumps({
-            'at': at.isoformat(), 'reason': 'Evening reminder'})))
-        execution = chat_dispatch._execute_tool_call(self.chat, call, 'request', 'call', False)
-        self.assertIn('1 reserved for scheduled wakes before natural wakes', execution.result)
+        self.assertIn('1 reserved', self.schedule_alarm(at, 'Evening reminder'))
         self.assertEqual(self.controller.status()['next_wake_at'], at.isoformat())
-        self.assertFalse(self.controller.due())
         self.assertFalse(self.controller.claim_due())
         self.current = at
-        self.assertTrue(self.controller.due())
         self.assertTrue(self.controller.claim_due())
         self.assertEqual(self.controller.claimed_wake_reason, 'Evening reminder')
         with patch('veil.autonomy.autonomy.now', return_value=self.current.isoformat()):
@@ -89,7 +82,6 @@ class WakeControlTests(unittest.TestCase):
 
     def test_same_time_alarms_share_slot_and_cancel_releases_reservation(self):
         self.reservation_clock(limit=3)
-        self.record_wake(self.current - timedelta(hours=6))
         first = self.current + timedelta(hours=2)
         second = self.current + timedelta(hours=4)
         self.schedule_alarm(first, 'First')
@@ -109,7 +101,6 @@ class WakeControlTests(unittest.TestCase):
 
     def test_tomorrow_alarm_and_newly_enabled_quiet_alarm_do_not_reserve_today(self):
         self.reservation_clock()
-        self.record_wake(self.current - timedelta(hours=6))
         tomorrow = self.current + timedelta(days=1)
         self.schedule_alarm(tomorrow, 'Tomorrow')
         self.assertTrue(self.controller.claim_due())
@@ -125,7 +116,6 @@ class WakeControlTests(unittest.TestCase):
 
     def test_reservation_does_not_block_garden_and_lower_limit_stays_hard(self):
         self.reservation_clock()
-        self.record_wake(self.current - timedelta(hours=6))
         at = self.current + timedelta(hours=2)
         self.schedule_alarm(at, 'Today')
         with patch.object(self.controller, 'garden_wake_enabled', return_value=True):
@@ -141,15 +131,22 @@ class WakeControlTests(unittest.TestCase):
 
     def test_tomorrow_alarm_visible_after_todays_limit_is_spent(self):
         self.reservation_clock(limit=1)
-        self.record_wake(self.current - timedelta(hours=6))
         at = self.current + timedelta(days=1)
         self.schedule_alarm(at, 'Tomorrow')
         self.assertEqual(self.controller.status()['next_wake_at'], at.isoformat())
         self.assertFalse(self.controller.claim_due())
+        self.activity.set_budget_limits({'daily_max_runs': 2})
+        self.record_wake()
+        self.current = self.current.replace(hour=23)
+        midnight = at.replace(hour=0)
+        self.assertEqual(self.controller.status()['next_wake_at'], midnight.isoformat())
+        self.current = midnight + timedelta(minutes=1)
+        self.assertTrue(self.controller.claim_due())
+        self.assertIsNone(self.controller.claimed_wake_reason)
+        self.assertEqual(self.controller.status()['next_wake_at'], self.current.isoformat())
 
     def test_accepted_garden_wake_survives_model_cooldown(self):
         self.reservation_clock(limit=1)
-        self.record_wake(self.current - timedelta(hours=6))
         router = self.chat.model_router
         now = router._now()
         primary = {'id': 'primary', 'key_set': True, 'provider': self.chat.cfg.provider}
@@ -166,7 +163,6 @@ class WakeControlTests(unittest.TestCase):
 
     def test_same_time_long_notes_reserve_more_than_one_batch(self):
         self.reservation_clock(limit=3)
-        self.record_wake(self.current - timedelta(hours=6))
         at = self.current + timedelta(hours=2)
         for i in range(5):
             receipt = self.schedule_alarm(at, str(i) + '字' * 299)

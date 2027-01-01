@@ -1283,13 +1283,14 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub.chat = chat
         return AutonomyController(chat, hub)
 
-    def _paused_alarm(self):
+    def _paused_alarm(self, *extra):
         harness, recover = _offline_until_recovered("Done.")
         self.now_dt = datetime.now().astimezone()
         _, store, _, chat, _ = self._make_chat(harness)
         runner = self._activity_runner(chat)
-        runner._save_alarms([dict(alarm_id='example', state='pending', reason='SYNTHETIC_ALARM_TEST',
-                                  at=(self.now_dt - timedelta(minutes=1)).isoformat())])
+        runner._save_alarms([dict(alarm_id=str(i), state='pending', reason=note,
+                                  at=(self.now_dt - timedelta(minutes=1)).isoformat())
+                             for i, note in enumerate(('SYNTHETIC_ALARM_TEST', *extra))])
         self.assertTrue(runner.claim_due())
         runner.run()
         task = chat.paused_tasks.paused_task()
@@ -1299,22 +1300,36 @@ class G202ModelRoutingTests(unittest.TestCase):
         return harness, recover, store, chat, runner, task
 
     def test_alarm_retry_only_consumes_once_after_restart_and_model_receives_note(self):
-        harness, recover, store, _, _, task = self._paused_alarm()
+        from veil.chat.tool_dispatch import _execute_tool_call
+
+        def invoke(name, **args):
+            call = SimpleNamespace(function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+            return _execute_tool_call(chat, call, 'request', 'call', False).result
+
+        harness, recover, store, chat, runner, task = self._paused_alarm('KEEP_THIS_NOTE')
+        alarms = json.loads(invoke('my_log', view='alarms'))['alarms']
+        self.assertEqual([a['state'] for a in alarms], ['waiting_for_recovery'] * 2)
+        invoke('set_my_alarm', at='', cancel=alarms[0]['alarm_id'])
         recover()
         self._advance(3600)
         _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
         runner = self._activity_runner(restarted)
-        self.assertEqual(runner._read_alarms()[0]['state'], 'claimed')
         due = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertIsNotNone(due)
         resume_claimed(restarted, due, runner.hub.output, runner=runner)
         self.assertEqual(restarted.paused_tasks.paused_task(task['id'])['status'], 'completed')
-        self.assertEqual(runner._read_alarms()[0]['state'], 'consumed')
+        self.assertEqual({a['state'] for a in runner._read_alarms()}, {'cancelled', 'consumed'})
         self.assertEqual(len(store.read('test/autonomy.jsonl')), 1)
         payload = str(harness.calls[-1]['messages'])
         self.assertIn('Scheduled wake note:', payload)
         self.assertNotIn('Scheduled wake report for', payload)
-        self.assertEqual(payload.count('SYNTHETIC_ALARM_TEST'), 1)
+        self.assertEqual(payload.count('KEEP_THIS_NOTE'), 1)
+        self.assertNotIn('SYNTHETIC_ALARM_TEST', payload)
+
+        _, _, _, chat, runner, _ = self._paused_alarm()
+        invoke('set_my_alarm', at='', cancel='all')
+        self.assertFalse(chat.paused_tasks.has_paused_tasks())
+        self.assertEqual(runner._read_alarms()[0]['state'], 'cancelled')
 
     def test_cancelled_alarm_recovery_marks_missed_only_after_terminal_state(self):
         _, _, _, chat, runner, task = self._paused_alarm()

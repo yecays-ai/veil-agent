@@ -1,11 +1,10 @@
 type MobilePushRoute = "chat" | "approval" | `approval=${string}`;
 export type MobilePushState = { enabled: boolean; busy: boolean; available: boolean; message: string };
-export type MobileDraftState = false | "focused" | "keyboard";
 type PushListener = (state: MobilePushState) => void;
 type MobileTransport = {
   bridge: Window["veilDesktop"];
   setMobileView: (chat: boolean, scroll?: HTMLElement | null) => void;
-  isEditingDraft: () => MobileDraftState;
+  isEditingDraft: () => boolean;
   setPushRouteHandler: (handler: (route: MobilePushRoute) => void) => () => void;
   configurePush: (listener: PushListener) => () => void;
   setPushEnabled: (enabled: boolean) => Promise<void>;
@@ -383,8 +382,7 @@ export function installMobileTransport(): MobileTransport | null {
   };
   installed = {
     bridge: window.veilDesktop,
-    isEditingDraft: () => activeDraft() && !dismissedKeyboard &&
-      (root.classList.contains("phone-draft-keyboard-open") ? "keyboard" : "focused"),
+    isEditingDraft: () => activeDraft() && !dismissedKeyboard,
     setMobileView(chat, element) {
       isChat = chat;
       scroll = element || null;
