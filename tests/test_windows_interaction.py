@@ -880,20 +880,18 @@ idle_seconds = 3
         self.assertFalse(payload['foreground'])
         backend.start_application.assert_called_once()
         backend.windows[-1].update(state='minimized', foreground=False)
-        activate = {**args, 'window_id': window_id, 'action': 'activate', 'observe': 'never'}
-        result, state, _ = tools.invoke('herd_window', activate, approval)
-        self.assertEqual(state, '成功', result)
-        self.assertEqual(backend.actions, [('activate', None)])
+        target = {**args, 'window_id': window_id}
+        for action in ('activate', 'minimize', 'restore'):
+            result, state, _ = tools.invoke('herd_window', {**target, 'action': action}, approval)
+            self.assertEqual(state, '成功', result)
         backend.start_application.assert_called_once()
-        for action in ('minimize', 'restore'):
-            self.assertEqual(tools.invoke('herd_window', {**args, 'window_id': window_id, 'action': action}, approval)[1], '被拒绝')
+        denied = {**target, 'control_id': 'c-' + '1' * 24, 'action': 'invoke'}
+        self.assertEqual(tools.invoke('poke_control', denied, approval)[1], '被拒绝')
+        activate = {**target, 'action': 'activate'}
         self.assertEqual(tools.invoke('herd_window', {**activate, 'window_id': WINDOW_ID}, approval)[1], '出错')
-        self.assertEqual(backend.actions, [('activate', None)])
         tools.discovered_applications[row['app_id']]['can_launch'] = False
         self.assertEqual(tools.invoke('herd_window', activate, approval)[1], '被拒绝')
-        self.assertEqual(backend.actions, [('activate', None)])
-        denied = {**args, 'window_id': window_id, 'control_id': 'c-' + '1' * 24, 'action': 'invoke'}
-        self.assertEqual(tools.invoke('poke_control', denied, approval)[1], '被拒绝')
+        self.assertEqual(backend.actions, [('activate', None), ('minimize', None), ('restore', None)])
         approval.assert_not_called()
 
     def test_windows_discover_apps_lists_and_filters_applications(self):

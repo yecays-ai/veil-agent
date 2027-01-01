@@ -1445,7 +1445,7 @@ class NativeMCPPolicyTests(unittest.TestCase):
                         result, state, _ = manager.invoke(name, {}, None)
                         self.assertEqual(state, expected)
                         if wanted == '最小化':
-                            self.assertIn('eye_window(view=list)', result)
+                            self.assertIn('执行结果待确认', result)
                         self.assertIn(wanted, result.detail)
                         self.assertNotIn('private fixture', result.detail)
                         self.assertNotIn('private fixture', manager._link('chrome_bridge').error)

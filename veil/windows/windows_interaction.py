@@ -76,7 +76,7 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
              'observe': _OBSERVE_PROP},
             ('app_id',)),
     local_tool('herd_window',
-            'Activate (also restores minimized), minimize, or restore an eligible window. Activation also accepts launch-only apps; minimize/restore require interaction access. Pass observe=auto for controls or force for controls and a clickable screenshot with activate/restore.',
+            'Activate (also restores minimized), minimize, or restore a launchable or interactive app window. For observable apps, activate/restore supports observe=auto for controls or force to include a screenshot.',
             {'app_id': {'type': 'string'}, 'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
              'action': {'type': 'string', 'enum': ['activate', 'minimize', 'restore']},
              'observe': _OBSERVE_PROP},
@@ -488,7 +488,7 @@ class WindowsInteractionTools:
 
         return self._run_observed(op, summary, should_stop, observe)
 
-    def _action_window(self, app_id, window_id, stopped, *, activation=False):
+    def _action_window(self, app_id, window_id, stopped, *, window_only=False):
         if not self.enabled:
             raise ObservationError('Windows interaction is no longer enabled.')
         if stopped():
@@ -504,7 +504,7 @@ class WindowsInteractionTools:
             if not candidate or candidate['app_id'] != app_id:
                 raise ObservationError('The current window is not an eligible task application.')
             return selected, candidate
-        if not app.get('can_interact', True) and not (activation and app.get('can_launch')):
+        if not app.get('can_interact', True) and not (window_only and app.get('can_launch')):
             raise ValueError('This app or action is not authorized.')
         if self.application_id_for(selected) != app_id:
             raise ObservationError('The selected window process path does not match the requested application.')
@@ -521,7 +521,7 @@ class WindowsInteractionTools:
         app_id, window_id = args['app_id'], args['window_id']
 
         def op(stop):
-            sel, app = self._action_window(app_id, window_id, stop, activation=action == 'activate')
+            sel, app = self._action_window(app_id, window_id, stop, window_only=True)
             res, _ = self._run_action_with_input_guard(
                 lambda s, sn: self.backend.manage_window(sel, action, s, self.input_monitor, sn), stop)
             payload = {'app_id': app_id, 'window_id': sel['id'], 'action': action,
