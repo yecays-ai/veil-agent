@@ -1160,18 +1160,6 @@ idle_seconds = 3
         backend._foreground_window = lambda: 12345
         backend._revalidate = lambda sel, _stop: {'handle': 12345, 'id': 'win1', 'app': 'paint'}
 
-        class DummyRect:
-            def __init__(self):
-                self.left = 0
-                self.top = 0
-                self.right = 800
-                self.bottom = 600
-
-        class DummyPoint:
-            def __init__(self):
-                self.x = 100
-                self.y = 100
-
         class FakeUser32:
             def IsWindow(self, _hwnd):
                 return True
@@ -1183,16 +1171,20 @@ idle_seconds = 3
         class FakeUia:
             def __init__(self):
                 self.moves = []
+                self.wait = 0
                 self.pressed = False
                 self.released = False
             def UIAutomationInitializerInThread(self):
                 from contextlib import nullcontext
                 return nullcontext()
-            def MoveTo(self, x, y):
+            def SetCursorPos(self, x, y):
                 self.moves.append((x, y))
-            def PressMouse(self, x, y):
+                return True
+            def PressMouse(self, x, y, waitTime=0.5):
+                self.wait += waitTime
                 self.pressed = True
-            def ReleaseMouse(self):
+            def ReleaseMouse(self, waitTime=0.5):
+                self.wait += waitTime
                 self.released = True
 
         fake_uia = FakeUia()
@@ -1218,20 +1210,26 @@ idle_seconds = 3
                                         monitor, None, targets=[{'name': 'Canvas'}])
         self.assertFalse(fake_uia.pressed)
 
-        # Successful click calls MoveTo, PressMouse, and ReleaseMouse in finally
         res = backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False, monitor, None, targets=[{}])
         self.assertEqual(res['action'], 'click')
         self.assertTrue(fake_uia.pressed)
         self.assertTrue(fake_uia.released)
 
         from veil.windows.windows_input import InteractionUncertain
+        fake_uia.moves.clear()
+        with patch('veil.windows.windows_input.time.sleep') as sleep:
+            backend.apply_canvas_action({'handle': 12345}, 'stroke', [[[50, 60], [178, 60]]],
+                                        lambda: False, monitor, None, targets=[{}])
+        self.assertEqual(fake_uia.moves, [(x, 160) for x in range(150, 279, 8)])
+        self.assertLess(fake_uia.wait + sum(call.args[0] for call in sleep.call_args_list), 1)
+
         press = fake_uia.PressMouse
         for foreground_change in (True, False):
             with self.subTest(foreground_change=foreground_change):
                 fake_uia.moves.clear()
                 fake_uia.pressed = fake_uia.released = False
-                def lose_target(x, y):
-                    press(x, y)
+                def lose_target(x, y, waitTime):
+                    press(x, y, waitTime)
                     backend._foreground_window = lambda: 67890 if foreground_change else 12345
                     monitor.changed_since = lambda _snapshot: not foreground_change
                 fake_uia.PressMouse = lose_target

@@ -575,14 +575,19 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 raise ObservationError('The canvas window lost the foreground or its client area changed.')
 
         auto = self._uia()
+
+        def move(x, y):
+            check_target()
+            with input_monitor.own_input():
+                if not auto.SetCursorPos(x, y):
+                    raise ObservationError('Could not move the pointer to the canvas point.')
+
         dispatched = False
         with auto.UIAutomationInitializerInThread():
             try:
                 for points, expected in zip(paths, targets, strict=True):
                     fx, fy = ox + points[0][0], oy + points[0][1]
-                    check_target()
-                    with input_monitor.own_input():
-                        auto.MoveTo(fx, fy)
+                    move(fx, fy)
                     time.sleep(0.02)
                     check_target()
                     if self.canvas_target(self._revalidate(current, stopped), points[0], stopped) != expected:
@@ -591,21 +596,19 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     try:
                         with input_monitor.own_input():
                             dispatched = True
-                            auto.PressMouse(fx, fy)
+                            auto.PressMouse(fx, fy, waitTime=0)
                         if len(points) == 1:
                             time.sleep(0.02)
                         for p1, p2 in zip(points, points[1:]):
                             steps = max(2 if action == 'drag' else 1, int(math.dist(p1, p2) / 8))
                             for i in range(1, steps + 1):
-                                check_target()
-                                with input_monitor.own_input():
-                                    auto.MoveTo(ox + int(p1[0] + (p2[0] - p1[0]) * i / steps),
-                                                oy + int(p1[1] + (p2[1] - p1[1]) * i / steps))
+                                move(ox + int(p1[0] + (p2[0] - p1[0]) * i / steps),
+                                     oy + int(p1[1] + (p2[1] - p1[1]) * i / steps))
                                 time.sleep(0.008)
                         check_target()
                     finally:
                         with input_monitor.own_input():
-                            auto.ReleaseMouse()
+                            auto.ReleaseMouse(waitTime=0)
             except Exception as exc:
                 if isinstance(exc, (ObservationError, InteractionError)) and not dispatched:
                     raise
