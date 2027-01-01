@@ -8,6 +8,7 @@ from pathlib import Path
 from veil.core.agent_types import UserError, identity_text, now
 from veil.core.facts import long_task_rows
 from veil.paths import atomic_write_bytes
+from veil.tools import approvals
 from veil.tools.host_turn import current_execution_task
 from veil.tools.job_control import (
     DIRECTORY_KEYS,
@@ -25,7 +26,7 @@ MAX_PROGRESS_ITEMS = 40
 TASK_UPDATE_TOOL = local_tool(
     'quest_update',
     'Create with title + goal. Update or focus by task_id. Set status=active to reopen completed work. '
-    'Completion needs progress_update evidence. Task text grants no permissions.',
+    'Completion needs progress_update evidence. User text edits require approval. Task text grants no permissions.',
     {
         'action': {'type': 'string', 'enum': ['create', 'update', 'focus']},
         'task_id': {'type': 'string'},
@@ -179,7 +180,7 @@ class LongTaskStore:
             return 'There is no active long-term task.'
         return json.dumps(self._summary(task, detail=detail), ensure_ascii=False, separators=(',', ':'))
 
-    def invoke(self, name, args, *, jobs=None, owner=False, task_control=False, should_stop=None, wake_id=None, turn=None):
+    def invoke(self, name, args, *, jobs=None, owner=False, task_control=False, should_stop=None, wake_id=None, turn=None, approval=None):
         if name == 'quest_check':
             if 'job_id' in args or args.get('action') == 'list':
                 return job_control(jobs, args, owner=owner, task_id=current_execution_task() if task_control else None, should_stop=should_stop)
@@ -221,20 +222,29 @@ class LongTaskStore:
             return json.dumps(current, ensure_ascii=False, separators=(',', ':')), '成功', current.get('title', '长期任务')
         if not isinstance(args, dict) or args.get('action') not in ('create', 'update', 'focus'):
             return 'Choose create, update or focus.', '被拒绝', '长期任务'
-        with self.store.mutex:
-            try:
+        try:
+            key = args.get('task_id')
+            if key is not None and not isinstance(key, str):
+                raise ValueError('Use a valid task ID.')
+            observed = None
+            if args['action'] == 'update' and args.keys() & {'title', 'goal'}:
+                observed = task = self.find(key)
+                changes = {k: {'before': task[k], 'after': args[k].strip()} for k in ('title', 'goal')
+                           if task and k in args and self._valid_text(args[k]) and task[k] != args[k].strip()}
+                if changes and task.get('user_text', True):
+                    approvals.authorize_edit(approval, '长期任务', f'#{key}\n' + json.dumps(changes, ensure_ascii=False), should_stop)
+            with self.store.mutex:
                 tasks = self.read_all()
-                key = args.get('task_id')
-                if key is not None and not isinstance(key, str):
-                    raise ValueError('Use a valid task ID.')
+                if observed is not None and self.find(key, current=tasks) != observed:
+                    raise ValueError('任务内容已更新，请重新读取后再操作。')
                 if args['action'] == 'focus':
                     if not turn or tasks.get(key, {}).get('status') != 'active' or set(args) != {'task_id', 'action'}:
                         raise ValueError('Focus requires an active task ID.')
                     turn.goal_id = key
                     return 'Current turn linked to task ' + key, '成功', tasks[key]['title']
                 return self._update(args, tasks, turn)
-            except ValueError as exc:
-                return str(exc), '被拒绝', '长期任务'
+        except (ValueError, approvals.ApprovalDenied) as exc:
+            return str(exc), '被拒绝', '长期任务'
 
     def for_thought(self, idea):
         if not idea:
@@ -270,6 +280,8 @@ class LongTaskStore:
                 title, goal = body.get('title', task['title']), body.get('content', task['goal'])
                 if not self._valid_text(title) or not self._valid_text(goal):
                     raise ValueError('invalid long task title or goal')
+                if (title.strip(), goal.strip()) != (task['title'], task['goal']):
+                    task['user_text'] = True
                 task.update(title=title.strip(), goal=goal.strip())
             if 'state' in body:
                 self._apply_progress(task, body['state'], body.get('progress_update'))
@@ -325,7 +337,7 @@ class LongTaskStore:
         if creating:
             task = {'task_id': uuid.uuid4().hex,
                     'status': 'active', 'progress': [], 'next_step': '', 'waiting_for': '',
-                    'completion_evidence': '', 'created_at': now()}
+                    'completion_evidence': '', 'created_at': now(), 'user_text': False}
         else:
             task = self._editable(tasks, args.get('task_id'), args.get('status'))
             if task.get('pause_revision') is not None:

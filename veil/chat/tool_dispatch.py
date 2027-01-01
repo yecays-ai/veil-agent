@@ -72,7 +72,7 @@ def local_mcp_tool(chat, arguments, autonomy):
 def _tool_approval(chat, name, autonomy):
     approval, should_stop = turn_approval(chat, autonomy), _stop_check(chat, autonomy)
     bg = chat.bg if autonomy else None
-    personal_edit = name in ('profile_edit', 'ongoing', 'hold', 'trace_mem', 'life_record')
+    personal_edit = name in ('profile_edit', 'ongoing', 'hold', 'trace_mem', 'life_record', 'quest_update')
     if autonomy and personal_edit:
         approval = None  # A deferred intent cannot approve a specific edit.
     if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
@@ -305,9 +305,10 @@ def _execute_tool_call(chat, call, request_id, tool_call_id, autonomy, offered=_
                 if private_browser and isinstance(result, tool_failures.Refusal):
                     activity_detail = result.detail
             elif chat.long_tasks.handles(name):
+                approval, should_stop = _tool_approval(chat, name, autonomy)
                 result, state, summary = chat.long_tasks.invoke(
                     name, args, **chat_tools.task_access(chat, autonomy), turn=chat.bg if autonomy else chat.turn,
-                    should_stop=_stop_check(chat, autonomy),
+                    approval=approval, should_stop=should_stop,
                 )
             elif chat.tools:
                 if name == 'mem_shelf':

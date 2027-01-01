@@ -336,6 +336,53 @@ max_output_tokens = 80
 max_result_bytes = 4096
 ''')
 
+    def test_chat_goal_edit_asks_before_changing_handwritten_text(self):
+        from tests.test_chat import _make_local_sdk_model
+
+        cfg = self.tool_character()
+        key = self.create()
+        for decision in ('n', 'stopped', 'stale', 'y'):
+            self.tasks.edit_from_desktop(key, dict(content='Handwritten goal'))
+            self.tasks.invoke('quest_update', dict(action='update', task_id=key, progress_update='Progress saved.'))
+            prompts = []
+
+            def responses():
+                def call(name, args):
+                    message = dict(role='assistant', content=None, tool_calls=[dict(type='function', id=name,
+                                   function=dict(name=name, arguments=json.dumps(args)))])
+                    return None, {'choices': [dict(index=0, finish_reason='tool_calls', message=message)]}
+
+                yield call('quest_check', dict(action='status'))
+                receipt = next(m['content'] for m in reversed(sent[-1]['messages']) if m['role'] == 'tool')
+                visible, _ = json.JSONDecoder().raw_decode(receipt[receipt.index('{'):])
+                self.assertEqual(visible['goal'], 'Handwritten goal')
+                yield call('quest_update', dict(action='update', task_id=visible['task_id'], goal='Replacement'))
+                yield 'Checked.', {}
+
+            def approve(prompt):
+                self.assertIn(key, prompt)
+                self.assertIn('Handwritten goal', prompt)
+                self.assertIn('Replacement', prompt)
+                prompts.append(prompt)
+                if decision == 'stale':
+                    self.tasks.edit_from_desktop(key, dict(content='Newer user save'))
+                if decision == 'stopped':
+                    chat.user_stop.set()
+                return 'n' if decision == 'n' else 'y'
+
+            client, model, sent = _make_local_sdk_model(self.store.root.parent, cfg, responses())
+            with client:
+                chat = Chat(cfg, self.store, Budget(self.store), model, approval=approve, output=lambda *_: None)
+                if decision == 'stopped':
+                    with self.assertRaises(RequestFailed):
+                        chat.send('Revise the current goal.')
+                else:
+                    chat.send('Revise the current goal.')
+            self.assertEqual(len(prompts), 1)
+            current = LongTaskStore(self.store, 'peter').read(key)
+            expected = 'Replacement' if decision == 'y' else 'Newer user save' if decision == 'stale' else 'Handwritten goal'
+            self.assertEqual(current['goal'], expected)
+
     def test_autonomous_trace_checkpoints_the_memory_id_not_changed_display_title(self):
         cfg = self.tool_character()
         schema = SimpleNamespace(name='trace_mem', description='edit memory', inputSchema={

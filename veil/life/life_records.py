@@ -11,7 +11,6 @@ from itertools import islice
 from emoji import is_emoji as valid_emoji
 
 from veil.core.agent_types import (
-    identity_text,
     now,
     semantic_role,
 )
@@ -40,7 +39,7 @@ LIFE_TOOL = local_tool(
     'Notes/events repeat daily or weekly. List a date range for occurrences. Update an event with occurrence_day '
     'to change that date only (state=cancelled skips it), omit to edit the series. Delete removes the series. '
     'List/history(id): offset/limit. For open-ended repeats total is null; use next_offset. '
-    'Read before edit or pass expected_revision. User text edits require approval. Delete only yours. Sticky: reply(id,content), delete_reply(id,reply_id). '
+    'Read before edit or pass expected_revision. Editing or deleting user text requires approval. Sticky: reply(id,content), delete_reply(id,reply_id). '
     'Period read-only. Empty emoji clears mood. Omit occurrence_day for the due check, or use YYYY-MM-DD '
     'for a past occurrence. Remind/snooze/cancel apply to weekly notes. snoozed_until needs timezone.',
     properties={
@@ -474,21 +473,20 @@ class LifeRecords(CalendarDB):
             except Exception as exc:  # the edit is already saved
                 logging.getLogger(__name__).warning('Life record saved but its notice failed (%s)', type(exc).__name__)
 
-    def delete(self, key, actor='user', *, expected_revision=None):
+    def delete(self, key, actor='user', *, expected_revision=None, approval=None, should_stop=None):
         actor = semantic_role(actor)
-        with self.transaction() as db:
+        with self.transaction(read=True) as db:
             row = record(db, key)
             if not row:
                 raise ValueError('record not found')
             _check_revision(row, expected_revision)
-            if actor == 'character' and row.get('created_by') != 'character':
-                raise ValueError(identity_text(
-                    '{user_name} wrote this record, so you cannot delete it. You may edit it, or ask her to delete it.',
-                    self.cfg,
-                ))
             deletable = ('event', 'note', 'sticky', 'plan', 'deadline') if actor == 'character' else ('event', 'note', 'sticky')
             if row.get('kind') not in deletable:
                 raise ValueError('record cannot be deleted')
+        if actor == 'character' and row.get('user_text', True):
+            approvals.authorize_edit(approval, '删除生活记录', json.dumps(row, ensure_ascii=False), should_stop)
+        with self.transaction() as db:
+            _check_revision(record(db, key), row['revision'])
             archive_record(db, row, actor, now())
 
     @staticmethod
@@ -895,7 +893,7 @@ class LifeRecords(CalendarDB):
                     raise ValueError('delete requires id')
                 if 'occurrence_day' in args:
                     raise ValueError('Use update with state=cancelled to skip one event. Delete removes the entire series.')
-                self.delete(key, 'character', expected_revision=expected)
+                self.delete(key, 'character', expected_revision=expected, approval=approval, should_stop=should_stop)
                 return 'Deleted.', '成功', 'life record'
             elif action in ('create', 'update'):
                 if action == 'create' and key:
