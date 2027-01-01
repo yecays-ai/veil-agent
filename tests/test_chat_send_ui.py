@@ -145,7 +145,7 @@ class ChatSendUITests(unittest.TestCase):
 
         return fixture, token, request
 
-    def test_consecutive_messages_wait_for_typing_but_not_empty_focus(self):
+    def test_desktop_waits_for_focus_to_leave_after_consecutive_sends(self):
         fixture, token, request = self.paired_chat()
 
         def scenario(_):
@@ -156,7 +156,9 @@ class ChatSendUITests(unittest.TestCase):
                 draft.fill('First thought')
                 draft.press('Enter')
                 expect(page.get_by_text('First thought', exact=True)).to_be_visible()
-                # Clicking an already empty composer must not clear the sent deadline.
+                page.wait_for_timeout(1600)
+                fixture.model.assert_not_called()
+                # Empty but focused is still composing.
                 fixtures = page.evaluate("""() => {
                     const request = window.veilDesktop.request;
                     window.blankClickComposing = [];
@@ -172,9 +174,13 @@ class ChatSendUITests(unittest.TestCase):
                 self.assertTrue(all(req['composing'] for req in page.evaluate('window.blankClickComposing')))
                 page.wait_for_timeout(1600)
                 fixture.model.assert_not_called()
-                draft.press('Enter')
-                expect(page.get_by_text('A fictional reply', exact=True)).to_be_visible(timeout=8000)
+                page.locator('button[data-mode="send"]').click()
                 expect(draft).to_be_focused()
+                expect(draft).to_have_value('')
+                page.wait_for_timeout(1600)
+                fixture.model.assert_not_called()
+                page.locator('[data-chat-scroll]').click(position={'x': 4, 'y': 4})
+                expect(page.get_by_text('A fictional reply', exact=True)).to_be_visible(timeout=8000)
                 fixture.model.assert_called_once()
                 self.assertEqual([r['content'] for r in fixture.store.read('test/chat.jsonl') if r['role'] == 'user'],
                                  ['First thought', 'One more detail'])
@@ -219,6 +225,7 @@ class ChatSendUITests(unittest.TestCase):
                                                  (_text_message(f'Finished {sid}'), 80, 20, 0)]
                     draft.fill(f'Run {sid} fixture')
                     phone.get_by_role('button', name='发送', exact=True).tap()
+                    draft.blur()
                     card = phone.locator('button.veil-transaction-card').filter(has_text=f'MCP 服务 {sid}')
                     expect(card).to_be_visible(timeout=15000)
                     self.assertFalse((root / sid).exists())
@@ -314,6 +321,7 @@ class ChatSendUITests(unittest.TestCase):
                 desk_draft.press('Enter')
                 expect(desk.get_by_text('Desktop takes over', exact=True)).to_be_visible()
                 expect(desk_draft).to_have_value('')
+                desk_draft.blur()
                 expect(desk.get_by_text('A fictional reply', exact=True)).to_have_count(2, timeout=8000)
                 self.assertEqual(fixture.model.call_count, 2)
 
@@ -727,6 +735,7 @@ class ChatSendUITests(unittest.TestCase):
             expect(page.get_by_text('my comment', exact=True)).to_be_visible()
             self.assertEqual(attempts, [attempts[0], attempts[0]])
             fixture.model.return_value = (_text_message('received'), 100, 20, 0)
+            draft.blur()
             fixture._run_one_chat_input(chat)
             sent = fixture.store.read(chat.path)[-2]
             self.assertEqual((sent['content'], sent['reply_to']), ('my comment', 'source'))
@@ -808,6 +817,7 @@ class ChatSendUITests(unittest.TestCase):
             draft.fill('Mango')
             draft.press('Enter')
             expect(desk.get_by_text('Mango', exact=True)).to_be_visible()
+            draft.blur()
             self.assertTrue(fixture.hub.busy)
             fixture._run_one_chat_input(chat)
             expect(search.get_by_text('Mango', exact=True)).to_be_visible()
@@ -2007,8 +2017,7 @@ class ChatSendUITests(unittest.TestCase):
                 self.assertTrue(fixture.wait(lambda: [row.get('message_id') for row in
                     fixture.store.read('test/chat.jsonl') if row.get('role')=='user'] == [first,second]))
                 send.click()
-                if mobile:
-                    composer.blur()
+                composer.blur()
                 expect(composer).to_have_value('')
                 expect(send).to_be_disabled()
                 self.assertEqual(len(set(sent)), 3)
