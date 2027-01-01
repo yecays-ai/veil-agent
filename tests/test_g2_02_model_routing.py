@@ -11,7 +11,7 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
-from tests.chat_fixture import save_role_options, save_fallbacks
+from tests.chat_fixture import save_fallbacks, save_role_options
 from tests.file_tool_fixture import file_tool_options
 from veil.chat import reply_cadence
 from veil.chat import tool_schemas as chat_tools

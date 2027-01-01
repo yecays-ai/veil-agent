@@ -1,4 +1,3 @@
-from tests.chat_fixture import record_fixture
 import json
 import sqlite3
 import tempfile
@@ -11,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from test_recall_rotation import seed_brain_rows
 
+from tests.chat_fixture import record_fixture
 from veil.brain.memory_agent import Memory, memory_dir
 from veil.brain.memory_native import NativeMemoryTools
 from veil.brain.storage.brain_migrate import migrate_role

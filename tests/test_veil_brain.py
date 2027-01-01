@@ -1,11 +1,11 @@
 """VEIL Brain schema, canonical digest, check_db, and inspect tests."""
 import shutil
-from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from veil.brain.storage import brain_writer, veil_brain
 
@@ -28,8 +28,9 @@ class VeilBrainTests(unittest.TestCase):
             brain_writer.refresh_digest(conn)
 
     def test_reindex_preview_is_read_only_and_refuses_missing_current_tables(self):
-        from io import StringIO
         from contextlib import redirect_stdout
+        from io import StringIO
+
         from scripts.embedding_reindex import main
         from veil.brain.storage.brain_authority import initialize
 
@@ -51,6 +52,7 @@ class VeilBrainTests(unittest.TestCase):
 
     def test_current_schema_gate_rejects_missing_columns_and_tables_without_editing(self):
         from types import SimpleNamespace
+
         from veil.brain.storage.brain_authority import initialize
         from veil.brain.storage.brain_migrate import migrate_role
 

@@ -1,19 +1,19 @@
 """Ticket 363: every explicit save remains distinct, updates rewrite the whole memory,
 merged copies are archived (not deleted), and Lan can lock, restore and see what changed."""
 import sqlite3
+import tempfile
+import unittest
 from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-import tempfile
-import unittest
 from unittest.mock import Mock, patch
 
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.tools.tools_agent import FilesystemTools, mount_tools
 from veil.core.veil_agent import Budget, Character, Store
+from veil.tools.tools_agent import FilesystemTools, mount_tools
 
 
 def memory_character():
@@ -132,6 +132,7 @@ class RewriteTests(Fixture):
     def setUp(self):
         super().setUp()
         from test_brain_writer import seed_memory
+
         from veil.brain.storage import brain_writer
         with closing(brain_writer.connect_write(self.memory.brain_authority.db_path)) as db:
             self.a = seed_memory(db, {'title': 'Fog Tide', 'body': 'on 11-06 i bet her a week on fog tide.'})['memory_id']

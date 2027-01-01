@@ -1,6 +1,5 @@
 """P6-S1: deterministic retrieval, card and metadata fixes.
 """
-from tests.chat_fixture import record_fixture
 import sqlite3
 import tempfile
 import unittest
@@ -10,6 +9,7 @@ from unittest.mock import patch
 
 from test_brain_writer import edit_seed, seed_memory
 
+from tests.chat_fixture import record_fixture
 from veil.brain.memory_agent import Memory
 from veil.brain.recall import brain_retrieval
 from veil.brain.storage import brain_writer

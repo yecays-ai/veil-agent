@@ -14,8 +14,8 @@ class Pr460EvidenceTests(unittest.TestCase):
         self.lc = LearnedContext(Path(tmp.name), 'fake', {'file': 'learned-context.json'})
         self.lc.root.mkdir()
         self.chat_path = self.lc.root / 'chat.jsonl'
-        from veil.brain.storage.brain_authority import initialize
         from veil.brain.storage import brain_events, brain_writer
+        from veil.brain.storage.brain_authority import initialize
 
         path = self.lc.root / 'brain.db'
         initialize(path)

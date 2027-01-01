@@ -6,7 +6,6 @@ Covers the two blockers and the non-blocking diagnostics gaps found after #452 m
   2. the new structured retrieval/degradation diagnostics reach the API layers P4/P5 read;
   4. a keyword-only retrieval fallback keeps the vector failure reason in diagnostics.
 """
-from tests.chat_fixture import record_fixture
 import json
 import unittest
 from types import SimpleNamespace
@@ -16,6 +15,7 @@ from test_brain_writer import seed_memory
 from test_p6_s1_deterministic_fixes import BrainFixture as MemoryFixture
 from test_p6_s1_deterministic_fixes import CountingEmbedder
 
+from tests.chat_fixture import record_fixture
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_read import BrainRead
 from veil.server.activity_view import live_context, tool_activity_snapshot

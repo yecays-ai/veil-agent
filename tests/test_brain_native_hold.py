@@ -1,10 +1,11 @@
 """P2-A: a real native hold behind the authority adapter writes Brain."""
 import sqlite3
-from contextlib import closing
 import unittest
+from contextlib import closing
 from types import SimpleNamespace
 
 from test_p3_1_brain_only import BrainFixture
+
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -38,8 +39,9 @@ class NativeHoldAuthorityTests(BrainFixture):
 
     def test_startup_rejects_unconverted_pending_or_duplicate_events_without_writing(self):
         from test_native_memory import fixture_event_append
-        from veil.core.veil_agent import UserError
+
         from veil.brain.storage import brain_events, brain_writer
+        from veil.core.veil_agent import UserError
         with closing(brain_writer.connect_write(self.db)) as db:
             with brain_writer._write_tx(db):
                 brain_events.upsert_stage(db, {'stage_id': 's-legacy', 'event_id': 'e-legacy',
