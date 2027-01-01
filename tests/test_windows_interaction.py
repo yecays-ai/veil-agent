@@ -1182,6 +1182,7 @@ idle_seconds = 3
             ('invalid_action', {}),
             ('drag', {'x': True, 'y': 1, 'to_x': 5, 'to_y': 6}),
             ('stroke', {'points': [[50, 60]]}),
+            ('stroke', {'strokes': [[[1, 2]] * 501]}),
             ('stroke', {'strokes': [[[1, 2], [3, 4]], [[1, 2], [3]]]}),
             ('save_to_lab', {'lab_path': '../../system32/evil.png'}),
             ('save_to_lab', {'save_path': 'unrequested.png'}),

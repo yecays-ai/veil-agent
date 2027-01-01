@@ -45,6 +45,7 @@ from veil.windows.windows_discovery import (
 )
 
 MAX_KEYBOARD_FALLBACK_CHARS = 200
+MAX_STROKE_POINTS = 500
 
 
 class InteractionError(RuntimeError):
@@ -717,8 +718,8 @@ def canvas_action(tools, args, should_stop, summary, approval):
         return save_canvas(tools, target, args, should_stop, summary)
     if action == 'stroke':
         paths = args.get('strokes') or [args.get('points') or args.get('path')]
-        if not isinstance(paths, list) or any(not isinstance(p, list) or not 2 <= len(p) <= 500 for p in paths):
-            return WindowsToolResult('Each stroke needs 2 to 500 points.'), '被拒绝'
+        if not isinstance(paths, list) or any(not isinstance(p, list) or not 2 <= len(p) <= MAX_STROKE_POINTS for p in paths):
+            return WindowsToolResult(f'Each stroke needs 2 to {MAX_STROKE_POINTS} points.'), '被拒绝'
     else:
         paths = [[[args.get('x'), args.get('y')]]]
         if action == 'drag':
