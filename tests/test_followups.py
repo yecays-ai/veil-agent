@@ -170,6 +170,25 @@ class FollowupTests(ChatTestCase):
         answers = [r['input_message_ids'] for r in self.store.read(chat.path) if r['role'] == 'assistant']
         self.assertEqual(answers, [['second'], ['first']])
 
+    def test_reply_later_daily_cap_over_100_and_next_day_reset(self):
+        cfg = replace(self.cfg, tools={**self.cfg.tools, 'reply_later_daily_wakes': 101})
+        chat = Chat(cfg, self.store, Budget(self.store), Mock())
+        current = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+        row = dict(batch_id='batch-1', due=(current - timedelta(minutes=1)).isoformat(),
+                   note='think again', state='pending', source_ids=[], reply_route=[None])
+        followups.save(chat, {'pending': [dict(row, id='first'), dict(row, id='second')],
+                              'wake_log': [(current - timedelta(days=1)).isoformat()]
+                              + [(current - timedelta(minutes=i)).isoformat() for i in range(100)]})
+        with patch.object(chat_cadence, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = current
+            self.assertEqual(chat.claim_due_reply_later()['id'], 'first')
+            self.assertEqual(len(followups.read(chat)['wake_log']), 101)
+            self.assertEqual(chat.claim_due_reply_later(), {'daily_cap': current.date().isoformat()})
+            self.assertEqual(followups.pending(chat)[0]['id'], 'second')
+            clock.now.return_value = current + timedelta(days=1)
+            self.assertEqual(chat.claim_due_reply_later()['id'], 'second')
+            self.assertEqual(followups.read(chat)['wake_log'], [clock.now.return_value.isoformat()])
+
     def test_reply_later_cap_does_not_starve_a_paused_turn(self):
         router = Mock()
         router.claim_due_paused_task.return_value = {'id': 'paused'}

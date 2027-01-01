@@ -11,7 +11,6 @@ from veil.chat.session import is_chat_command
 from veil.core.agent_types import MESSAGE_ID_RE, external_chat_source
 
 TYPING_MAX_WAIT_SECONDS = 90.0
-FOLLOWUP_SECONDS = 1.2
 
 
 class SubmissionReceipt(NamedTuple):
@@ -159,7 +158,7 @@ class InputCoordinator:
             self.transcribing_voice = bool(active)
             self.cond.notify_all()
 
-    def set_composing(self, composing, client_id=None, seq=None, *, source=None, activity=True, sent=False):
+    def set_composing(self, composing, client_id=None, seq=None, *, source=None, activity=True):
         with self.cond:
             if self._is_stopping():
                 return False
@@ -172,9 +171,9 @@ class InputCoordinator:
                 self.composing_client_seqs[key] = seq
             current = self.clock()
             self.composing_until = {k: end for k, end in self.composing_until.items() if end > current}
-            if composing or sent:
+            if composing:
                 timeout = TYPING_MAX_WAIT_SECONDS if self._composing_timeout is None else self._composing_timeout
-                self.composing_until[key] = current + (timeout if composing else FOLLOWUP_SECONDS)
+                self.composing_until[key] = current + timeout
                 if activity:
                     self.composing_owner = owner
             else:

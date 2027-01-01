@@ -7,7 +7,7 @@ from veil.core.agent_types import UserError
 
 
 def valid_ref(ref):
-    if not isinstance(ref, str) or len(ref) > 160:
+    if not isinstance(ref, str):
         return False
     kind, _, key = ref.partition(':')
     return not ref or (kind in ('life', 'task', 'thought', 'ongoing', 'memory', 'ledger', 'garden') and bool(key.strip()))

@@ -42,14 +42,14 @@ CHECKUP = _fn('memory_checkup', description=(
            'archive_id': _p('string'), 'revision': _p('integer'), 'text': _p('string')}, req=['action'])
 AUTONOMY_HISTORY = _fn('my_log', description=_ACTIVITY_DESCRIPTION,
     props={'view': _p('string', enum=['recent', 'directory', 'detail', 'today_stats']), **_ACTIVITY_READ})
-_FOLLOWUP_REF = _p('string', maxLength=160, description='life/task/ongoing/thought/memory/ledger/garden:ID')
+_FOLLOWUP_REF = _p('string', description='life/task/ongoing/thought/memory/ledger/garden:ID')
 AUTONOMY_SET_NEXT_WAKE = _fn(
     'set_my_alarm',
-    description='One-time future local alarm. Too soon returns the earliest allowed time. Survives restarts and silent rhythm. Respects night quiet hours and daily wake quota.',
-    props={'at': _p('string', description='Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.', maxLength=64),
+    description='One-time future local alarm. Survives restarts and silent rhythm. Respects night quiet hours and daily wake quota.',
+    props={'at': _p('string', description='Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.'),
            'ref': _FOLLOWUP_REF,
-           'reason': _p('string', description='Required when scheduling. Note to your future self.', maxLength=300),
-           'cancel': _p('string', description='Only with an empty at: the alarm id to cancel, or "all".', maxLength=32)}, req=('at',))
+           'reason': _p('string', description='Required when scheduling. Note to your future self.'),
+           'cancel': _p('string', description='Only with an empty at: the alarm id to cancel, or "all".')}, req=('at',))
 REQUEST_APPROVAL = _fn(
     'beg_lan',
     description='Ask {user_name} once. Action records intent only. Never duplicate a tool’s approval card.',
@@ -65,7 +65,7 @@ AUTONOMY_SET_WAKE_RHYTHM = _fn(
     props={'mode': _p('string', enum=['normal', 'silent', 'custom']),
            'minutes': _p('integer', description='How long the choice lasts (not needed for normal).', minimum=1),
            'interval_minutes': _p('integer', description='Only for custom: average minutes between natural wakes.', minimum=1),
-           'reason': _p('string', description='One short sentence on why, for your future self.', maxLength=300)}, req=('mode',))
+           'reason': _p('string', description='Why you chose this rhythm.')}, req=('mode',))
 SEND_MESSAGE = _fn('bubble_up', props={'text': _p('string'), 'done': _p('boolean', description='True ends the turn.')}, req=())
 STAY_SILENT = _fn('stay_silent', props={'id': _p('string')})
 REPLY_LATER = _fn('reply_later', props={

@@ -35,12 +35,9 @@ from veil.tools import approvals
 from veil.tools.tool_facts import interrupted_wake_tools, lab_files_changed
 
 MAX_CONTEXT_BYTES = 32 * 1024
-MAX_ALARM_REASON_CHARS = 300
 ALARM_CONTEXT_BYTES = MAX_CONTEXT_BYTES // 8
 ALARM_STATES = {'pending', 'claimed', 'consumed', 'missed', 'cancelled'}
-ALARM_HISTORY_LIMIT = 10
 RHYTHM_MODES = ('normal', 'silent', 'custom')
-MIN_NATURAL_GAP = 20
 
 
 class BackgroundRunState:
@@ -151,24 +148,19 @@ class AutonomyController:
         chat.budget.autonomy_daily = chat.cfg.autonomy['daily_budget_cny']
         root = chat.store.root / chat.cfg.id
         self.path = f'{chat.cfg.id}/autonomy.jsonl'
-        self.active_path, self.alarm_path = root / 'autonomy-active.json', root / 'autonomy-alarm.json'
+        self.active_path = root / 'autonomy-active.json'
         self.rhythm_path, self.quiet_path = root / 'autonomy-rhythm.json', root / 'autonomy-quiet.json'
         self.interval = timedelta(minutes=chat.cfg.autonomy['interval_minutes'])
-        self.min_alarm_gap = timedelta(minutes=chat.cfg.autonomy.get('min_alarm_gap_minutes', 15))
         self.quiet_hours = chat.cfg.autonomy.get('quiet_hours')
         self.quiet_default = chat.cfg.autonomy.get('quiet_hours_enabled', self.quiet_hours is not None)
         self.started_at = datetime.fromisoformat(now())
         self.rows = chat.store.read(self.path)
-        claimed = {a['alarm_id'] for a in self._read_alarms() if a['state'] == 'claimed'}
-        if claimed:
-            # No active marker means the process never got to dispatch. Otherwise don't guess or replay.
-            reason = 'delivery unconfirmed after interruption' if self.active_path.exists() else 'wake stopped before model dispatch'
-            self._transition_alarms(claimed, 'missed', reason)
+        self.claimed_alarm_ids = set()
+        self._recover_alarms()
         self._recover_active()
         self._validate_rows()
         self._read_rhythm()
         self.active, self.claimed_wake_reason, self.missed_shown = False, None, set()
-        self.claimed_alarm_ids = set()
         self.garden_wake_pending = set()
 
     def _validate_rows(self):
@@ -193,63 +185,102 @@ class AutonomyController:
 
     @staticmethod
     def _valid_alarm(alarm):
-        if (not isinstance(alarm, dict) or not isinstance(alarm.get('alarm_id'), str) or not alarm['alarm_id']
-                or alarm.get('state') not in ALARM_STATES or not isinstance(alarm.get('at'), str)
-                or not isinstance(alarm.get('reason'), str) or len(alarm['reason']) > MAX_ALARM_REASON_CHARS):
-            raise UserError('Scheduled wake state is incomplete. Keep the data folder intact.')
-        cleaned = {k: v for k, v in alarm.items() if k != 'time'}
-        if alarm['state'] == 'cancelled':
-            return cleaned
         try:
-            datetime.fromisoformat(alarm['at']).astimezone()
-        except (ValueError, OverflowError, OSError) as exc:
-            raise UserError('Scheduled wake time is invalid. Keep the data folder intact.') from exc
-        if alarm['state'] == 'pending' and not alarm['reason'].strip():
-            raise UserError('Scheduled wake reason is missing. Keep the data folder intact.')
-        return cleaned
+            if not isinstance(alarm['alarm_id'], str) or not alarm['alarm_id'] or alarm['state'] not in ALARM_STATES:
+                raise ValueError
+            if not isinstance(alarm['reason'], str) or alarm['state'] == 'pending' and not alarm['reason'].strip():
+                raise ValueError
+            if alarm['state'] != 'cancelled':
+                datetime.fromisoformat(alarm['at']).astimezone()
+        except (TypeError, KeyError, ValueError, OverflowError, OSError) as exc:
+            raise UserError('Scheduled wake state is incomplete. Keep the data folder intact.') from exc
+        return alarm
 
-    def _read_alarms(self):
-        data = _load_json(self.alarm_path, None, 'Scheduled wake state could not be read safely. Keep the data folder intact.')
-        if data is None:
-            return []
-        if isinstance(data, dict) and 'alarms' in data:
-            if not isinstance(data['alarms'], list):
-                raise UserError('Scheduled wake state is incomplete. Keep the data folder intact.')
-            return [self._valid_alarm(a) for a in data['alarms']]
-        return [self._valid_alarm(data)]
+    def _read_alarms(self, state=None):
+        state = state if state is not None else self.chat.paused_tasks.read()
+        recovering = [a for task in state['paused_tasks'] for a in task.get('alarms', ())]
+        return [self._valid_alarm(a) for a in state['alarms'] + recovering]
 
-    def _save_alarms(self, alarms):
-        keep, done = [], []
-        for alarm in alarms:
-            unreported = alarm['state'] == 'missed' and not alarm.get('missed_reported')
-            if alarm['state'] in ('pending', 'claimed') or unreported:
-                keep.append(alarm)
-            else:
-                done.append(alarm)
-        self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-alarm.json', {'alarms': done[-ALARM_HISTORY_LIMIT:] + keep})
+    def _recover_alarms(self):
+        state = self.chat.paused_tasks.read()
+        claimed = [a for a in state['alarms'] if self._valid_alarm(a)['state'] == 'claimed']
+        if claimed:
+            reason = 'delivery unconfirmed after interruption' if self.active_path.exists() else 'wake stopped before model dispatch'
+            for alarm in claimed:
+                alarm.update(state='missed', missed_reason=reason)
+            self.chat.paused_tasks.save(state)
 
-    def _pending_alarms(self):
-        return sorted((a for a in self._read_alarms() if a['state'] == 'pending'), key=lambda a: self._local_time(a['at']))
+    def _pending_alarms(self, records=None, *, recovering=False):
+        if records is None:
+            records = self._read_alarms()
+        alarms = (a for a in records if a['state'] == 'pending' or
+                  recovering and a['state'] == 'claimed' and a['alarm_id'] not in self.claimed_alarm_ids)
+        return sorted(alarms, key=lambda a: self._local_time(a['at']))
 
     @staticmethod
     def _local_time(value):
         return datetime.fromisoformat(value).astimezone()
 
-    def _transition_alarms(self, ids, state, reason=None):
-        try:
-            alarms = self._read_alarms()
-            for alarm in alarms:
-                if alarm['alarm_id'] in ids:
+    @staticmethod
+    def _alarm_note(alarm):
+        return alarm['reason'] + (' ' + alarm['ref'] if alarm.get('ref') else '')
+
+    @staticmethod
+    def _alarm_note_bytes(note):
+        return len(json.dumps(note, ensure_ascii=False).encode()) + 2
+
+    def _alarm_batches(self, current, pending):
+        batch, at, remaining = [], None, ALARM_CONTEXT_BYTES
+        quiet = self.quiet_enabled()
+        for alarm in pending:
+            when = self._local_time(alarm['at'])
+            if quiet and self._quiet_bounds(when):
+                continue
+            when = max(current, when)
+            size = self._alarm_note_bytes(self._alarm_note(alarm))
+            if batch and (when != at or size > remaining):
+                yield at, batch
+                batch, remaining = [], ALARM_CONTEXT_BYTES
+            batch.append(alarm)
+            remaining -= size
+            at = when
+        if batch:
+            yield at, batch
+
+    def alarm_notes(self, batch):
+        notes = [self._alarm_note(a) for a in batch]
+        spare = ALARM_CONTEXT_BYTES - sum(map(self._alarm_note_bytes, notes))
+        for index, alarm in enumerate(batch):
+            if alarm.get('ref'):
+                detail = followup_context.describe_followup(self.chat, alarm)
+                extra = self._alarm_note_bytes(detail) - self._alarm_note_bytes(notes[index])
+                if extra <= spare:
+                    notes[index] = detail
+                    spare -= extra
+        return notes[0] if len(notes) == 1 else notes
+
+    def _transition_alarms(self, ids, state, reason=None, *, reported=()):
+        with self.chat.store.mutex:
+            ledger = self.chat.paused_tasks.read()
+            for alarm in self._read_alarms(ledger):
+                if alarm['alarm_id'] in ids and alarm['state'] == 'claimed':
                     alarm['state'] = state
                     if reason:
                         alarm['missed_reason'] = reason
-            self._save_alarms(alarms)
-        except OSError as exc:
-            raise UserError('Scheduled wake state could not be updated safely; no wake was started. Keep the data folder intact.') from exc
+                elif alarm['alarm_id'] in reported:
+                    alarm['missed_reported'] = True
+            self.chat.paused_tasks.save(ledger)
 
     def set_my_alarm(self, args):
+        try:
+            with self.chat.store.mutex:
+                return self._set_my_alarm(args, self.chat.paused_tasks.read())
+        except UserError:
+            return 'The change could not be confirmed. Check my_log(view=alarms).', '出错', 'set_my_alarm'
+
+    def _set_my_alarm(self, args, ledger):
         if not isinstance(args, dict):
-            return 'The scheduled wake was not changed because the arguments are invalid.', '被拒绝', 'set_my_alarm'
+            return 'Expected alarm arguments.', '被拒绝', 'set_my_alarm'
         at, reason, cancel = args.get('at'), args.get('reason', ''), args.get('cancel', '')
         if not isinstance(at, str) or not isinstance(cancel, str):
             return 'The at value must be a local ISO timestamp, or an empty string to cancel.', '被拒绝', 'set_my_alarm'
@@ -257,46 +288,50 @@ class AutonomyController:
             target = cancel.strip()
             if not target:
                 return 'To cancel a scheduled wake, give its ID or use cancel: all.', '被拒绝', 'set_my_alarm'
-            chosen = [a for a in self._pending_alarms() if target == 'all' or a['alarm_id'] == target]
+            alarms = self._pending_alarms(self._read_alarms(ledger), recovering=True)
+            chosen = [a for a in alarms if target in ('all', a['alarm_id'])]
             if not chosen:
                 return 'There is no matching scheduled wake to cancel.', '成功', 'no scheduled wake'
-            try:
-                self._transition_alarms({a['alarm_id'] for a in chosen}, 'cancelled')
-            except UserError:
-                return 'The scheduled wake could not be cancelled safely; its previous state was preserved.', '出错', 'cancel scheduled wake'
+            for alarm in chosen:
+                alarm['state'] = 'cancelled'
+            self.chat.paused_tasks.save(ledger)
             return f'Cancelled {len(chosen)} scheduled wake(s).', '成功', 'cancel scheduled wake'
         if not self.activity.enabled():
             return 'Autonomous activity is paused. Resume it before scheduling a wake.', '被拒绝', 'set_my_alarm'
-        if not isinstance(reason, str):
-            return 'The reason must be one short sentence.', '被拒绝', 'set_my_alarm'
+        if not isinstance(reason, str) or not reason.strip():
+            return 'Give a note for this wake.', '被拒绝', 'set_my_alarm'
         ref = args.get('ref', '')
         if not followup_context.valid_ref(ref):
             return 'Use a valid follow-up ref.', '被拒绝', 'set_my_alarm'
-        reason = ' '.join(reason.split())
-        if not reason or len(reason) > MAX_ALARM_REASON_CHARS:
-            return f'The reason must contain 1 to {MAX_ALARM_REASON_CHARS} characters.', '被拒绝', 'set_my_alarm'
+        reason = reason.strip()
         try:
             scheduled = datetime.fromisoformat(at.strip()).astimezone()
         except (ValueError, OverflowError, OSError):
             return 'The at value must be a valid local ISO timestamp.', '被拒绝', 'set_my_alarm'
         current = datetime.now().astimezone()
-        if scheduled < (earliest := current + self.min_alarm_gap):
-            return f'The wake time cannot be earlier than {earliest.isoformat()}. No alarm was saved.', '被拒绝', 'set_my_alarm'
-        if self.quiet_enabled() and self._quiet_bounds(scheduled):
+        if scheduled <= current:
+            return 'Choose a future time. No alarm was saved.', '被拒绝', 'set_my_alarm'
+        if self.in_quiet(scheduled):
             return (identity_text(f'{scheduled.isoformat()} is inside the night quiet hours ({self.quiet_text()}) {{user_name}} set; '
                                   'no autonomous wake happens then. Choose a time outside them.', getattr(self.chat, 'cfg', None)), '被拒绝', 'set_my_alarm')
-        try:
-            alarms = self._read_alarms()
-            alarm = {'alarm_id': uuid.uuid4().hex[:8], 'at': scheduled.isoformat(), 'reason': reason, 'state': 'pending', 'set_at': current.isoformat()}
-            if ref:
-                alarm['ref'] = ref
-            self._save_alarms(alarms + [alarm])
-        except OSError:
-            return 'The scheduled wake could not be saved safely; the previous state was preserved.', '出错', 'set_my_alarm'
+        alarm = {'alarm_id': uuid.uuid4().hex[:8], 'at': scheduled.isoformat(), 'reason': reason,
+                 'state': 'pending', 'set_at': current.isoformat()}
+        if ref:
+            alarm['ref'] = ref
+        if self._alarm_note_bytes(self._alarm_note(alarm)) > MAX_CONTEXT_BYTES:
+            return 'The note and reference exceed the wake context.', '被拒绝', 'set_my_alarm'
+        ledger['alarms'].append(alarm)
+        self.chat.paused_tasks.save(ledger)
         day = self._today(scheduled)
         used, limit = self._eligible_count(day), self.activity.wake_limit(self.chat.cfg, day)
-        note = (f' All {limit} wakes for that day are already used, so it will not happen; choose a later day.' if used >= limit
-                else f' That day has {limit - used} of {limit} wakes left so far; regular wakes use them too.')
+        reserved = sum(self._today(at) == day for at, _ in self._alarm_batches(current, self._pending_alarms(ledger['alarms'])))
+        remaining = max(limit - used, 0)
+        note = (f' All {limit} wakes for that day are already used, so it will not happen unless more slots become available.'
+                if not remaining else
+                f' That day has {remaining} of {limit} wakes left, with {min(reserved, remaining)} '
+                'reserved for scheduled wakes before natural wakes.')
+        if reserved > remaining > 0:
+            note += ' There are more scheduled wake slots than remaining; earlier alarms have priority.'
         return (f'Wake {alarm["alarm_id"]} is scheduled for {scheduled.isoformat()}. Your note: {reason}{note}'
                 ' It rings even if your natural rhythm is set to quiet or off.', '成功', f'{scheduled.isoformat()} | {reason}')
 
@@ -306,62 +341,47 @@ class AutonomyController:
             return {'mode': 'normal'}
         try:
             mode = data['mode']
-            if mode == 'quieter':  # Read existing temporary settings as an equivalent interval.
-                mode = data['mode'] = 'custom'
-                data['interval_minutes'] = max(1, round(self.interval.total_seconds() / 60 * 2.5))
+            set_at = datetime.fromisoformat(data['set_at'])
+            if mode == 'normal':
+                return {'mode': mode, 'since': set_at}
             until = datetime.fromisoformat(data['until'])
-            if until.tzinfo is None:
-                until = until.astimezone()
-            set_at = datetime.fromisoformat(data['set_at']).astimezone()
-            if mode not in RHYTHM_MODES or mode == 'normal' or not isinstance(data.get('reason'), str):
+            if datetime.now().astimezone() >= until:
+                return {'mode': 'normal', 'since': until}
+            if mode not in RHYTHM_MODES or not isinstance(data.get('reason'), str):
                 raise ValueError(mode)
             if mode == 'custom' and (type(data['interval_minutes']) is not int or data['interval_minutes'] < 1):
                 raise ValueError(data['interval_minutes'])
         except (KeyError, TypeError, ValueError) as exc:
             raise UserError('Wake rhythm setting is invalid. Keep the data folder intact.') from exc
-        if datetime.now().astimezone() >= until:
-            return {'mode': 'normal', 'since': until}
-        return {**{k: v for k, v in data.items() if k != 'time'}, 'until': until, 'set_at': set_at, 'since': set_at}
+        return {**data, 'until': until, 'since': set_at}
 
     def adjust_my_clock(self, args):
         if not isinstance(args, dict) or args.get('mode') not in RHYTHM_MODES:
             return 'mode must be one of: ' + ', '.join(RHYTHM_MODES) + '.', '被拒绝', 'adjust_my_clock'
         mode, current = args['mode'], datetime.now().astimezone()
         if mode == 'normal':
-            rhythm = self._read_rhythm()
-            if rhythm['mode'] == 'normal':
+            if self._read_rhythm()['mode'] == 'normal':
                 return 'Your natural wake rhythm is already normal.', '成功', 'rhythm normal'
-            # End the actual active setting, keeping the existing on-disk format readable by older builds.
-            record = {k: v for k, v in rhythm.items() if k not in ('since', 'until', 'set_at')}
-            record.update(until=current.isoformat(), set_at=rhythm['set_at'].isoformat())
+            record = {'mode': mode, 'set_at': current.isoformat()}
+        else:
+            minutes, reason = args.get('minutes'), args.get('reason', '')
+            interval = args.get('interval_minutes') if mode == 'custom' else minutes
+            if any(type(n) is not int or n < 1 for n in (minutes, interval)) or not isinstance(reason, str):
+                return 'Use whole positive minutes and a text note.', '被拒绝', 'adjust_my_clock'
             try:
-                self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-rhythm.json', record)
-            except OSError:
-                return 'The rhythm could not be changed safely; the previous setting stays.', '出错', 'adjust_my_clock'
-            return 'Your natural wake rhythm is back to normal now.', '成功', 'rhythm normal'
-        minutes, reason = args.get('minutes'), args.get('reason', '')
-        if type(minutes) is not int or minutes < 1:
-            return 'Use a positive whole number of minutes.', '被拒绝', 'adjust_my_clock'
-        if not isinstance(reason, str) or not ' '.join(reason.split()) or len(reason) > MAX_ALARM_REASON_CHARS:
-            return f'The reason must contain 1 to {MAX_ALARM_REASON_CHARS} characters.', '被拒绝', 'adjust_my_clock'
-        try:
-            until = current + timedelta(minutes=minutes)
-        except OverflowError:
-            return 'Choose a duration within the calendar range.', '被拒绝', 'adjust_my_clock'
-        record = {'mode': mode, 'until': until.isoformat(), 'set_at': current.isoformat(), 'reason': ' '.join(reason.split())}
-        if mode == 'custom':
-            interval = args.get('interval_minutes')
-            if type(interval) is not int or interval < 1:
-                return 'Choose a positive interval in whole minutes.', '被拒绝', 'adjust_my_clock'
-            try:
+                until = current + timedelta(minutes=minutes)
                 current + timedelta(minutes=interval)
             except OverflowError:
-                return 'Choose an interval within the calendar range.', '被拒绝', 'adjust_my_clock'
-            record['interval_minutes'] = interval
+                return 'Choose a duration and interval within the calendar range.', '被拒绝', 'adjust_my_clock'
+            record = {'mode': mode, 'until': until.isoformat(), 'set_at': current.isoformat(), 'reason': reason.strip()}
+            if mode == 'custom':
+                record['interval_minutes'] = interval
         try:
             self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-rhythm.json', record)
         except OSError:
             return 'The rhythm could not be changed safely; the previous setting stays.', '出错', 'adjust_my_clock'
+        if mode == 'normal':
+            return 'Your natural wake rhythm is back to normal now.', '成功', 'rhythm normal'
         return (identity_text(f'Natural wake rhythm set: {self.rhythm_text()} Scheduled wakes you set still ring. '
                               "{user_name}'s daily limit and quiet hours still apply.", getattr(self.chat, 'cfg', None)), '成功', f'rhythm {mode} {minutes}min')
 
@@ -374,16 +394,13 @@ class AutonomyController:
         if rhythm['mode'] == 'normal':
             return f'normal (natural wakes about every {round(self._mean_interval(rhythm))} minutes on average).'
         left = max(int((rhythm['until'] - datetime.now().astimezone()).total_seconds() // 60), 0)
-        mode = rhythm['mode']
-        if mode == 'silent':
-            what = 'no natural wakes'
-        else:
-            what = f'custom, about every {rhythm["interval_minutes"]} minutes'
-        return f'{what} until {rhythm["until"].strftime("%H:%M")} ({left} min left), then normal again. You set it because: {json.dumps(rhythm["reason"], ensure_ascii=False)}.'
+        what = 'no natural wakes' if rhythm['mode'] == 'silent' else f'custom, about every {rhythm["interval_minutes"]} minutes'
+        note = f' You set it because: {json.dumps(rhythm["reason"], ensure_ascii=False)}.' if rhythm['reason'] else ''
+        return f'{what} until {rhythm["until"].strftime("%H:%M")} ({left} min left), then normal again.{note}'
 
     def _natural_wait(self, reference, mean):
         rng = random.Random(f'{reference.isoformat()}|{mean:.1f}')
-        return max(min(rng.gammavariate(3, 1 / 3) * mean, 3 * mean), min(MIN_NATURAL_GAP, mean / 3))
+        return rng.gammavariate(3, 1 / 3) * mean
 
     def _periodic_next_wake(self, state):
         try:
@@ -415,21 +432,31 @@ class AutonomyController:
             # No representable natural wake. Explicit alarms still participate in next_wake.
             return None
 
-    def next_wake(self):
+    def next_wake(self, *, current=None, pending=None, remaining=None):
         state = self.activity.snapshot()
-        if not state['enabled'] or activity_paused(self.chat.cfg, 'autonomy') or self._eligible_count() >= self.daily_max_runs:
+        if not state['enabled'] or activity_paused(self.chat.cfg, 'autonomy'):
             return None
+        current = current or datetime.now().astimezone()
+        today = self._today(current)
+        if remaining is None:
+            remaining = self.activity.wake_limit(self.chat.cfg, today) - self._eligible_count(today)
         periodic = self._periodic_next_wake(state)
-        if periodic is not None and self.quiet_enabled() and (bounds := self._quiet_bounds(max(periodic, datetime.now().astimezone()))):
-            periodic = max(periodic, bounds[1])
-        for alarm in self._pending_alarms():
-            alarm_at = self._local_time(alarm['at'])
-            if self.quiet_enabled() and self._quiet_bounds(alarm_at):
-                continue
-            if periodic is None or alarm_at <= periodic:
-                return alarm_at
-            break
-        return periodic
+        if periodic is not None:
+            if remaining <= 0 and periodic.date() <= current.date():
+                periodic = (current + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            if self.quiet_enabled() and (bounds := self._quiet_bounds(max(current, periodic))):
+                periodic = bounds[1]
+        natural_day = self._today(max(current, periodic)) if periodic else None
+        days = {natural_day: []} if natural_day else {}
+        for at, _ in self._alarm_batches(current, self._pending_alarms() if pending is None else pending):
+            days.setdefault(self._today(at), []).append(at)
+        for day, alarms in sorted(days.items()):
+            slots = remaining if day == today else self.activity.wake_limit(self.chat.cfg, day) - self._eligible_count(day)
+            if day == natural_day and len(alarms) < slots:
+                return min(periodic, alarms[0]) if alarms else periodic
+            if alarms and slots > 0:
+                return alarms[0]
+        return None
 
     def _recover_active(self):
         try:
@@ -559,23 +586,6 @@ class AutonomyController:
             used += 1
         return used
 
-    def _wake_blocked(self, current, due_alarms, *, garden=False):
-        limit = self.daily_max_runs
-        if self._eligible_count() >= limit:
-            if due_alarms:
-                self._transition_alarms({a['alarm_id'] for a in due_alarms}, 'missed', 'daily wake limit reached')
-                due_alarms.clear()
-            if not garden or limit <= 0:
-                return True
-        if self.in_quiet(current):
-            if due_alarms:
-                self._transition_alarms({a['alarm_id'] for a in due_alarms}, 'missed', 'night quiet hours')
-            return True
-        if quiet_ids := {a['alarm_id'] for a in due_alarms if self.in_quiet(self._local_time(a['at']))}:
-            self._transition_alarms(quiet_ids, 'missed', 'night quiet hours')
-            due_alarms[:] = [a for a in due_alarms if a['alarm_id'] not in quiet_ids]
-        return wake_context.routes_cooling(self.chat)
-
     def garden_wake_enabled(self):
         return (self.chat.cfg.autonomy.get('garden_wake_enabled') is True and self.daily_max_runs > 0
                 and self.chat.mcp_services.available_for_chat('galatea_garden'))
@@ -584,69 +594,74 @@ class AutonomyController:
         return self.activity.enabled() and not activity_paused(self.chat.cfg, 'autonomy') and not self.in_quiet()
 
     def queue_garden_wake(self, reason):
-        if not self.wake_allowed() or not self.garden_wake_enabled() or wake_context.routes_cooling(self.chat):
+        if not self.wake_allowed() or not self.garden_wake_enabled():
             return None
         coalesced = bool(self.garden_wake_pending)
         self.garden_wake_pending.add(reason)
         return coalesced
 
     def due(self, *, allow_periodic=True):
-        return self._scheduled_wake(allow_periodic, claim=False)
+        with self.chat.store.mutex:
+            return self._scheduled_wake(allow_periodic, claim=False)
 
     def claim_due(self, *, allow_periodic=True):
-        return self._scheduled_wake(allow_periodic, claim=True)
+        with self.chat.store.mutex:
+            return self._scheduled_wake(allow_periodic, claim=True)
 
     def _scheduled_wake(self, allow_periodic, *, claim):
         if not self.activity.enabled() or activity_paused(self.chat.cfg, 'autonomy'):
             self.garden_wake_pending.clear()
             return False
         current = datetime.now().astimezone()
-        alarms = [a for a in self._pending_alarms() if self._local_time(a['at']) <= current]
+        ledger = self.chat.paused_tasks.read()
+        pending = self._pending_alarms(self._read_alarms(ledger))
         if self.garden_wake_pending and not self.garden_wake_enabled():
             self.garden_wake_pending.clear()
-        if self._wake_blocked(current, alarms, garden=self.garden_wake_pending):
+        limit = self.daily_max_runs
+        remaining = limit - self._eligible_count()
+        quiet = self.in_quiet(current)
+        due, missed = [], False
+        for alarm in pending:
+            at = self._local_time(alarm['at'])
+            if at > current:
+                break
+            if remaining <= 0 or quiet or self.in_quiet(at):
+                reason = 'daily wake limit reached' if remaining <= 0 else 'night quiet hours'
+                alarm.update(state='missed', missed_reason=reason)
+                missed = True
+            else:
+                due.append(alarm)
+        if missed:
+            self.chat.paused_tasks.save(ledger)
+            pending = [a for a in pending if a['state'] == 'pending']
+        if quiet or limit <= 0:
             self.garden_wake_pending.clear()
             return False
-        if alarms:
-            if claim:
-                ids, notes = set(), []
-                remaining = ALARM_CONTEXT_BYTES
-                for alarm in alarms:
-                    note = alarm['reason']
-                    if alarm.get('ref'):
-                        note = followup_context.describe_followup(self.chat, alarm)
-                        if len(json.dumps(note, ensure_ascii=False).encode()) + 2 > ALARM_CONTEXT_BYTES:
-                            note = alarm['reason'] + ' ' + alarm['ref']
-                    remaining -= len(json.dumps(note, ensure_ascii=False).encode()) + 2
-                    if remaining < 0:
-                        break
-                    ids.add(alarm['alarm_id'])
-                    notes.append(note)
-                self._transition_alarms(ids, 'claimed')
-                self.claimed_alarm_ids = ids
-                self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
-            return True
-        next_at = self.next_wake() if allow_periodic else None
-        # If both are due, alternate using the last completed activity, not a new counter.
-        if next_at is not None and current >= next_at and (
-                not self.garden_wake_pending or not self.rows or self.rows[-1].get('wake_source') == 'garden'):
-            if claim:
-                self.claimed_alarm_ids.clear()
+        next_at = self.next_wake(current=current, pending=pending, remaining=remaining) if not due and allow_periodic and remaining > 0 else None
+        natural = next_at is not None and current >= next_at
+        if not (due or natural or self.garden_wake_pending) or wake_context.routes_cooling(self.chat):
+            return False
+        if claim:
+            if due:
+                _, batch = next(self._alarm_batches(current, due))
+                notes = self.alarm_notes(batch)
+                for alarm in batch:
+                    alarm['state'] = 'claimed'
+                self.chat.paused_tasks.save(ledger)
+                self.claimed_alarm_ids = {a['alarm_id'] for a in batch}
+                self.claimed_wake_reason = notes
+            elif natural and (not self.garden_wake_pending or not self.rows or self.rows[-1].get('wake_source') == 'garden'):
                 self.claimed_wake_reason = None
-            return True
-        if self.garden_wake_pending:
-            if claim:
-                self.claimed_alarm_ids.clear()
+            else:
                 self.claimed_wake_reason = {'source': 'garden', 'reasons': sorted(self.garden_wake_pending),
                                             'uses_ordinary_wake_slot': False, 'cost_budget': 'shared_daily'}
                 self.garden_wake_pending.clear()
-            return True
-        return False
+        return True
 
     def status(self):
         next_at = self.next_wake()
         return {
-            'next_wake_at': next_at.isoformat() if next_at else None,
+            'next_wake_at': max(next_at, datetime.now().astimezone()).isoformat() if next_at else None,
             'activity_history': _activity_history(self.chat, self.rows[-20:]),
             'activity_stats': daily_activity_stats(self.rows),
             'autonomy_busy': self.active, 'wakes_today': self._eligible_count(), 'daily_max_runs': self.daily_max_runs,
@@ -672,12 +687,12 @@ class AutonomyController:
         )
 
     def send_wake(self, **send):
-        context = self._context(self.chat.bg.wake_reason)
         try:
+            context = self._context(self.chat.bg.wake_reason)
             return self.chat.send(context.text, autonomy=True, memory_query=context.memory_query, **send)
         finally:
             if self.chat.bg.turn and self.chat.bg.turn.model_received_input:
-                self._mark_missed_reported()
+                self._confirm_alarm_delivery()
 
     def _missed_alarm_text(self):
         try:
@@ -694,24 +709,16 @@ class AutonomyController:
             line = (f'Scheduled wake report for {alarm["at"]}: {reason}. '
                     f'Your note was: {json.dumps(alarm["reason"], ensure_ascii=False)}\n')
             remaining -= len(line.encode())
-            if remaining < 0:
+            if remaining < 0 and lines:
                 break
             self.missed_shown.add(alarm['alarm_id'])
             lines.append(line)
         return ''.join(lines)
 
-    def _mark_missed_reported(self):
-        shown, self.missed_shown = self.missed_shown, set()
-        if not shown:
-            return
-        try:
-            alarms = self._read_alarms()
-            for a in alarms:
-                if a['alarm_id'] in shown:
-                    a['missed_reported'] = True
-            self._save_alarms(alarms)
-        except (OSError, UserError):
-            pass
+    def _confirm_alarm_delivery(self):
+        if self.claimed_alarm_ids or self.missed_shown:
+            self._transition_alarms(self.claimed_alarm_ids, 'consumed', reported=self.missed_shown)
+            self.missed_shown.clear()
 
     def _background_state(self):
         return getattr(self.hub, 'background_state', None)
@@ -725,11 +732,12 @@ class AutonomyController:
     def run(self):
         wake_reason, self.claimed_wake_reason = self.claimed_wake_reason, None
         garden = isinstance(wake_reason, dict) and wake_reason.get('source') == 'garden'
-        ids, self.claimed_alarm_ids = self.claimed_alarm_ids, set()
+        ids = self.claimed_alarm_ids
         if not self.wake_allowed() or (garden and not self.garden_wake_enabled()):
             try:
                 if ids:
                     self._transition_alarms(ids, 'pending')
+                    self.claimed_alarm_ids.clear()
             finally:
                 if state := self._background_state():
                     state.reset_claim()
@@ -784,11 +792,10 @@ class AutonomyController:
             finally:
                 delivery.close()
                 self.active = False
-            if ids:
+            if self.claimed_alarm_ids:
+                self.claimed_alarm_ids = set()
                 turn = bg.turn if bg else None
-                if turn and turn.model_received_input:
-                    self._transition_alarms(ids, 'consumed')
-                else:
+                if not (turn and turn.model_received_input):
                     reason = 'delivery unconfirmed' if turn and turn.actual_model else 'wake stopped before model dispatch'
                     self._transition_alarms(ids, 'missed', reason)
             if not self.rows or self.rows[-1].get('started_at') != started_at:

@@ -19,6 +19,13 @@ LOCAL_KEY = 'local-' * 5
 GATEWAY_KEY = 'gateway-' * 5
 
 
+def simulate_keyboard(page):
+    page.add_init_script("""let fakeHeight;
+        Object.defineProperty(visualViewport, 'height', {get: () => fakeHeight ?? innerHeight});
+        window.testKeyboardHeight = h => {fakeHeight = h; visualViewport.dispatchEvent(new Event('resize'))};
+    """)
+
+
 @contextmanager
 def serve(server):
     worker = Thread(target=server.serve_forever, daemon=True)
@@ -1048,9 +1055,7 @@ class MobileLanTest(TestCase):
                 browser = pw.chromium.launch(executable_path=os.environ.get('VEIL_CHROMIUM_PATH') or None)
                 for width, height, keyboard in ((390, 844, 310), (430, 932, 350)):
                     page = browser.new_page(viewport={'width': width, 'height': height}, has_touch=True, is_mobile=True)
-                    page.add_init_script("""let fakeHeight=innerHeight;
-                        Object.defineProperty(visualViewport,'height',{get:()=>fakeHeight});
-                        window.testKeyboardHeight=h=>{fakeHeight=h;visualViewport.dispatchEvent(new Event('resize'))}""")
+                    simulate_keyboard(page)
                     page.goto(f'http://127.0.0.1:{port}/mobile/?t={KEY}')
                     page.locator('.dock-bar .app-tile').first.tap()
                     page.locator('.imsg-pinned-card').first.tap()
@@ -1087,7 +1092,7 @@ class MobileLanTest(TestCase):
                     box.fill('fixture phone message')
                     page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
-                    # Sending can clear composing before the keyboard resize fires.
+                    # The keyboard can close without blurring the empty textarea.
                     with page.expect_request(lambda r: len(sent_texts) == 3 and r.url.endswith('/api/composing')
                                              and r.post_data_json.get('composing') is False, timeout=2000):
                         with page.expect_request(lambda r: r.url.endswith('/api/send') and len(sent_texts) == 3):
@@ -1098,25 +1103,16 @@ class MobileLanTest(TestCase):
                         # iOS can dismiss its keyboard without blurring the focused textarea.
                         page.evaluate('height=>testKeyboardHeight(height)', height)
                     expect(box).to_be_focused()
-                    # Empty focus/keyboard is not composing. Actual text restores the wait.
-                    blank_composing = []
-                    def record_composing(request):
-                        if request.url.endswith('/api/composing'):
-                            blank_composing.append(request.post_data_json)
-                    page.on('request', record_composing)
+                    # Clearing the draft keeps the keyboard open. Only dismissal releases the wait.
                     box.tap()
                     page.evaluate('height=>testKeyboardHeight(height)', height-keyboard)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(1)
-                    with page.expect_request(lambda r: r.url.endswith('/api/composing') and
-                                             r.post_data_json.get('composing') is True, timeout=2000):
-                        box.fill('typing again')
-                    self.assertTrue(blank_composing)
-                    self.assertTrue(all(r.get('composing') is True for r in blank_composing))
-                    page.remove_listener('request', record_composing)
+                    box.fill('typing again')
+                    box.fill('')
+                    self.assertTrue(fixture.wait(lambda: fixture.hub.input_coordinator.is_composing(include_queued=False)))
                     with page.expect_request(lambda r: r.url.endswith('/api/composing') and
                                              r.post_data_json.get('composing') is False, timeout=2000):
-                        box.fill('')
-                    page.evaluate('height=>testKeyboardHeight(height)', height)
+                        page.evaluate('height=>testKeyboardHeight(height)', height)
                     expect(page.locator('html.phone-keyboard-open')).to_have_count(0)
                     page.get_by_role('button', name='返回主页').click()
                     expect(page.locator('.dock-bar .app-tile').first).to_be_visible()

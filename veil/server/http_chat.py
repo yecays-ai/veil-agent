@@ -155,7 +155,7 @@ class ChatRoutes:
         seq = raw_seq if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else None
         if self.hub.input_coordinator.set_composing(
                 body['composing'], client_id=client_id, seq=seq, source=self.chat_device(),
-                activity=body.get('activity') is not False, sent=body.get('sent') is True):
+                activity=body.get('activity') is not False):
             return http_response(200, {'ok': True})
         return http_response(409, {'error': 'stopping'})
 
