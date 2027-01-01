@@ -6,6 +6,7 @@ Covers the two blockers and the non-blocking diagnostics gaps found after #452 m
   2. the new structured retrieval/degradation diagnostics reach the API layers P4/P5 read;
   4. a keyword-only retrieval fallback keeps the vector failure reason in diagnostics.
 """
+from tests.chat_fixture import record_fixture
 import json
 import unittest
 from types import SimpleNamespace
@@ -51,7 +52,7 @@ class ModelSwitchRetryTests(MemoryFixture):
             self.assertEqual(reader.embedding_model(), 'model-b')
 
     def test_authority_skips_the_retry_before_any_write_after_a_model_switch(self):
-        self.memory.call('hold', {'content': '第一段', 'title': '第一段'})
+        record_fixture(self.memory, {'content': '第一段', 'title': '第一段'})
         authority = self.memory.brain_authority
         with self.db_conn() as connection:
             connection.execute("UPDATE memories SET vector_state='pending'")
@@ -67,7 +68,7 @@ class ModelSwitchRetryTests(MemoryFixture):
 
 class DiagnosticsVisibilityTests(MemoryFixture):
     def test_a_keyword_only_fallback_keeps_the_vector_failure_reason(self):
-        self.memory.call('hold', {'content': '蓝色风筝挂在墙上', 'title': '风筝'})
+        record_fixture(self.memory, {'content': '蓝色风筝挂在墙上', 'title': '风筝'})
 
         class BrokenEmbedder:
             model = 'fake-embedding'

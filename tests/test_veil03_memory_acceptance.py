@@ -4,13 +4,13 @@ All tests run strictly offline in isolated TemporaryDirectory fixtures with zero
 and zero access to real user data.
 """
 from __future__ import annotations
+from tests.chat_fixture import record_fixture
 
 from contextlib import closing
 from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
-import re
 import sqlite3
 import subprocess
 import sys
@@ -56,10 +56,8 @@ def _offline_memory(store, cfg):
 
 
 def _extract_native_id(text):
-    m = re.search(r'(?:Memory ID:|新建→|feel→|合并→|钉选→|id[=:\s]+)\s*([a-zA-Z0-9_-]+)', text)
-    if not m:
-        raise AssertionError(f'Could not extract memory ID from: {text!r}')
-    return m.group(1)
+    return text.memory_receipt[0]
+
 
 
 class Veil03AcceptanceTests(unittest.TestCase):
@@ -212,9 +210,9 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         """User edit & lock block trace, ExperienceMemory candidates, EventMemory close/rewrite, and LearnedContext/ProfileMaintenance."""
         cfg = _make_cfg('alpha_lock', 'AlphaLock', events_enabled=True)
         mem = _offline_memory(self.store, cfg)
-        mid = mem.created_id(mem.call('hold', {
+        mid = record_fixture(mem, {
             'title': 'Tea Ritual', 'content': 'Original tea note.', 'importance': 7,
-        }))
+        })['memory_id']
         db_path = mem.brain_authority.db_path
         rev0 = brain_read.memory_revision(db_path, mid, full=True)
 
@@ -299,7 +297,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
 
     def test_scenario_3_two_window_optimistic_lock_conflict_and_reload(self):
         mem = _offline_memory(self.store, self.cfg)
-        mid = mem.created_id(mem.call('hold', {'title': 'Shared Doc', 'content': 'v1 body'}))
+        mid = record_fixture(mem, {'title': 'Shared Doc', 'content': 'v1 body'})['memory_id']
         db_path = mem.brain_authority.db_path
 
         rev_a = brain_read.memory_revision(db_path, mid, full=True)
@@ -333,7 +331,7 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         """Verify BOTH raw search and product entry filter pending/erased deletes without test masking, plus real version restore."""
         mem = _offline_memory(self.store, self.cfg)
         native = NativeMemoryTools(mem)
-        mid = mem.created_id(mem.call('hold', {'title': 'Ephemeral Lantern', 'content': 'Ephemeral lantern original.'}))
+        mid = record_fixture(mem, {'title': 'Ephemeral Lantern', 'content': 'Ephemeral lantern original.'})['memory_id']
         db_path = mem.brain_authority.db_path
         with closing(brain_writer.connect_write(db_path)) as db:
             with brain_writer._write_tx(db):
@@ -393,8 +391,8 @@ print(json.dumps({{'active': len(active['items']), 'all': len(all_res['items'])}
         mem_a = _offline_memory(self.store, cfg_a)
         mem_b = _offline_memory(self.store, cfg_b)
 
-        id_a = mem_a.created_id(mem_a.call('hold', {'title': 'Secret A', 'content': 'ONLY_ROLE_ONE_KITE'}))
-        id_b = mem_b.created_id(mem_b.call('hold', {'title': 'Secret B', 'content': 'ONLY_ROLE_TWO_BOAT'}))
+        id_a = record_fixture(mem_a, {'title': 'Secret A', 'content': 'ONLY_ROLE_ONE_KITE'})['memory_id']
+        id_b = record_fixture(mem_b, {'title': 'Secret B', 'content': 'ONLY_ROLE_TWO_BOAT'})['memory_id']
         with closing(brain_writer.connect_write(mem_a.brain_authority.db_path)) as db:
             with brain_writer._write_tx(db):
                 brain_writer.apply_update_memory(

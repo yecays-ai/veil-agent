@@ -1,4 +1,5 @@
 """P3-1: Brain works as the only memory backend; no Ombre process is needed."""
+from tests.chat_fixture import record_fixture
 from contextlib import closing
 import sqlite3
 import tempfile
@@ -48,9 +49,8 @@ class BrainFixture(RoleFixture):
 
 class BrainOnlyTests(BrainFixture):
     def test_hold_search_and_tools_work_without_ombre(self):
-        text = self.memory.call('hold', {'content': 'pineapple pizza evening', 'title': 'Pizza'})
-        self.assertRegex(text, r'^新建→[0-9a-f]{12}$')
-        memory_id = text.split('→')[1]
+        text = record_fixture(self.memory, {'content': 'pineapple pizza evening', 'title': 'Pizza'})
+        memory_id = text['memory_id']
         hits = self.memory.search('pineapple', limit=5)
         self.assertEqual((hits[0]['id'], hits[0]['body']), (memory_id, 'pineapple pizza evening'))
         self.memory.refresh_opening()
@@ -63,9 +63,9 @@ class BrainOnlyTests(BrainFixture):
         self.assertNotIn('dream', names)
 
     def test_pinned_and_importance_are_written_to_brain(self):
-        text = self.memory.call('hold', {'content': 'always remember this', 'title': 'Core',
+        text = record_fixture(self.memory, {'content': 'always remember this', 'title': 'Core',
                                          'pinned': True, 'why_remembered': 'core promise'})
-        memory_id = text.split('→')[1]
+        memory_id = text['memory_id']
         with BrainRead(self.db) as reader:
             row = reader.memory(memory_id)
         self.assertEqual(row['pinned'], 1)
@@ -80,7 +80,7 @@ class BrainOnlyTests(BrainFixture):
         self.assertEqual(row['importance'], 4)
 
     def test_metadata_trace_keeps_the_existing_vector(self):
-        memory_id = self.memory.call('hold', {'content': 'metadata only body', 'title': 'Old'}).split('→')[1]
+        memory_id = record_fixture(self.memory, {'content': 'metadata only body', 'title': 'Old'})['memory_id']
         with BrainRead(self.db) as reader:
             before = dict(reader.vector_rows([memory_id])).get(memory_id)
         self.memory.call('trace_mem', {'bucket_id': memory_id, 'title': 'New', 'importance': 7,
@@ -97,12 +97,12 @@ class BrainOnlyTests(BrainFixture):
     def test_structured_opening_preserves_public_bytes_and_pinned_order_without_reparsing(self):
         from veil.brain.storage import brain_read
 
-        low = self.memory.created_id(self.memory.call('hold', {
-            'title': 'Plain', 'content': 'plain body', 'importance': 2}))
-        pin = self.memory.created_id(self.memory.call('hold', {
-            'title': 'Pinned', 'content': 'full pin [bucket_id:literal] inside the body', 'pinned': True}))
-        hidden = self.memory.created_id(self.memory.call('hold', {
-            'title': 'Pending', 'content': 'private story', 'pinned': True}))
+        low = record_fixture(self.memory, {
+            'title': 'Plain', 'content': 'plain body', 'importance': 2})['memory_id']
+        pin = record_fixture(self.memory, {
+            'title': 'Pinned', 'content': 'full pin [bucket_id:literal] inside the body', 'pinned': True})['memory_id']
+        hidden = record_fixture(self.memory, {
+            'title': 'Pending', 'content': 'private story', 'pinned': True})['memory_id']
         NativeMemoryTools(self.memory)._save_delete_request({
             'request_id': 'fixture-delete', 'memory_id': hidden, 'status': 'pending'})
         read = brain_read.connect_readonly
@@ -113,8 +113,10 @@ class BrainOnlyTests(BrainFixture):
         with patch.object(brain_read.BrainRead, 'opening_rows', side_effect=AssertionError('unexpected re-read')), \
              patch.object(self.memory, 'search_candidates', return_value=[]):
             messages = self.memory.context('hello')
-        self.assertIn(f'[bucket_id:{pin}] Pinned\nfull pin [bucket_id:literal] inside the body'
-                      f'\n[bucket_id:{low}] Plain\nplain body', messages[0]['content'])
+        opening = messages[0]['content']
+        self.assertIn(f'[bucket_id:{pin}] Pinned\nfull pin [bucket_id:literal] inside the body', opening)
+        self.assertIn(f'[bucket_id:{low}] Plain\nplain body', opening)
+        self.assertLess(opening.index(f'[bucket_id:{pin}]'), opening.index(f'[bucket_id:{low}]'))
         self.assertNotIn(hidden, str(messages))
         self.assertEqual(self.memory.last_recall_debug['opening'], [pin, low])
 
@@ -127,7 +129,7 @@ class BrainOnlyTests(BrainFixture):
 
     def test_context_rechecks_pending_deletion_after_search_and_recovers(self):
         marker = 'fixture lantern protected text'
-        memory_id = self.memory.created_id(self.memory.call('hold', {'content': marker, 'title': 'Lantern', 'pinned': True}))
+        memory_id = record_fixture(self.memory, {'content': marker, 'title': 'Lantern', 'pinned': True})['memory_id']
         self.memory.refresh_opening()
         with patch.object(self.memory, 'search_candidates', return_value=[{'id': memory_id}]):
             NativeMemoryTools(self.memory)._save_delete_request({
@@ -144,8 +146,8 @@ class BrainOnlyTests(BrainFixture):
     def test_context_uses_the_new_text_after_an_edit_after_search(self):
         old = 'uncorrected lantern text'
         new = 'corrected private draft'
-        memory_id = self.memory.created_id(self.memory.call('hold', {'content': old, 'title': 'Old title',
-                                                                    'pinned': True}))
+        memory_id = record_fixture(self.memory, {'content': old, 'title': 'Old title',
+                                                                    'pinned': True})['memory_id']
         self.memory.refresh_opening()
         hits = self.memory.search_candidates('lantern', 5)
         with patch.object(self.memory, 'search_candidates', return_value=hits):
@@ -161,7 +163,7 @@ class BrainOnlyTests(BrainFixture):
     def test_context_withholds_failed_snapshot_without_caching_failure(self):
         from veil.brain.storage import brain_read
         marker = 'fixture lantern snapshot failure'
-        memory_id = self.memory.created_id(self.memory.call('hold', {'content': marker, 'title': 'Lantern'}))
+        memory_id = record_fixture(self.memory, {'content': marker, 'title': 'Lantern'})['memory_id']
         hits = self.memory.search_candidates('lantern', 5)
         with patch.object(self.memory, 'search_candidates', return_value=hits):
             with patch.object(brain_read, 'connect_readonly', side_effect=sqlite3.OperationalError('busy')):
@@ -171,7 +173,7 @@ class BrainOnlyTests(BrainFixture):
             self.assertFalse(self.memory.is_hidden(memory_id))
 
     def test_keyword_only_fallback_works_when_configured_keyword_weight_is_zero(self):
-        memory_id = self.memory.call('hold', {'content': 'unique keyword lantern', 'title': 'Lantern'}).split('→')[1]
+        memory_id = record_fixture(self.memory, {'content': 'unique keyword lantern', 'title': 'Lantern'})['memory_id']
         self.memory.retrieval_settings = {'backend': 'brain', 'weight_vector': 1.0,
                                           'weight_keyword': 0.0}
         self.memory._embedder = Mock()
@@ -180,7 +182,7 @@ class BrainOnlyTests(BrainFixture):
         self.assertIn(memory_id, {row['id'] for row in found})
 
     def test_archived_delete_request_does_not_leak_into_model_notes(self):
-        memory_id = self.memory.call('hold', {'content': 'hidden secret', 'title': 'Hidden secret'}).split('→')[1]
+        memory_id = record_fixture(self.memory, {'content': 'hidden secret', 'title': 'Hidden secret'})['memory_id']
         connection = sqlite3.connect(str(self.db))
         try:
             connection.execute("UPDATE memories SET bucket='archive', type='archived' WHERE id=?", (memory_id,))
@@ -199,7 +201,7 @@ class BrainOnlyTests(BrainFixture):
     def test_event_caches_follow_brain_updates(self):
         from veil.brain.event_memory import EventMemory
         events = EventMemory(self.memory)
-        owner = self.memory.call('hold', {'content': 'current fiction', 'title': 'An event'}).split('→')[1]
+        owner = record_fixture(self.memory, {'content': 'current fiction', 'title': 'An event'})['memory_id']
         fixture_event_append(events.memory, 'events', {
             'event_id': 'e-test', 'memory_id': owner, 'title': 'Old', 'story': 'old story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-01',

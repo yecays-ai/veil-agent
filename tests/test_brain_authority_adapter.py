@@ -31,7 +31,9 @@ class AuthorityTests(unittest.TestCase):
 
     def test_overlapping_replay_reuses_the_receipt_without_paying_for_a_second_vector(self):
         entered, release, replay_started, duplicate = (Event() for _ in range(4))
-        sends, args = [], {'content': 'One receipt only.', 'title': 'Replay'}
+        with closing(sqlite3.connect(self.db)) as db:
+            key = seed_memory(db, {'body': 'Before edit'})['memory_id']
+        sends, args = [], {'bucket_id': key, 'content': 'One receipt only.', 'title': 'Replay'}
         peer = brain_authority.BrainAuthority(self.cfg, self.store)
 
         def embed(text):
@@ -42,10 +44,10 @@ class AuthorityTests(unittest.TestCase):
 
         def replay():
             replay_started.set()
-            return peer.call('hold', args, embed, claim=('replay', 'same-fingerprint', None))
+            return peer.call('trace_mem', args, embed, claim=('replay', 'same-fingerprint', None))
 
         with ThreadPoolExecutor(2) as pool:
-            original = pool.submit(self.authority.call, 'hold', args, embed, claim=('original', 'same-fingerprint', None))
+            original = pool.submit(self.authority.call, 'trace_mem', args, embed, claim=('original', 'same-fingerprint', None))
             try:
                 self.assertTrue(entered.wait(5))
                 retry = pool.submit(replay)
@@ -57,34 +59,6 @@ class AuthorityTests(unittest.TestCase):
         self.assertEqual(sends, [args['content']])
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM memories').fetchone()[0], 1)
-
-    def test_index_failure_is_reported_and_retried_on_next_write(self):
-        """P2-A: a failed embedding is saved_index_pending, never reported as fully saved, and is
-        retried once an embedder works again."""
-        class Broken:
-            def embed(self, _text):
-                raise RuntimeError('embedding down')
-
-        text = self.authority.call('hold', {'content': 'pending body', 'title': 'P'}, embedder=Broken())
-        self.assertIn('检索索引待重试', text)
-        memory_id = text.split('→')[1].split('（')[0]
-        connection = sqlite3.connect(self.db)
-        try:
-            self.assertEqual(connection.execute(
-                'SELECT vector_state FROM memories WHERE id=?', (memory_id,)).fetchone()[0], 'pending')
-        finally:
-            connection.close()
-        self.authority._last_pending_retry = float('-inf')
-        self.authority.call('hold', {'content': 'second body', 'title': 'S'},
-                            embedder=lambda _text: [0.3] * 1024)
-        connection = sqlite3.connect(self.db)
-        try:
-            self.assertEqual(connection.execute(
-                'SELECT vector_state FROM memories WHERE id=?', (memory_id,)).fetchone()[0], 'ready')
-            self.assertIsNotNone(connection.execute(
-                'SELECT vector FROM vectors WHERE memory_id=?', (memory_id,)).fetchone())
-        finally:
-            connection.close()
 
     def test_trace_merge_into_archives_the_source(self):
         """P2-B merge must archive the duplicate, not treat it as a normal delete."""

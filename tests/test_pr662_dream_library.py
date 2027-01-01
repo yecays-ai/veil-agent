@@ -1,4 +1,5 @@
 """Regression checks for the #662 Dream and library review."""
+from test_brain_writer import seed_memory
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -33,7 +34,8 @@ class DreamLibraryReviewTest(TestCase):
         return memory
 
     def hold(self, body, **fields):
-        return self.memory.created_id(self.memory.call('hold', {'content': body, **fields}))
+        with closing(brain_writer.connect_write(self.db)) as db:
+            return seed_memory(db, {'body': body, **fields})['memory_id']
 
     def items(self, **params):
         return library(self.hub, {k: [v] for k, v in params.items()})['items']

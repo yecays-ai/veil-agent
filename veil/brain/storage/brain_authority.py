@@ -261,8 +261,8 @@ class BrainAuthority:
         )
 
     @staticmethod
-    def _prepare_write_body(db, name, args, current, replace):
-        if name == 'trace_mem' and args.get('importance') not in (None, 10):
+    def _prepare_write_body(db, args, current, replace):
+        if args.get('importance') not in (None, 10):
             pinned = args.get('pinned')
             if pinned is True or (pinned is None and current and current['pinned']):
                 raise ProjectionLocked('A pinned memory has importance 10. Set pinned=false to lower it.')
@@ -278,7 +278,7 @@ class BrainAuthority:
                 raise AmbiguousMemoryPassage('The passage is not unique. Choose a longer exact passage; nothing was changed.')
             body = live_body.replace(old_s, new_s, 1)
             args = {**args, 'content': body}
-        needs_text = name == 'hold' or replace or (isinstance(body, str) and bool(body))
+        needs_text = replace or (isinstance(body, str) and bool(body))
         if needs_text and (not isinstance(body, str) or not body.strip()):
             raise LocalWriteNotSent('empty memory content')
         skip_embed = (
@@ -317,12 +317,12 @@ class BrainAuthority:
         return row
 
     def _write(self, name, args, embedder, claim, via, if_current):
-        if name not in ('hold', 'trace_mem'):
+        if name != 'trace_mem':
             raise ValueError(f'unsupported authority tool: {name}')
         operation_id, fingerprint, legacy_fp = claim or (None, None, None)
         embed = method if callable(method := getattr(embedder, 'embed', None)) else embedder
         key, old_s, new_s = args.get('bucket_id'), args.get('old_str'), args.get('new_str')
-        replace = name == 'trace_mem' and isinstance(old_s, str) and bool(old_s) and isinstance(new_s, str)
+        replace = isinstance(old_s, str) and bool(old_s) and isinstance(new_s, str)
         vector = snapshot = None
         while True:
             with self._writer() as db:
@@ -343,12 +343,11 @@ class BrainAuthority:
                     raise conflict
                 if vector is None:
                     snapshot = current
-                    args, body, vector = self._prepare_write_body(db, name, args, current, replace)
+                    args, body, vector = self._prepare_write_body(db, args, current, replace)
                 if vector is not None:
                     with brain_writer._write_tx(db):
                         last = db.execute('SELECT coalesce(max(seq),0) FROM write_journal').fetchone()[0] if claim else 0
-                        handler = self._hold if name == 'hold' else self._trace
-                        result, ready, key = handler(db, args, vector, brain_writer.embedding_model_of(embed))
+                        result, ready, key = self._trace(db, args, vector, brain_writer.embedding_model_of(embed))
                         row = self._commit_claimed_write(db, key, result, claim, via, last)
                     break
             vector = brain_writer._vector(body, None, embed)
@@ -379,30 +378,6 @@ class BrainAuthority:
                 )['cursor']
             finally:
                 self._last_pending_retry = now
-
-    def _hold(self, db, args, vector, model):
-        link, pinned = args.get('link_to'), args.get('pinned') is True
-        if link and not db.execute(f'SELECT 1 FROM memories m WHERE m.id=? AND {ACTIVE_MEMORY_SQL}', (link,)).fetchone():
-            raise LocalWriteNotSent('link target no longer available')
-        result = brain_writer.apply_create_memory(
-            db,
-            {
-                'body': args['content'],
-                'title': args.get('title'),
-                'type': args.get('type'),
-                'importance': 10 if pinned else args.get('importance'),
-                'pinned': pinned,
-                'why_remembered': args.get('why_remembered'),
-                'meaning': args.get('meaning'),
-            },
-            vector=vector[0],
-            state=vector[1],
-            embedder_model=model,
-        )
-        key, status = result['memory_id'], result['status']
-        if link and link != key:
-            brain_writer._set_link(db, key, link, present=True)
-        return f'新建→{key}{self._pending_notice(status)}', status == 'saved' and vector[1] == 'ready', key
 
     @staticmethod
     def _pending_notice(status):

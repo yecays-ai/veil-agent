@@ -1,3 +1,4 @@
+from tests.chat_fixture import record_fixture
 import json
 import sqlite3
 import tempfile
@@ -60,8 +61,8 @@ class MemoryTests(unittest.TestCase):
 
     def save(self, content='Fictional memory body', title='Fictional memory'):
         args = {'content': content, 'title': title}
-        text = self.memory.call('hold', args)
-        return self.memory.created_id(text)
+        text = record_fixture(self.memory, args)
+        return text['memory_id']
 
     def _brain_row(self, memory, memory_id):
         with closing(sqlite3.connect(memory.brain_authority.db_path)) as db:
@@ -235,9 +236,9 @@ class MemoryTests(unittest.TestCase):
         return (Path(self.temp.name) / 'data/fake/memory/_agent/diagnostics.jsonl').read_text(encoding='utf-8')
 
     def test_failed_memory_tool_diagnostic_omits_arguments_and_memory_body(self):
-        with patch.object(self.memory.brain_authority, 'call', side_effect=RuntimeError('fictional failure')):
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=RuntimeError('fictional failure')):
             with self.assertRaises(RuntimeError):
-                self.memory.call('hold', {'content': 'FICTIONAL_MEMORY_BODY',
+                record_fixture(self.memory, {'content': 'FICTIONAL_MEMORY_BODY',
                                           'query': 'FICTIONAL_QUERY', 'title': 'fictional'})
         row = json.loads(self.diagnostics_text().splitlines()[-1])
         self.assertEqual(row['code'], 'memory_tool_failed')

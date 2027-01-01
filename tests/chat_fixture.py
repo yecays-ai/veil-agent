@@ -98,3 +98,9 @@ def _tool_message(*calls):
 
 def _text_message(text):
     return _ModelMessage(content=text, tool_calls=None, reasoning_content='')
+
+
+def record_fixture(memory, fields):
+    """Exercise the current event writer, not the retired standalone hold path."""
+    from veil.brain.memory_agent import record_memory
+    return record_memory(memory, fields, events=memory.event_memory())

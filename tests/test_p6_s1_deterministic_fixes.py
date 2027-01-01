@@ -1,5 +1,6 @@
 """P6-S1: deterministic retrieval, card and metadata fixes.
 """
+from tests.chat_fixture import record_fixture
 import sqlite3
 import tempfile
 import unittest
@@ -164,7 +165,7 @@ class ConfigAndDateTests(BrainFixture):
 
 class SharedEmbeddingTests(BrainFixture):
     def test_one_turn_embeds_the_query_once_and_reuses_it(self):
-        self.memory.call('hold', {'content': '蓝色风筝挂在墙上', 'title': '风筝'})
+        record_fixture(self.memory, {'content': '蓝色风筝挂在墙上', 'title': '风筝'})
         self.memory._embedder.calls = 0
         with patch.object(brain_retrieval, 'cosine', wraps=brain_retrieval.cosine) as cosine:
             self.memory.context('风筝')

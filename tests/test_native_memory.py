@@ -1,3 +1,4 @@
+from tests.chat_fixture import record_fixture
 import json
 import sqlite3
 import tempfile
@@ -765,7 +766,7 @@ class MemoryToolGuardTests(Fixture):
     def test_legacy_unconfirmed_stays_blocked_even_if_similar_body_exists_and_upgrade_restarts(self):
         store = self.memory.store
         args = {'content': 'same unsent text', 'title': 'Old intent'}
-        self.memory.call('hold', {**args, 'title': 'Unrelated op'})
+        record_fixture(self.memory, {**args, 'title': 'Unrelated op'})
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
             brain_writer._journal(db, 'legacy_claim', None,
                 {'operation_id': 'old-unknown', 'pending_fingerprint': self.memory.write_fingerprint(args)}, 'unconfirmed')
@@ -865,17 +866,15 @@ class MemoryToolGuardTests(Fixture):
 
     def test_old_exact_commit_receipt_recovers_the_same_id_but_is_private_to_its_role(self):
         args = {'title': 'Role-only', 'content': 'identical text'}
-        key = self.memory.created_id(self.memory.call('hold', args))
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
-            operation = db.execute("SELECT json_extract(detail_json,'$.operation_id') FROM write_journal "
-                                   "WHERE operation='create' AND memory_id=?", (key,)).fetchone()[0]
+        key = record_fixture(self.memory, args)['memory_id']
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
-            db.execute("UPDATE write_journal SET detail_json=json_set(detail_json,'$.pending_fingerprint',?,'$.reply',?) "
-                       "WHERE json_extract(detail_json,'$.operation_id')=?", (self.memory.write_fingerprint(args), '新建→' + key, operation))
+            brain_writer._journal(db, 'legacy_claim', key,
+                {'operation_id': 'f' * 32, 'pending_fingerprint': self.memory.write_fingerprint(args),
+                 'reply': 'old saved receipt'}, 'saved')
         reopened = Memory(self.cfg, self.memory.store, self.memory.budget)
         self.addCleanup(reopened.__exit__, None, None, None)
         reopened.embedder = lambda: None
-        self.assertEqual(reopened.created_id(reopened.call('hold', args)), key)
+        self.assertEqual(record_fixture(reopened, args)['memory_id'], key)
         from copy import copy
         other = copy(self.cfg)
         other.id = 'other'
@@ -883,7 +882,7 @@ class MemoryToolGuardTests(Fixture):
         self.addCleanup(separate.__exit__, None, None, None)
         separate.embedder = lambda: None
         self.assertNotEqual(separate.write_fingerprint(args), reopened.write_fingerprint(args))
-        separate.call('hold', args)
+        record_fixture(separate, args)
         with closing(sqlite3.connect(separate.brain_authority.db_path)) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM memories WHERE body=?', (args['content'],)).fetchone()[0], 1)
 

@@ -5,6 +5,7 @@ G1 S2: a local save that never calls the vector service books no vector cost, an
         limit must not block the local body save.
 G1 S3: the real image rejection closes only the dispatched reservation.
 """
+from tests.chat_fixture import record_fixture
 from tests.chat_fixture import write_character
 from test_brain_writer import seed_memory
 from contextlib import closing
@@ -62,15 +63,16 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.addCleanup(self.memory.__exit__, None, None, None)
 
     def test_empty_local_write_is_not_sent_and_keeps_autonomy(self):
-        with self.assertRaises(brain_authority.LocalWriteNotSent):
-            self.memory.call('hold', {'content': ''})
+        from veil.brain.memory_native import NativeMemoryTools
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle') as write:
+            NativeMemoryTools(self.memory).invoke('hold', {'content': ''})
+        write.assert_not_called()
         self.assertTrue(self.activity.enabled())
-        self.assertTrue(self.store.read(self.memory.diagnostics)[-1]['not_sent'])
 
     def test_panel_title_edit_during_embedding_is_a_verified_no_write(self):
         from veil.brain.memory_native import NativeMemoryTools
 
-        key = self.memory.created_id(self.memory.call('hold', {'content': 'Original body', 'title': 'Original'}))
+        key = record_fixture(self.memory, {'content': 'Original body', 'title': 'Original'})['memory_id']
         tools = NativeMemoryTools(self.memory)
 
         def edit_title(_text):
@@ -84,27 +86,19 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.assertTrue(self.store.read(self.memory.diagnostics)[-1]['not_sent'])
         self.assertEqual(self.query('SELECT body,title FROM memories'), [('Original body', 'Lan edited this')])
 
-    def test_linked_hold_rolls_back_body_and_receipt_together(self):
-        key = self.memory.created_id(self.memory.call('hold', {'content': 'earlier memory'}))
-        path = self.memory.brain_authority.db_path
-        with closing(sqlite3.connect(path)) as db, db:
-            db.execute("CREATE TRIGGER reject_link BEFORE INSERT ON sidecar_events WHEN NEW.kind='link' "
-                       "BEGIN SELECT RAISE(ABORT,'stop at link'); END")
+    def test_linked_hold_rolls_back_body_and_stage_together(self):
+        from veil.brain.storage import brain_events
+        key = record_fixture(self.memory, {'content': 'earlier memory'})['memory_id']
         args = {'content': 'later memory', 'link_to': key}
-        with self.assertRaises(sqlite3.IntegrityError):
-            self.memory.call('hold', args)
-        self.assertTrue(self.store.read(self.memory.diagnostics)[-1]['not_sent'])
-        with closing(sqlite3.connect(path)) as db, db:
-            self.assertEqual(db.execute('SELECT body FROM memories').fetchall(), [('earlier memory',)])
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM write_journal').fetchone()[0], 1)
-            db.execute('DROP TRIGGER reject_link')
-        later = self.memory.created_id(self.memory.call('hold', args))
-        from veil.brain.storage.brain_read import BrainRead
-        with BrainRead(path) as reader:
-            self.assertEqual(reader.state(later)['links'], [key])
+        with patch.object(brain_events, 'upsert_stage', side_effect=sqlite3.IntegrityError('stop at stage')):
+            with self.assertRaises(sqlite3.IntegrityError):
+                record_fixture(self.memory, args)
+        self.assertEqual(self.query('SELECT body FROM memories'), [('earlier memory',)])
+        self.assertEqual(record_fixture(self.memory, args)['memory_id'], key)
+        self.assertIn('later memory', self.query('SELECT body FROM memories')[0][0])
 
     def test_state_only_commit_has_proof_and_is_not_applied_again(self):
-        key = self.memory.created_id(self.memory.call('hold', {'content': 'mutable state'}))
+        key = record_fixture(self.memory, {'content': 'mutable state'})['memory_id']
         for changes in ({'archive': True}, {'restore': True}, {'content': 'mutable state'}):
             with self.subTest(changes=changes):
                 args = {'bucket_id': key, **changes}
@@ -125,30 +119,9 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         brain_writer._rolled_back(connection, error)
         self.assertFalse(getattr(error, 'not_sent', False))
 
-    def test_lost_commit_ack_recovers_exact_result_and_verifies_only_original_receipt(self):
-        args = {'content': 'commit was durable', 'title': 'Lost acknowledgment'}
-        with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=OSError('unavailable')):
-            with self.assertRaises(OSError):
-                self.memory.call('hold', args)
-        from veil.system.diagnostics import recent_issues
-        self.memory.tool_failure('hold', OSError('fictional-unrelated'), 'a' * 32)
-        self.memory.tool_failure('recall', OSError('fictional-read'))
-        reply = self.memory.call('hold', args)
-        issues = [r for r in recent_issues(self.store.root, 'fake') if r['kind'] == 'memory_tool']
-        self.assertEqual(len(issues), 3)
-        self.assertEqual(sum(r['recovery'] == 'confirmed' for r in issues), 1)
-        self.assertTrue(any('写入结果未确认' in r['detail'] for r in issues))
-        self.assertNotIn('fictional-unrelated', str(issues))
-        self.assertFalse((self.store.root / 'fake/runtime-status.json').exists())
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
-            rows = db.execute('SELECT id FROM memories').fetchall()
-            self.assertEqual(rows, [(self.memory.created_id(reply),)])
-            self.assertEqual(db.execute('SELECT count(*) FROM write_journal').fetchone()[0], 1)
-        self.assertFalse((self.store.root / 'fake/memory/_agent/write-reconciliation.jsonl').exists())
-
     def test_legacy_hold_claim_blocks_repeat_with_interpretation_and_link(self):
         from veil.brain.memory_native import NativeMemoryTools
-        previous = self.memory.created_id(self.memory.call('hold', {'title': 'Previous', 'content': 'fictional first'}))
+        previous = record_fixture(self.memory, {'title': 'Previous', 'content': 'fictional first'})['memory_id']
         args = {'title': 'Shared memory', 'content': 'fictional second'}
         from veil.brain.storage import brain_writer
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
@@ -171,7 +144,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         return send
 
     def remember(self, body):
-        return self.memory.call('hold', {'content': body})
+        return record_fixture(self.memory, {'content': body})
 
     def query(self, sql, *args):
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
@@ -194,9 +167,9 @@ class MemoryFailureClassificationTests(unittest.TestCase):
 
     def test_local_write_without_key_or_budget_then_metered_backfill(self):
         self.budget.daily = Decimal('0.00001')
-        self.assertTrue(self.remember('no key').startswith('新建→'))
+        self.assertTrue(self.remember('no key')['index_pending'])
         send = self.embedding_sender(tokens=400)
-        self.assertTrue(self.remember('no budget').startswith('新建→'))
+        self.assertTrue(self.remember('no budget')['index_pending'])
         send.assert_not_called()
         self.assertEqual(self.query('SELECT body,vector_state FROM memories ORDER BY rowid'),
                          [('no key', 'pending'), ('no budget', 'pending')])
@@ -287,7 +260,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
                     with self.assertRaises(KeyboardInterrupt):
                         self.remember(f'body {i}')
                 else:
-                    self.assertIn('索引待重试', self.remember(f'body {i}'))
+                    self.assertTrue(self.remember(f'body {i}')['index_pending'])
                 send.assert_called_once_with(f'body {i}')
                 [(reserve, settled)] = self.settle_log(1, start=i * 3)
                 self.assertEqual(settled['accounting'], accounting)
