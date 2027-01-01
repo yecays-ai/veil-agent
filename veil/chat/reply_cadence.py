@@ -61,7 +61,7 @@ def claim_due_reply_later(chat):
         if len(wakes) >= daily:
             return {'daily_cap': current.date().isoformat()}
         row['state'] = 'claimed'
-        saved['wake_log'] = [*wakes, current.isoformat()][-100:]
+        saved['wake_log'] = [*wakes, current.isoformat()]
         followups.save(chat, saved)
         batch_id = f'reply_later:{row.get("id")}'
         processing.record_processing(chat, batch_id, 'pending', request_id=batch_id)
