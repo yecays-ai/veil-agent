@@ -67,6 +67,7 @@ from veil.tools.tool_activity import (
 
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
 PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
+HISTORY_CLOCK_PREFIX = 'History clock (assistant message #'
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 OMITTED_SUCCESS = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
@@ -290,15 +291,19 @@ def project_reply_times(history, hist_events, labels):
     # Keep clock metadata out of assistant examples. Positional projections must run first.
     previous = None
     result = []
+    # Count backwards so the reference survives prefix trimming and Gemini's system-message projection.
+    remaining = sum(m['role'] == 'assistant' and bool(m.get('content')) for m in history)
     for message in history:
+        assistant = message['role'] == 'assistant' and bool(message.get('content'))
         event = hist_events.get(id(message))
         if event is not None:
             current = event.get('time')
-            if message['role'] == 'assistant' and (stamp := with_timeline('', previous, current)):
-                clock = {'role': 'system', 'content': stamp.rstrip()}
+            if assistant and (stamp := with_timeline('', previous, current)):
+                clock = {'role': 'system', 'content': f'{HISTORY_CLOCK_PREFIX}{remaining} from the end of prior chat):\n{stamp.rstrip()}'}
                 labels[id(clock)] = 'history'
                 result.append(clock)
             previous = current
+        remaining -= assistant
         result.append(message)
     return result
 
@@ -324,7 +329,10 @@ def fit_messages(messages, history_start, history_count, over_limit, *, cfg, rat
                 return 0
         if degrade_oldest_media(history, cfg):
             return 0
-        ends = [i for i in range(1, len(history)) if history[i]['role'] == exchange_role] + [len(history)]
+        ends = [i - int(exchange_role == 'assistant' and history[i - 1]['role'] == 'system'
+                        and str(history[i - 1].get('content', '')).startswith(HISTORY_CLOCK_PREFIX))
+                for i in range(1, len(history)) if history[i]['role'] == exchange_role]
+        ends = [end for end in ends if end] + [len(history)]
         if keep_hearts and any(map(is_private_heart, history)):
             end = ends[0]
             messages[history_start:history_start + history_count] = history[end:] + [m for m in history[:end] if is_private_heart(m)]

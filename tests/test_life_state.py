@@ -229,8 +229,33 @@ class ChatPlacementTests(unittest.TestCase):
         messages = self.sent[-1]
         start = next(i for i, m in enumerate(messages) if m['content'] == 'first')
         stamp = local_time_label('2026-11-12T08:47:35+08:00')
-        self.assertEqual(messages[start - 1], {'role': 'system', 'content': f'— about 18 minutes later —\n[{stamp}]'})
+        self.assertEqual(messages[start - 1], {'role': 'system', 'content': f'History clock (assistant message #3 from the end of prior chat):\n— about 18 minutes later —\n[{stamp}]'})
         self.assertEqual([m['content'] for m in messages[start:start + 3]], ['first', 'second', '[2026-11-12 09:00] meeting'])
+
+    def test_history_clock_keeps_an_explicit_anchor_in_native_gemini_and_responses(self):
+        from veil.chat.request_context import fit_messages, project_reply_times
+        from veil.core.model_client import _gemini_contents, _responses_input
+
+        history = [{'role': 'assistant', 'content': 'first'}, {'role': 'user', 'content': 'next'},
+                   {'role': 'assistant', 'content': 'second'}]
+        times = ('2026-11-12T08:47:00+08:00', '2026-11-12T08:50:00+08:00', '2026-11-12T09:00:00+08:00')
+        events = {id(m): {'time': t} for m, t in zip(history, times)}
+        projected = project_reply_times(history, events, {})
+        system, contents = _gemini_contents(projected)
+        self.assertIn('assistant message #2 from the end of prior chat', system[0]['text'])
+        self.assertIn(local_time_label(times[0]), system[0]['text'])
+        self.assertIn('assistant message #1 from the end of prior chat', system[1]['text'])
+        self.assertIn(local_time_label(times[2]), system[1]['text'])
+        self.assertEqual([part['text'] for msg in contents if msg['role'] == 'model' for part in msg['parts']],
+                         ['first', 'second'])
+        responses = _responses_input(projected)
+        self.assertEqual([m['role'] for m in responses], ['developer', 'assistant', 'user', 'developer', 'assistant'])
+        self.assertEqual([m['content'] for m in responses if m['role'] == 'assistant'], ['first', 'second'])
+        fit_messages(projected, 0, len(projected), lambda: len(projected) > 2,
+                     cfg=SimpleNamespace(provider={}), ratio=1, image_tokens=0, exchange_role='assistant')
+        self.assertEqual([m['role'] for m in projected], ['system', 'assistant'])
+        self.assertIn('assistant message #1', projected[0]['content'])
+        self.assertEqual(projected[1]['content'], 'second')
 
     def test_two_day_gap_and_task_sit_in_the_tail_only(self):
         chat = self.chat('2026-11-10T08:30:00+08:00')

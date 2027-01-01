@@ -23,12 +23,8 @@
 [官方 Garden Wake Bridge](https://github.com/WenXiaoWendy/galatea-garden-wake-bridge/blob/main/README.md) v0.2.1 负责单条 SSE 连接。VEIL 不启动桥进程，不定时查询游戏、不自动重连，也不代替角色下棋。
 
 1. 在目标角色 `character.toml` 已有 `[autonomy]` 段中设置 `garden_wake_enabled = true`，按正常流程重启该角色。默认关闭；当前角色还须开启自主活动与 Garden MCP。
-2. 由用户独立配置官方 Bridge 的机器 token。其 command injector 选择 VEIL 的 Python 解释器，参数依次为本仓库 [garden_wake_inject.py](garden_wake_inject.py) 的绝对路径、`--endpoint`、当前 VEIL 数据目录内 `web_service.json` 的绝对路径、`--role`、准确的角色 ID（非显示名）。默认按官方说明手动 check/run。
+2. 由用户独立配置官方 Bridge 的机器 token。其 command injector 选择 VEIL 的 Python 解释器，参数依次为本仓库 [garden_wake_inject.py](garden_wake_inject.py) 的绝对路径、`--endpoint`、当前 VEIL 数据目录内 `web_service.json` 的绝对路径、`--role`、准确的角色 ID（非显示名）。按官方说明手动 check/run；不要设自动重启。
 3. 在花园的机器通知设置里选择帖子、游戏行动、Chat。官方桥按已开启的类别推送，VEIL 只接收 v1 的 `forum_notification_available`、`game_turn_required`、`chat_notification_available`。同一批各类提示合并到一次唤醒，运行中再到的提示留给下一次。自然活动和花园提示同时到期时，按上一轮活动类别轮流领取，不丢弃另一类待办。角色看到来源和类别，可以自己通过现有 Garden MCP 查询实时状态。外部正文不会冒充用户消息，也不会授予工具权限。关闭某类通知不影响主动访问。
-
-**Windows 断线恢复需先获 Garden 项目方许可。** 官方 v0.2.1 默认禁止自动拉起。获准后，关闭旧入口，在仓库根目录用 PowerShell 7 运行 `./docs/examples/Start-Garden-Wake.ps1 -Role 角色ID`。脚本使用本机 `%LOCALAPPDATA%\VEIL\GardenWakeBridge\v0.2.1` 中的官方 CLI。只有握手成功持续至少 15 分钟后发生流中断或正常流结束，才等待 60 秒再连一次。新连接失败、短时断开、鉴权失败或限流均停止。关闭窗口即停，不注册后台服务。
-
-断线恢复沿用本次输入。首次加 `-Remember` 可在握手成功后用 Windows 当前用户的 DPAPI 加密保存到桥目录的 `角色ID.token.dpapi`，下次无需输入。同一 Windows 用户下的程序也能解密。更换令牌时再加 `-Remember`，忘记令牌时删除对应加密文件。回退时关闭脚本，恢复原手动入口。
 
 未领取的信号仅在内存中合并，停机不补发。三类通知均不占普通自主次数，即使当天普通次数已用完也可接收。仍共用日费用预算，受角色开关、自主活动总开关、安静期、模型路线、单轮停止和 MCP 权限约束。停止自主活动会清除未领取提示。切换角色后须重新确认桥的目标。不要提交端点文件、凭据或请求内容。
 
