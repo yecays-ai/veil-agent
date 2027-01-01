@@ -170,10 +170,10 @@ class RuntimeReceiptTests(unittest.TestCase):
         # A replaced glance has no historical result row. Its original provider
         # failure remains attributable without claiming the latest glance was that run.
         self.store.append('fixture/provider-errors.jsonl', {
-            'time': stamp, 'run_id': 'glance:old', 'request_id': 'old-glance-request',
+            'time': stamp, 'run_id': 'glance:previous', 'request_id': 'old-glance-request',
             'status': 503, 'detail': 'fixture lost connection',
         })
-        old = diagnostics.trace(self.store.root, 'fixture', run_id='glance:old')
+        old = diagnostics.trace(self.store.root, 'fixture', run_id='glance:previous')
         self.assertTrue(old['confirmed'])
         self.assertNotIn('glance', old)
         self.assertEqual(old['provider_failures'][0]['status'], 503)
