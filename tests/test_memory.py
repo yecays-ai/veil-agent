@@ -307,9 +307,9 @@ class MemoryTests(unittest.TestCase):
             t.join()
         self.assertEqual(sorted(results), [False, True])
 
-    def test_recovered_legacy_reservation_is_settled_once_after_restart(self):
+    def test_recovered_embedding_reservation_is_settled_once_after_restart(self):
         pending = self.budget.reserve_amount('fake', 'fake-chat', Decimal('0.0002'),
-                                             'ombre-model-estimate', estimated_tokens=150)
+                                             'embedding-estimate', estimated_tokens=150)
         self.memory.__exit__(None, None, None)
         reopened = self.open()
         self.assertEqual(self.budget.totals()[2], 0)

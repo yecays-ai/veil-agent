@@ -1,5 +1,4 @@
 """P6-S2 write, evidence, schema digest, and recovery regressions."""
-import json
 from contextlib import closing
 import sqlite3
 import tempfile
@@ -12,11 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_brain_writer import seed_memory
-from test_native_memory import fixture_event_append
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
-from veil.brain.event_memory import EventMemory, facts
+from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 from veil.core.veil_agent import Budget, Character, Store
@@ -110,43 +108,6 @@ class TestEventWriteGuards(BrainMemoryFixture):
                                'Old harbour', at='2026-11-25T12:05:00+08:00',
                                event_id=saved['event_id'])
         self.assertEqual(self.memory.content_for(saved['memory_id']), committed)
-
-
-class TestRetryPendingRecovery(BrainMemoryFixture):
-    def setUp(self):
-        self.memory = self.open_brain()
-        self.events = EventMemory(self.memory, settings={'enabled': True})
-        self.saved = self.events.record('we walked to the old harbour', 'Old harbour',
-                                        at='2026-11-25T10:05:00+08:00')
-        (self.memory.store.root / 'fake' / 'chat.jsonl').write_text(json.dumps(
-            {'message_id': 'msg-1', 'role': 'user', 'time': '2026-11-25T10:04:00+08:00',
-             'content': 'the ferry bell sounded blue'}) + '\n', encoding='utf-8')
-
-    def test_pending_stage_is_recovered_with_evidence_and_quotes(self):
-        event = self.events.events()[self.saved['event_id']]
-        stage = {
-            'stage_id': 'st-pending-1', 'event_id': self.saved['event_id'],
-            'at': '2026-11-25T10:06:00+08:00', 'saved_at': '2026-11-25T10:06:00+08:00',
-            'at_known': True, 'text': 'then we talked about the ferry',
-            'entities': [], 'facts': facts('then we talked about the ferry'), 'why': '',
-            'source': {'kind': 'chat', 'message_ids': ['msg-1']},
-        }
-        fixture_event_append(self.events.memory, 'event-stages',
-                             {**stage, 'state': 'pending', 'event_row': event})
-        fixed = self.events.recover_interrupted()
-        self.assertEqual(fixed, 1)
-        with closing(sqlite3.connect(str(self.memory.brain_authority.db_path))) as connection:
-            connection.row_factory = sqlite3.Row
-            committed = connection.execute(
-                "SELECT state FROM event_stages WHERE stage_id=?", ('st-pending-1',)).fetchone()
-            self.assertEqual(committed['state'], 'committed')
-            evidence = connection.execute(
-                "SELECT COUNT(*) FROM event_ledger WHERE kind='stage-evidence' AND stage_id=?",
-                ('st-pending-1',)).fetchone()[0]
-            self.assertGreater(evidence, 0, 'the recovered stage must carry its evidence')
-            stage = next(s for s in self.events.detail(self.saved['event_id'])['stages']
-                         if s['stage_id'] == 'st-pending-1')
-            self.assertTrue(any('ferry' in r['text'] and r.get('outer_sender') == 'user' for r in stage['evidence']))
 
 
 class TestSchemaDigest(unittest.TestCase):
@@ -250,28 +211,6 @@ class P6S2SecondReviewFixesTests(BrainMemoryFixture):
                                          'title': 'Explicit Title'})
         self.assertEqual(ok2[1], '成功', ok2)
         self.assertEqual(memory.title_for(mid), 'Explicit Title')
-
-    def test_7_recover_interrupted_creates_body_and_quotes_together(self):
-        memory = self.open_brain()
-        memory.store.append('fake/chat.jsonl', {
-            'id': 'm-q1', 'message_id': 'm-q1', 'role': 'user',
-            'content': 'Exact user quote to preserve',
-            'time': '2026-11-25T10:00:00+08:00',
-        })
-        em = EventMemory(memory, {'enabled': True})
-        fixture_event_append(memory, 'event-stages', {
-            'stage_id': 'st-pending-new', 'event_id': 'ev-pending-new',
-            'at': '2026-11-25T10:05:00+08:00', 'saved_at': '2026-11-25T10:05:00+08:00',
-            'title': 'New Event', 'text': 'First stage', 'state': 'pending',
-            'source': {'kind': 'chat', 'message_ids': ['m-q1']},
-            'event_row': {'event_id': 'ev-pending-new', 'title': 'New Event', 'status': 'open'},
-        })
-        fixed = em.recover_interrupted()
-        self.assertEqual(fixed, 1)
-        ev = next(iter(em.events().values()))
-        self.assertTrue(ev.get('memory_id'))
-        quotes = [row for stage in em.detail(ev['event_id'])['stages'] for row in stage['evidence']]
-        self.assertTrue(any('Exact user quote' in row['text'] and row.get('message_id') == 'm-q1' for row in quotes))
 
     def test_10_timeline_redacts_api_keys_in_evidence(self):
         memory = self.open_brain()

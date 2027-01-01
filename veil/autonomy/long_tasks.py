@@ -45,13 +45,13 @@ TASK_UPDATE_TOOL = local_tool(
 class LongTaskStore:
     """Atomic JSON snapshot and per-tool crash checkpoints for one role."""
 
-    def __init__(self, store, character_id, *, upgrade=True):
+    def __init__(self, store, character_id):
         self.store = store
         self.character_id = character_id
         self.path = Path(store.root) / character_id / 'long-task.json'
         self.revision = 0
         with store.mutex:
-            self.read_all(upgrade=upgrade)
+            self.read_all()
 
     def handles(self, name):
         return name in ('quest_check', 'quest_update')
@@ -60,7 +60,7 @@ class LongTaskStore:
         task = self.read(args.get('task_id'))
         return task.get('title', '长期任务') if task else '长期任务'
 
-    def read_all(self, *, upgrade=False):
+    def read_all(self):
         with self.store.mutex:
             try:
                 document = json.loads(self.path.read_text(encoding='utf-8'))
@@ -80,8 +80,6 @@ class LongTaskStore:
             if row['status'] == 'paused' and 'pause_revision' not in row:
                 row['pause_revision'] = 0 if row.get('updated_by') == 'user' else None
             tasks[row['task_id']] = row
-        if upgrade and 'tasks' not in document:
-            self._save(rows[0], tasks)
         return tasks
 
     @staticmethod

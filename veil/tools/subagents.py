@@ -293,7 +293,7 @@ class Subagents(JobRecords):
                 step_tools = _build_subagent_tools(deps['tools'], deps['mcp_services'], host_access=host_access, mode=data['mode'],
                                                    has_host_jobs=self.host_jobs is not None, mcp_visibility=(configured, selected),
                                                    remaining=max_steps - step - 1)
-            if router and router.candidate_health(route, step_cfg.provider)['in_cooldown']:
+            if router and router.candidate_health(step_cfg.provider)['in_cooldown']:
                 return 'failed', '', 'Selected model is cooling down.'
             models = getattr(step_cfg, 'models', None)
             if models is not None and route and step_cfg.provider.get('_settings_revision') != models.revision:

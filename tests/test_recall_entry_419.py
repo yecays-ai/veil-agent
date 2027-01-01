@@ -340,7 +340,7 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         body = 'The silverleaf film was about brass refining. Its ending was a paper compass.'
         saved, state, _ = NativeMemoryTools(memory).invoke('hold', {'title': 'Silverleaf film', 'content': body})
         self.assertEqual(state, '成功', saved)
-        memory_id = saved.split('memory_id: ')[1].split()[0]
+        memory_id = saved.memory_receipt[0]
         chat.send('那我当时是什么反应？', message_id='seq-2')
         self.assertTrue(memory.last_recall_debug['retrieval']['previous_candidate'])
         self.assertIn('[bucket_id:', message_text(model.call_args.args[0]))

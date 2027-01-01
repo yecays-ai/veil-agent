@@ -8,7 +8,6 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_native_memory import fixture_event_append
 from veil.brain.event_memory import EventMemory
 from test_p6_s2_review_fixes import BrainMemoryFixture
 
@@ -101,66 +100,6 @@ class TestLockedReviseRecheck(LockRecheckFixture):
         self.assertEqual(self._scalar("SELECT COUNT(*) FROM event_ledger "
                                       "WHERE kind='event-revision'"), 0,
                          'a refused revision must not leave a done revision row')
-
-
-class TestLockedRetryPending(LockRecheckFixture):
-    def _journal_pending_stage(self, event):
-        stage = {
-            'stage_id': 'st-pending-lock', 'event_id': self.event_id,
-            'at': '2026-11-25T11:05:00+08:00', 'saved_at': '2026-11-25T11:05:00+08:00',
-            'at_known': True, 'text': 'then we talked about the ferry timetable',
-            'entities': [], 'facts': {'dates': [], 'numbers': [], 'files': []}, 'why': '',
-        }
-        fixture_event_append(self.events.memory, 'event-stages',
-                             {**stage, 'state': 'pending', 'event_row': event})
-        return stage
-
-    def test_a_locked_retry_stays_pending_and_commits_after_unlock(self):
-        body_before = self.memory.content_for(self.memory_id)
-        event_before = self.events.events()[self.event_id]
-        self._journal_pending_stage(event_before)
-        self.sidecar.set_locked(self.memory_id, True)
-        self.assertEqual(self.events.recover_interrupted(), 0)
-        self.assertEqual(len(self.events.pending_stages()), 1,
-                         'a locked target must leave the stage retryable, not drop or commit it')
-        self.assertEqual(self.memory.content_for(self.memory_id), body_before)
-        self.sidecar.set_locked(self.memory_id, False)
-        self.assertEqual(self.events.recover_interrupted(), 1)
-        self.assertEqual(len(self.events.pending_stages()), 0)
-        self.assertEqual(self.events.stages(self.event_id)[-1]['text'],
-                         'then we talked about the ferry timetable')
-        self.assertIn('ferry timetable', self.memory.content_for(self.memory_id),
-                      'the unlocked retry must immediately update the single authoritative body')
-
-
-class TestLockedRetryPendingBatch(LockRecheckFixture):
-    def _journal_pending(self, event_id, event_row, stage_id, at, text):
-        stage = {
-            'stage_id': stage_id, 'event_id': event_id, 'at': at, 'saved_at': at,
-            'at_known': True, 'text': text, 'entities': [],
-            'facts': {'dates': [], 'numbers': [], 'files': []}, 'why': '',
-        }
-        fixture_event_append(self.events.memory, 'event-stages',
-                             {**stage, 'state': 'pending', 'event_row': event_row})
-
-    def test_locked_pending_stages_do_not_starve_an_unlocked_one(self):
-        other = self.events.record('the locked experience', 'Locked', at='2026-11-25T08:30:00+08:00')
-        self.sidecar.set_locked(other['memory_id'], True)
-        locked_row = self.events.events()[other['event_id']]
-        for index in range(20):
-            self._journal_pending(other['event_id'], locked_row, f'st-locked-{index}',
-                                  f'2026-11-25T08:{index:02d}:00+08:00',
-                                  f'locked pending stage {index}')
-        unlocked_row = self.events.events()[self.event_id]
-        self._journal_pending(self.event_id, unlocked_row, 'st-unlocked-1',
-                              '2026-11-25T11:30:00+08:00', 'unlocked pending stage')
-        self.assertEqual(self.events.recover_interrupted(), 1)
-        pending_ids = {row.get('stage_id') for row in self.events.pending_stages()}
-        self.assertIn('st-locked-0', pending_ids, 'a locked stage stays retryable')
-        self.assertEqual(len(pending_ids), 20)
-        committed = {stage.get('stage_id') for stage in self.events.stages(self.event_id)}
-        self.assertIn('st-unlocked-1', committed,
-                      'an unlocked pending stage behind locked ones must still recover')
 
 
 if __name__ == '__main__':

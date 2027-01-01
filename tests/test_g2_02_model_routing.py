@@ -541,32 +541,6 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertTrue(restarted.model_router.all_routes_cooling(restarted, 'autonomy'))
         self.assertEqual(budget.totals(), (3, 3, 0))
 
-    def test_legacy_cooldown_blocks_alias_after_restart(self):
-        from veil.autonomy.autonomy import AutonomyController
-        from veil.core.model_client import ProviderHTTPError
-
-        def respond(req):
-            if req['model'] == 'standard':
-                return httpx.Response(503, json={'error': {'message': 'still down'}})
-            return _ok_reply(req, 'Backup recovered.')
-
-        hub, ids, calls = self._priced_chat(respond, alias=True)
-        hub.use_model('peter', ids['quota'])
-        hub.use_model('autonomy', ids['alias'])
-        for mid in [ids['standard'], ids['large']]:
-            hub.save_models({'fallback': {'id': mid, 'enabled': True}})
-        # Pre-upgrade routing files stored cooldown by editable candidate ID.
-        hub.chat.model_router.record_failure(ids['standard'], 'rate_limit', ProviderHTTPError(429, 'legacy'), retry_after=120)
-        harness = FakeProviderHarness(dict.fromkeys(('standard', 'large', 'quota'), respond))
-        _, _, _, hub.chat, _ = self._make_chat(harness, authorized=None)
-        calls = harness.calls
-        hub.activity.set(True)
-        controller = AutonomyController(hub.chat, hub)
-        hub.activity.set_budget_limits({'autonomy': '12', 'daily_max_runs': 3})
-        controller.run()
-        self.assertEqual([r['model'] for r in calls], ['large'])
-        self.assertEqual(hub.chat.budget.totals(), (2, 2, 0))
-
     def test_automatic_steps_deliver_after_forty_real_tool_calls(self):
         import tomllib
         role_path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
@@ -1046,7 +1020,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         with self.assertRaises(RequestFailed):
             regenerate()
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary'])
-        self.assertTrue(chat.model_router.candidate_health('builtin:primary', chat.cfg.provider)['in_cooldown'])
+        self.assertTrue(chat.model_router.candidate_health(chat.cfg.provider)['in_cooldown'])
         self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
         self.assertFalse(chat.turn.regeneration_replaced_ids)
         self.assertIn(original['message_id'], [r['message_id'] for r in store.read('test/chat.jsonl')])
@@ -1097,7 +1071,9 @@ class G202ModelRoutingTests(unittest.TestCase):
         ids = {m['protocol']: m['id'] for m in view['models'] if not m['builtin']}
         cfg.models.use('peter', ids['openai'])
         save_fallbacks(cfg.models, [ids['gemini_native']])
-        chat.model_router.record_failure(ids['openai'], 'rate_limit', ProviderHTTPError(429, 'limit'), retry_after=60)
+        from veil.core.model_settings import request_config
+        chat.model_router.record_failure(ids['openai'], 'rate_limit', ProviderHTTPError(429, 'limit'),
+                                         retry_after=60, cfg=request_config(cfg, 'peter', None))
         with patch('veil.core.model_client.connection_pool') as pool, budget.autonomous(cfg.id, wake_id='test-wake'):
             pool.return_value.post.return_value = httpx.Response(200, json={
                 'candidates': [{'content': {'parts': [{'text': 'done'}]}, 'finishReason': 'STOP'}]})
@@ -1136,7 +1112,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         # Simulate restart: cooldown persists on disk, no paid probe sent to primary.
         harness.calls.clear()
         _, _, _, restarted_chat, _ = self._make_chat(harness, authorized=None)
-        self.assertTrue(restarted_chat.model_router.candidate_health('builtin:primary', restarted_chat.cfg.provider)['in_cooldown'])
+        self.assertTrue(restarted_chat.model_router.candidate_health(restarted_chat.cfg.provider)['in_cooldown'])
         reply2 = restarted_chat.send('Need continuity again', autonomy=True)
         self.assertEqual(reply2, 'Served by backup.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-backup'])

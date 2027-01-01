@@ -37,6 +37,9 @@ def require_current(db, role_dir):
             or db.execute("SELECT 1 FROM events WHERE json_extract(payload_json,'$.story_pending') LIMIT 1").fetchone()):
         raise ValueError(UPGRADE_REQUIRED)
 
+    if brain_events.has_legacy_event_state(db):
+        raise ValueError('Legacy unfinished or duplicate events require recovery with VEIL 865e063b on an isolated copy before startup.')
+
 
 @contextmanager
 def profile_revisions(path, profile_version, *, writing=False, legacy_paths=()):

@@ -601,7 +601,7 @@ class EventMemoryTests(EventFixture):
         self.assertEqual(set(self.events.events()), {event_id})
         self.assertEqual({row['stage_id'] for row in self.events.stages(event_id)},
                          {first['stage_id'], second['stage_id']})
-        self.assertEqual([row['stage_id'] for row in self.events.pending_stages()], ['st-unfinished'])
+        self.assertEqual([row['stage_id'] for row in self.events.read_events('event-stages', stage_scope='unfinished')], ['st-unfinished'])
 
     def test_move_last_stage_archives_atomically_and_rolls_back_on_archive_failure(self):
         first = self.events.record('First part of the lantern walk.', 'Lantern walk')

@@ -4,7 +4,6 @@ The model decides what is worth keeping; Brain SQLite stores memories, versions 
 The role can request deletion. The user decides.
 """
 from contextlib import closing
-import logging
 import re
 import unicodedata
 import uuid
@@ -100,10 +99,6 @@ class NativeMemoryTools:
         self.autonomy_mode = False
         self.events = memory.event_memory()
         self.sidecar = memory.sidecar
-        try:
-            self.events.recover_interrupted()
-        except Exception as exc:
-            logging.getLogger(__name__).warning('startup event recovery failed (%s)', type(exc).__name__)
         self.tools = list(MEMORY_TOOLS)
 
     def _memory_limit(self):

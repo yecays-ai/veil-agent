@@ -78,7 +78,7 @@ class Memory(RecallLifecycle):
         self.reverify_relationship_evidence = None
         self.recovered_chat_changes = False
         if budget is not None:
-            budget.reconcile_unsettled({'ombre-model-estimate', 'embedding-estimate', 'memory-extraction'})
+            budget.reconcile_unsettled({'embedding-estimate'})
         super().__init__(cfg, store, budget, authority)
         self._fingerprint_key = prepare_write_receipts(self)
 

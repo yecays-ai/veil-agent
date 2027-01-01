@@ -606,7 +606,6 @@ class BrainAuthority:
             if stale or (if_current and not if_current()):
                 if stage is None:
                     raise ProjectionConflict('source messages changed')
-                brain_events.retire_pending(conn, [stage['stage_id']])
                 return None
             target, live = self._verify_bundle_preconditions(
                 conn, event, stage, memory_id, seen_event, seen_body, body,

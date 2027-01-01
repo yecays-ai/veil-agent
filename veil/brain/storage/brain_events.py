@@ -347,13 +347,6 @@ def relocate_stages(connection, source, target, stage_ids=None):
 
 
 _UNFINISHED_STAGES = "state IS NOT 'committed' AND state IS NOT 'superseded'"
-_RUNNABLE_STAGES = f"""{_UNFINISHED_STAGES} AND NOT EXISTS (
-    SELECT 1 FROM memories m WHERE m.bucket='archive' AND m.id=COALESCE(
-        (SELECT NULLIF(e.memory_id,'') FROM events e WHERE e.event_id=event_stages.event_id),
-        json_extract(event_stages.payload_json,'$.event_row.memory_id'))
-)"""
-
-
 def has_unfinished_stages(db, event_ids):
     return db.execute(f"SELECT 1 FROM event_stages WHERE {_UNFINISHED_STAGES} "
                       "AND event_id IN (SELECT value FROM json_each(?)) LIMIT 1", (_as_json(list(event_ids)),)).fetchone() is not None
@@ -375,8 +368,6 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=
             terms, args = ['memory_id=?', active], (memory_id,)
         elif event_ids is not None:
             terms, args = ['event_id IN (SELECT value FROM json_each(?))'], (_as_json(event_ids),)
-        elif event_scope == 'duplicates':
-            terms, args = [active, f"memory_id IN ({_duplicate_memories('status')})"], ()
         keys, required, order = _EVENT_KEYS, ('first_at', 'last_at'), 'event_id'
         fields = ('NULL' if headers and col == 'story' else col for col in EVENT_FIELDS)
     elif table == 'event-stages':
@@ -385,8 +376,6 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=
         required, headers, export = keys, False, False
         if stage_scope in ('committed', 'unfinished'):
             terms.append("state='committed'" if stage_scope == 'committed' else _UNFINISHED_STAGES)
-        elif stage_scope == 'runnable':
-            terms.append(_RUNNABLE_STAGES)
         if event_ids is not None:
             terms.append("event_id IN (SELECT value FROM json_each(?))")
             args += (_as_json(event_ids),)
@@ -412,16 +401,6 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, stage_ids=
         rows.append({**{key: item.get(key) for key in keys}, 'source_count': values[-1],
                      'payload': item if raw is not None else None} if export else item)
     return rows
-
-
-def retire_pending(connection, stage_ids):
-    # A pending stage was never part of a saved story.
-    connection.execute(
-        "UPDATE event_stages SET state='superseded', "
-        "payload_json=json_set(json_remove(payload_json, '$.event_row', '$.state', '$.related_memory_id'), "
-        "'$.superseded_at',json_extract(payload_json,'$.saved_at')) "
-        "WHERE stage_id IN (SELECT value FROM json_each(?)) AND " + _UNFINISHED_STAGES,
-        (_as_json(list(stage_ids)),))
 
 
 def event_snapshot(connection, event_id):
@@ -482,6 +461,6 @@ def recorded_revision(connection, source_key, *, memory_id=None, event_id=None):
     """, dict(source=source_key, event=event_id, mid=memory_id)).fetchone()
 
 
-def has_pending_recovery(connection):
-    return connection.execute(f"SELECT 1 FROM event_stages WHERE {_RUNNABLE_STAGES} LIMIT 1").fetchone() is not None or (
+def has_legacy_event_state(connection):
+    return connection.execute(f"SELECT 1 FROM event_stages WHERE {_UNFINISHED_STAGES} LIMIT 1").fetchone() is not None or (
         connection.execute(_duplicate_memories('status')).fetchone() is not None)

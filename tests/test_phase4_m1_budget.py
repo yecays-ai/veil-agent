@@ -75,20 +75,6 @@ class Phase4M1BudgetTests(unittest.TestCase):
         day, _, pending = self.budget.totals()
         self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
 
-    def test_old_dream_cap_does_not_override_shared_budget(self):
-        cons = self.dream(None)
-        self.store.replace(f'{self.cfg.id}/cognitive-consolidation.json', {'enabled': True, 'daily_budget_cny': 0.25, '_revision': 2})
-        self.assertEqual(cons.settings(), {'enabled': True, 'interval_hours': 24})
-        self.assertEqual(Decimal(cons.status()['budget']['remaining_cny']), min(self.budget.headroom()))
-        self.store.replace(f'{self.cfg.id}/cognitive-consolidation.json', {'enabled': True, 'daily_budget_cny': 0})
-        cons.model = lambda *a, **kw: (_text_message('Reviewed the available records.'), 50, 20, 0, 'stop')
-        self.assertEqual(cons.tick()['reason'], 'disabled')
-        self.assertEqual(self.budget.totals(), (0, 0, 0))
-        cons.update_settings({'interval_hours': 48})
-        self.assertFalse(cons.settings()['enabled'])
-        cons.update_settings({'enabled': True})
-        self.assertTrue(cons.tick()['ok'])
-
     def dream(self, model):
         self.store.append(f'{self.cfg.id}/autonomy.jsonl', dict(started_at=self.now, note='A pot of tea.'))
         return Chat(self.cfg, self.store, self.budget, model).consolidation

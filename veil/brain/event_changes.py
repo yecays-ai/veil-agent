@@ -6,7 +6,6 @@ import uuid
 from datetime import datetime
 
 from veil.brain.storage import brain_events, brain_read, brain_writer
-from veil.brain.storage.brain_authority import ProjectionConflict
 from veil.brain.storage.primitives import (
     CLOSED_EMPTIED,
     CLOSED_FINISHED,
@@ -226,60 +225,3 @@ def close_event_tx(db, event_id, why, if_current):
                                    'closed_at': stamp, 'closed_why': reason})
     brain_events.append_ledger(db, 'event-op', {'at': stamp, 'op': 'close', 'event_id': event_id, 'why': reason})
     return 'closed'
-
-
-def recover_stage_owner(db, draft):
-    """Follow historical same-card merges without reviving a retired event."""
-    seed = draft['event_row']
-    mid, eid = seed.get('memory_id'), draft['event_id']
-    seen = set()
-    while True:
-        current, stages = brain_events.event_snapshot(db, eid)
-        if not current or current.get('status') != 'merged':
-            break
-        seen.add(eid)
-        eid = current.get('merged_from')
-        if not eid or eid in seen or not mid or current.get('memory_id') != mid:
-            raise ProjectionConflict('stage owner retired')
-    if seen and (not current or current.get('memory_id') != mid):
-        raise ProjectionConflict('stage owner missing or moved')
-    if is_retired(current) and not (
-        current.get('closed_reason') == CLOSED_EMPTIED and not stages and mid and current.get('memory_id') == mid
-    ):
-        raise ProjectionConflict('stage owner retired')
-    event = current or seed
-    event = reopened(event) if current and current.get('status') == 'closed' else dict(event)
-    if not event.get('memory_id') and not mid:
-        rows = brain_events.read_ledger(db, 'event-projection', stage_ids=(draft['stage_id'],))
-        mid = next((r['memory_id'] for r in reversed(rows) if r.get('memory_id')), None)
-    event['memory_id'] = event.get('memory_id') or mid
-    return event, current, stages
-
-
-def repair_duplicate_events(db):
-    groups, moved = {}, 0
-    for event in brain_events.read_rows(db, 'events', event_scope='duplicates'):
-        groups.setdefault(event['memory_id'], []).append(event)
-    for memory_id, group in groups.items():
-        guard = brain_read.memory_edit_guards(db, [memory_id]).get(memory_id)
-        if any(event_edit_state(guard, ev) for ev in group):
-            continue
-        if brain_events.has_unfinished_stages(db, (ev['event_id'] for ev in group)):
-            continue
-        keep = max(group, key=lambda it: (bool(it.get('revision_id')), it.get('updated_at') or '',
-                                           int(it.get('stage_count') or 0)))
-        before, count = {'stage_count': keep.get('stage_count')}, 0
-        for other in group:
-            if other is not keep:
-                count += brain_events.relocate_stages(db, other['event_id'], keep['event_id'])
-                brain_events.upsert_event(db, {**other, 'status': 'merged', 'merged_from': keep['event_id']})
-        stages = brain_events.read_rows(db, 'event-stages', keep['event_id'], stage_scope='committed')
-        keep.update(brain_events.stage_summary(stages))
-        brain_events.upsert_event(db, keep)
-        after = len(stages)
-        brain_events.append_ledger(db, 'event-op', {
-            'at': datetime.now().astimezone().isoformat(), 'op': 'merge', 'into': keep['event_id'],
-            'memory_id': memory_id, 'stages': count, 'before': before, 'after': {'stage_count': after},
-        })
-        moved += count
-    return moved

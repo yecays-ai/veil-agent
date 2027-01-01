@@ -431,7 +431,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             backup_restore.verify_backup(backup)
 
     def test_current_and_null_task_snapshots_remain_restorable(self):
-        files = {"data/fixture/long-task.json": b'{"task_id":"new"}',
+        files = {"data/fixture/long-task.json": b'{"tasks":[{"task_id":"new"}]}',
                  "data/fixture/long-task-history.jsonl": b'{"task_id":"old","pending_action":null}\n'}
         self._write_files(self.source, files)
         backup = self._create()
@@ -457,14 +457,6 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         with self.assertRaisesRegex(backup_restore.BackupError, "322d299c"):
             backup_restore.restore_backup(backup, self.target, desktop_dir=None)
 
-    def test_anonymous_pending_task_record_still_requires_recovery(self):
-        raw = b'{"pending_action":{"tool":"append_file"}}'
-        self._write_files(self.source, {"data/fixture/long-task.json": raw})
-        backup = self._create()
-        self.assertIsNotNone(backup_restore.verify_backup(backup))
-        with self.assertRaisesRegex(backup_restore.BackupError, "322d299c"):
-            backup_restore.restore_backup(backup, self.target, desktop_dir=None)
-
     def test_superseded_pending_task_history_is_restorable(self):
         old = b'{"task_id":"old","pending_action":{"tool":"append_file"}}\n{"task_id":"old","pending_action":null}\n'
         self._write_files(self.source, {"data/fixture/long-task-history.jsonl": old})
@@ -474,7 +466,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         self.assertEqual((self.target / "data/fixture/long-task-history.jsonl").read_bytes(), old)
 
     def test_legacy_task_receipts_remain_valid_backup_but_require_conversion_before_restore(self):
-        raw = b'{"task_id":"completed","tool_events":[{"tool":"append_file"}]}'
+        raw = b'{"tasks":[{"task_id":"completed","tool_events":[{"tool":"append_file"}]}]}'
         self._write_files(self.source, {"data/fixture/long-task.json": raw})
         backup = self._create()
         self.assertIsNotNone(backup_restore.verify_backup(backup))

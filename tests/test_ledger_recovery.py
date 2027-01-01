@@ -110,12 +110,12 @@ class BudgetGuardTests(unittest.TestCase):
         self.directory.cleanup()
 
     def test_upgrade_still_recovers_an_unsettled_workbench_estimate(self):
-        request_id, _ = self.budget.reserve_amount('fixture', 'm', '0.12', 'workbench-estimate')
+        request_id, _ = self.budget.reserve_amount('fixture', 'm', '0.12', 'embedding-estimate')
         self.assertEqual(self.budget.recover_interrupted(), 1)
         settled = next(r for r in self.store.read('costs.jsonl')
                        if r['type'] == 'settle' and r['id'] == request_id)
         self.assertEqual(Decimal(settled['amount']), Decimal('0.12'))
-        self.assertEqual(settled['accounting'], 'workbench-estimate-recovered')
+        self.assertEqual(settled['accounting'], 'embedding-estimate-recovered')
         self.assertEqual(self.budget.recover_interrupted(), 0)
 
     def test_embedding_recovery_distinguishes_new_unsent_and_legacy_unknown(self):
