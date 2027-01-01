@@ -180,7 +180,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
             if (context is not None and kind in ('TextControl', 'GroupControl', 'PaneControl', 'CustomControl')
                     and not getattr(control, 'IsOffscreen', True)):
                 label = _text(control.Name)
-                if label and (kind == 'TextControl' or ACTION_CONTEXT_PATTERN.search(label)):
+                if label and (kind == 'TextControl' or ACTION_CONTEXT_PATTERN.search(label) or any(c.isdigit() for c in label)):
                     context.append(label)
             if control_id is not None and match is None:
                 name, auto_id = _control_labels(control)

@@ -60,7 +60,7 @@ _RISKY_CONTROL = re.compile(
 ACTION_CONTEXT_PATTERN = re.compile(
     r'(?<![a-z])(?:confirm save as|already exists|overwrite|replace it|pay|payment|checkout|purchase|transfer|non-?refundable|cannot be undone)(?![a-z])'
     r'|确认另存为|已存在|覆盖|支付|付款|结账|转账|不可撤销|不可退款|[¥￥$€£]\s*\d|\d\s*元'
-    r'|(?-i:\b[A-Z]{3}\s*\d|\d\s*[A-Z]{3}\b)', re.I)
+    r'|\b(?:amount due|order total|total price|total cost)\b', re.I)
 _RISKY_ACTIONS = frozenset({'invoke', 'toggle', 'select'})
 GENERIC_CONFIRMATION_PATTERN = re.compile(r'^(?:ok|yes|confirm|确认|确定|是|apply|应用|continue|继续)(?:\s*\(&?[a-z]\))?$', re.I)
 UNSAFE_TEXT_INPUT_PATTERN = re.compile(r'(?<![a-z])(?:path|file|cmd|command|url|address|location)(?![a-z])|路径|文件|命令|地址|位置', re.I)

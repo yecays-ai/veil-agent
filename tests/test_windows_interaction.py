@@ -1108,6 +1108,7 @@ idle_seconds = 3
 
     def test_canvas_can_draw_and_save_a_picture_to_lab_without_overwriting(self):
         lab, backend, perform, _ = self.make_canvas()
+        backend.canvas_target.return_value['details'] = ('300 DPI', 'RGB 255, 0, 0', '60 FPS')
         for action, args, expected in (
             ('click', {'x': 100, 'y': 150}, [[[100, 150]]]),
             ('drag', {'x': 50, 'y': 50, 'to_x': 200, 'to_y': 200}, [[[50, 50], [200, 200]]]),
