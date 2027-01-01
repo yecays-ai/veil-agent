@@ -310,6 +310,23 @@ class WakeControlTests(unittest.TestCase):
         self.assertTrue(self.controller.claim_due())
         self.assertEqual(self.controller.claimed_wake_reason, 'Finish the sentence I left.')
 
+    def test_network_loss_leaves_alarm_pending_without_blocking_local_models(self):
+        alarm = self.past_alarm('network', 1, 'Continue later.')
+        self.seed_alarms([alarm])
+        remote = {'key_set': True, 'provider': {**self.cfg.provider, 'base_url': 'https://model.example.invalid/v1'}}
+        local = {'key_set': True, 'provider': {**self.cfg.provider, 'base_url': 'http://127.0.0.1:8000/v1'}}
+        with patch('veil.core.model_routing._internet_connected', return_value=False) as online, patch.object(
+                self.chat.model_router, '_candidates_for_role', return_value=[remote]) as routes:
+            self.assertFalse(self.controller.claim_due())
+            self.assertEqual(self.controller._pending_alarms(), [alarm])
+            self.assertEqual(self.controller._eligible_count(), 0)
+            routes.return_value = [remote, local]
+            self.assertTrue(self.controller.due())
+            routes.return_value = [remote]
+            online.return_value = True
+            self.assertTrue(self.controller.claim_due())
+            self.assertEqual(self.controller.claimed_wake_reason, alarm['reason'])
+
     def test_route_cooldown_keeps_due_alarm_pending_without_spending_a_wake(self):
         alarm = self.past_alarm('a1', 1, 'Pick up a thread.')
         self.seed_alarms(self.controller._read_alarms() + [alarm])

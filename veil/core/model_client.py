@@ -425,6 +425,10 @@ def _call_responses(client, model, messages, tools, options, *, want_message, de
     return result + (finish,) if detail else result
 
 
+class ModelConnectionFailed(RequestNotSent):
+    """The model endpoint could not be reached before sending the request."""
+
+
 def connection_not_sent(exc):
     from httpx import ConnectError, ConnectTimeout
     from openai import APIConnectionError
@@ -520,7 +524,7 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
             resp = pool.post(url, json=payload, headers=headers,
                              timeout=request_timeout)
         except (ConnectError, ConnectTimeout) as exc:
-            raise RequestNotSent('未能建立模型连接，本次未发送。') from exc
+            raise ModelConnectionFailed('未能建立模型连接，本次未发送。') from exc
         if resp.status_code >= 400:
             raise ProviderHTTPError(resp.status_code, resp.text[:400], response=resp)
         return _parse_gemini_response(resp.json(), want_message=tools is not None or message_output, detail=detail)
@@ -549,7 +553,7 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
                 raise
             except APIConnectionError as exc:
                 if connection_not_sent(exc):
-                    raise RequestNotSent('未能建立 ChatGPT 连接，本次未发送。') from exc
+                    raise ModelConnectionFailed('未能建立 ChatGPT 连接，本次未发送。') from exc
                 raise
         if not key:
             raise RequestNotSent('本机 .env 缺少所选接口的 API Key，请按 README 填写。')
@@ -581,7 +585,7 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
             response = client.chat.completions.create(**request)
         except APIConnectionError as exc:
             if connection_not_sent(exc):
-                raise RequestNotSent('未能建立模型连接，本次未发送。') from exc
+                raise ModelConnectionFailed('未能建立模型连接，本次未发送。') from exc
             raise
         return _chat_completion_result(response, want_message=tools is not None or message_output, detail=detail)
 

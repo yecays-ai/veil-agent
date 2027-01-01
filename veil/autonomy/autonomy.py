@@ -637,10 +637,12 @@ class AutonomyController:
         if quiet or limit <= 0:
             self.garden_wake_pending.clear()
             return False
-        if wake_context.routes_cooling(self.chat):
+        next_at = self.next_wake(current=current, pending=pending, remaining=remaining) if not due and allow_periodic and remaining > 0 else None
+        natural = next_at is not None and current >= next_at
+        if not (due or natural or self.garden_wake_pending) or wake_context.routes_cooling(self.chat):
             return False
-        if due:
-            if claim:
+        if claim:
+            if due:
                 _, batch = next(self._alarm_batches(current, due))
                 notes = self.alarm_notes(batch)
                 for alarm in batch:
@@ -648,20 +650,13 @@ class AutonomyController:
                 self.chat.paused_tasks.save(ledger)
                 self.claimed_alarm_ids = {a['alarm_id'] for a in batch}
                 self.claimed_wake_reason = notes
-            return True
-        next_at = self.next_wake(current=current, pending=pending, remaining=remaining) if allow_periodic and remaining > 0 else None
-        if next_at is not None and current >= next_at and (
-                not self.garden_wake_pending or not self.rows or self.rows[-1].get('wake_source') == 'garden'):
-            if claim:
+            elif natural and (not self.garden_wake_pending or not self.rows or self.rows[-1].get('wake_source') == 'garden'):
                 self.claimed_wake_reason = None
-            return True
-        if self.garden_wake_pending:
-            if claim:
+            else:
                 self.claimed_wake_reason = {'source': 'garden', 'reasons': sorted(self.garden_wake_pending),
                                             'uses_ordinary_wake_slot': False, 'cost_budget': 'shared_daily'}
                 self.garden_wake_pending.clear()
-            return True
-        return False
+        return True
 
     def status(self):
         next_at = self.next_wake()
