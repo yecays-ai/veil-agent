@@ -9,7 +9,7 @@ from veil.core.agent_types import (
     is_shared_chat_message,
     semantic_role,
 )
-from veil.life.life_records import EVENT_DAYS, occurrence
+from veil.life.life_records import EVENT_DAYS, _ok_date, occurrence
 
 TIME_SEPARATOR_MINUTES = 15
 MAX_OPEN_TODOS = 3
@@ -19,8 +19,10 @@ MAX_FINISHED = 3
 
 
 def _time(value):
+    if isinstance(value, datetime):
+        return value if value.tzinfo else None
     try:
-        stamp = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        stamp = datetime.fromisoformat(value)
     except (TypeError, ValueError):
         return None
     return stamp if stamp.tzinfo is not None else None
@@ -82,13 +84,11 @@ def local_time_label(value, reference=None, *, include_seconds=False):
     stamp = _time(value)
     if stamp is None:
         return 'unknown time'
-    ref = _time(reference) if reference is not None else None
-    tz = ref.tzinfo if ref is not None else None
-    local = stamp.astimezone(tz)
+    ref = _time(reference)
+    local = stamp.astimezone(ref.tzinfo if ref else None)
     time_fmt = '%H:%M:%S' if include_seconds else '%H:%M'
     if ref is not None:
-        local_ref = ref.astimezone(tz)
-        days = (local_ref.date() - local.date()).days
+        days = (ref.date() - local.date()).days
         if days == 0:
             return f'today {local.strftime(time_fmt)}'
         if days == 1:
@@ -107,75 +107,27 @@ def time_separator(previous, current):
     return f'— {_rough(minutes)} later —'
 
 
-def _short(value, limit=80):
-    value = str(value or '').strip().replace('\n', ' ')
-    return value if len(value) <= limit else value[:limit - 1] + '…'
+def _inline(value):
+    return str(value or '').strip().replace('\n', ' ')
 
 
-def _plus_days(day, count):
-    try:
-        return (calendar_date.fromisoformat(day) + timedelta(days=count)).isoformat()
-    except (TypeError, ValueError):
-        return day
-
-
-def _today_reference(today, reference=None):
-    if reference is not None and _time(reference) is not None:
-        return reference
-    if today and _time(today) is not None:
-        return today
-    if today:
-        try:
-            day = calendar_date.fromisoformat(str(today)[:10])
-            tz = datetime.now().astimezone().tzinfo
-            return datetime(day.year, day.month, day.day, 12, 0, tzinfo=tz).isoformat()
-        except ValueError:
-            pass
-    return None
-
-
-def _is_same_local_day(stamp_text, day_str, reference=None):
-    if not day_str:
-        return False
-    stamp = _time(stamp_text)
-    if stamp is not None:
-        ref = _time(reference) if reference is not None else None
-        local = stamp.astimezone(ref.tzinfo if ref is not None else None)
-        return local.date().isoformat() == str(day_str)[:10]
-    return str(stamp_text or '')[:10] == str(day_str)[:10]
-
-
-def _is_recent_day(stamp_text, day_str, reference=None):
-    stamp = _time(stamp_text)
-    if stamp is None:
-        return False
-    ref = _time(reference) if reference is not None else None
-    tz = ref.tzinfo if ref is not None else None
-    local = stamp.astimezone(tz)
-    if ref is not None:
-        ref_day = ref.astimezone(tz).date()
-    elif day_str:
-        try:
-            ref_day = calendar_date.fromisoformat(str(day_str)[:10])
-        except ValueError:
-            return False
-    else:
-        return False
-    return 0 <= (ref_day - local.date()).days <= 1
+def _local_day(value, reference):
+    stamp = _time(value)
+    return stamp.astimezone(reference.tzinfo if reference else None).date() if stamp else None
 
 
 def _task_lines(task, history, rows):
     active, held, finished = [], [], []
 
     def add(row, kind, status, date):
-        title = _short(row['title'])
+        title = _inline(row['title'])
         day = str(date or '')[:10]
         if status == 'completed':
             finished.append((day, title))
         elif status == 'active' and kind:
-            step = _short(row.get('next_step'), 160) if kind == 'long task' else ''
+            step = _inline(row.get('next_step')) if kind == 'long task' else ''
             title += f' (next: {step})' if step else f' ({kind})'
-            if kind == 'long task' and (waiting := _short(row.get('waiting_for'), 120)):
+            if kind == 'long task' and (waiting := _inline(row.get('waiting_for'))):
                 title += f' (waiting for: {waiting})'
             active.append(title)
         else:
@@ -204,7 +156,7 @@ def _task_lines(task, history, rows):
 
 
 def _calendar_lines(rows, today, reference, cfg, recall_clues):
-    last = _plus_days(today, EVENT_DAYS)
+    last = (calendar_date.fromisoformat(today) + timedelta(days=EVENT_DAYS)).isoformat() if today else ''
     upcoming = sorted((r for r in rows if r['kind'] == 'event' and r.get('state', 'active') == 'active'
                        and today <= str(r.get('date') or '') <= last),
                       key=lambda r: (r.get('date', ''), r.get('time') or '99:99'))
@@ -217,11 +169,12 @@ def _calendar_lines(rows, today, reference, cfg, recall_clues):
     shown = []
     for row in upcoming[:MAX_EVENTS]:
         when = row['date'][5:10] + (' ' + row['time'] if row.get('time') else '')
-        text = (when + ' ' + _short(row['title'])).strip()
+        text = (when + ' ' + _inline(row['title'])).strip()
         author = row.get('created_by')
         if author in ('user', 'character'):
             text += ' [' + identity_text('{' + author + '_name}', cfg) + ']'
-        if (row.get('updated_by') or author) == 'user' and _is_recent_day(row.get('updated_at'), today, reference):
+        updated = _local_day(row.get('updated_at'), reference)
+        if (row.get('updated_by') or author) == 'user' and updated and reference and 0 <= (reference.date() - updated).days <= 1:
             text += f" (updated {local_time_label(row['updated_at'], reference=reference)})"
         shown.append(text)
     if shown:
@@ -246,24 +199,29 @@ def _todo_text(row, today):
         tag += f" [snoozed until {row.get('_snoozed_until') or 'later'}]"
     elif row.get('_followup') == 'reminded':
         tag += ' [reminded once]'
-    return _short(row['title']) + tag
+    return _inline(row['title']) + tag
 
 
 def _checked_today(rows, today, reference):
     completed = [(row.get('completed_at'), row['title']) for row in rows
                  if row['kind'] == 'note' and row.get('state') == 'completed' and row.get('updated_by') == 'user']
-    completed = [(at, title) for at, title in completed if _is_same_local_day(at, today, reference)]
+    completed = [(at, title) for at, title in completed if today and str(_local_day(at, reference) or at)[:10] == today]
     completed.sort(key=lambda pair: str(pair[0] or ''), reverse=True)
     for at, title in completed[:MAX_FINISHED]:
         when = f' ({local_time_label(at, reference=reference)})' if _time(at) else ''
-        yield _short(title) + when
+        yield _inline(title) + when
 
 
 def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, cfg=None, checks=None,
                 *, recall_clues=None):
-    reference = _today_reference(today, reference)
+    reference = _time(reference) or _time(today)
+    today = str(today or '')[:10]
+    if not _ok_date(today):
+        today = ''
+    elif not reference:
+        reference = datetime.fromisoformat(today[:10] + 'T12:00').astimezone()
+    at = reference or datetime.now().astimezone()
     rows = []
-    at = _time(reference) or datetime.now().astimezone()
     for raw in life_rows:
         if not isinstance(raw, dict) or not isinstance(raw.get('title'), str) or raw.get('kind') not in ('event', 'note', 'plan'):
             continue

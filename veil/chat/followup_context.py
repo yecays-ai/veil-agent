@@ -43,15 +43,15 @@ def describe_followup(chat, row):
                 info['lookup'] = 'life_record(list, kind=sticky, id)'
         elif kind == 'ongoing' and chat.profile:
             item = next((r for r in chat.profile.read()['ongoing']['items'] if r['id'] == key), None)
-            info['current'] = [item['status'], item['text'][:160]] if item else None
+            info['current'] = [item['status'], item['text']] if item else None
         elif kind == 'task':
             task = chat.long_tasks.find(key)
             fields = ('title', 'status', 'waiting_for', 'next_step', 'completion_evidence', 'thought_id')
-            info['current'] = {k: task[k][:160] for k in fields if task.get(k)} if task else None
+            info['current'] = {k: task[k] for k in fields if task.get(k)} if task else None
         elif kind == 'thought':
             from veil.chat.message_actions import private_note_sources
             idea = chat.thoughts.offer(private_note_sources(chat), can_browse=False).get(key)
-            info['open_idea'] = idea[2][:160] if idea else None
+            info['open_idea'] = idea[2] if idea else None
             if idea and chat.task_tools_enabled:
                 info['tasks'] = chat.long_tasks.for_thought(key)
         elif kind == 'ledger':

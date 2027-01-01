@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, CircleAlert, Heart, Star } from "lucide-react";
-import { ChatMessage } from "../types/veil";
+import { ChatMessage, LifeTarget } from "../types/veil";
 import { LiveAttachments, photoGroup, useVoiceTranscripts } from "./LiveMedia";
 import { copyText, isConversationMessage, previewChatText } from "../liveChat";
 import { MessageBubble } from "./MessageBubble";
@@ -39,7 +39,7 @@ interface ChatStageProps extends ChatHeaderProps {
   approvalError?: string;
   approvalTarget?: string | null;
   onDecideApproval?: (id: string, decision: "approved" | "denied") => Promise<void>;
-  onOpenLifeRecord: (id: string) => void;
+  onOpenLifeRecord: (life: LifeTarget) => void;
   onUndoCalendar: (id: string) => void;
   showTranslation: boolean;
   translationRevision?: string;
@@ -113,7 +113,7 @@ function Notice({msg, onOpenLifeRecord, onUndoCalendar, onLocateArchive}:
             <button type="button" className="inline cursor-pointer underline decoration-current/40 underline-offset-2 text-left [overflow-wrap:anywhere]"
               onClick={() => onLocateArchive(msg.interactionTarget!)} title="查看原消息">{msg.content}</button>
           ) : <span>{msg.content}</span>}
-          {life && <button type="button" className="ml-2 underline cursor-pointer" onClick={() => onOpenLifeRecord(life.id)}>查看</button>}
+          {life && <button type="button" className="ml-2 underline cursor-pointer" onClick={() => onOpenLifeRecord(life)}>查看</button>}
           {undo && <button type="button" className="ml-2 underline cursor-pointer" onClick={() => onUndoCalendar(undo)}>撤销</button>}
           {msg.timestamp && <span className="ml-2 font-mono-num whitespace-nowrap text-[10px]">· {msg.timestamp}</span>}
         </span>

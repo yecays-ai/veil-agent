@@ -470,18 +470,16 @@ def invoke(chat, args, record_id):
         record_id = record_id or uuid4().hex
     result = execute(chat, args, actor='character', record_id=record_id)
     result.pop('wallet')
-    if args['action'] == 'comment' or (args['action'] == 'view' and 'id' in args):
-        tx = next((t for t in result['transactions'] if t['id'] == args['id']), None)
-        require(tx, 'Transaction no longer exists.')
-        chat.turn.ledger_seen[tx['id']] = stable_hash(tx)
-        return dump({'transaction': model_row(tx)}), '成功', 'ledger'
-    if args['action'] == 'add_transaction':
-        receipt = next((row for row in result['transactions'] if row['id'] == record_id), None)
-        if receipt is None:
+    adding = args['action'] == 'add_transaction'
+    if adding or args['action'] == 'comment' or (args['action'] == 'view' and 'id' in args):
+        key = record_id if adding else args['id']
+        tx = next((row for row in result['transactions'] if row['id'] == key), None)
+        if adding and tx is None:
             raise RuntimeError('Transaction receipt unavailable.')
-        chat.turn.ledger_seen[record_id] = stable_hash(receipt)
-        response = {'transaction': model_row(receipt)}
-        if 'warning' in result:
+        require(tx, 'Transaction no longer exists.')
+        chat.turn.ledger_seen[key] = stable_hash(tx)
+        response = {'transaction': model_row(tx)}
+        if adding and 'warning' in result:
             response['warning'] = result['warning']
         return dump(response), '成功', 'ledger'
     member, month, offset = args.get('memberId'), args.get('month'), args.get('offset', 0)

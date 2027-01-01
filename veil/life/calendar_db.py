@@ -250,6 +250,7 @@ class CalendarDB:
                 SELECT r.body FROM records r
                 LEFT JOIN checks c ON c.day=:day AND c.id=r.id
                 WHERE r.kind='note' AND r.repeat='daily' AND r.state!='paused'
+                  AND r.day<=:day AND substr(r.body->>'created_at',1,10)<=:day
                   AND (:ids IS NULL OR r.id IN (SELECT value FROM json_each(:ids)))
                   AND (c.body->>'state' IS NOT 'completed' OR (:allow AND c.body->>'by'='character'))
                 ORDER BY r.rowid

@@ -69,6 +69,13 @@ class NewSaveTests(Fixture):
         self.assertEqual(self.memory.content_for(key), corrected)
         self.assertEqual(self.native.panel_versions(key)[0]['body'].strip(), body)
 
+    def test_recall_keeps_body_when_title_leaves_no_room_for_paging(self):
+        key = self.saved('x' * 8100, 'violetgardenmarker blue circle leaves crossing before sunrise')
+        text, state, _ = self.native.invoke('recall', {'query': 'violetgardenmarker'})
+        self.assertEqual(state, '成功')
+        self.assertIn(key, text)
+        self.assertIn('before sunrise', text)
+
     def test_related_memories_do_not_block_a_new_explicit_save(self):
         key = self.saved('Lamp', 'she showed me the blue lamp on 11-02.')
         event_id = self.native.events.event_for_memory(key)

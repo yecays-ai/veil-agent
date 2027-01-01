@@ -16,6 +16,7 @@ import {
   getNextMilestone,
   getPeakChatDay,
   recordTarget,
+  onDay,
   recurring,
   selectLifeRows,
   stateLabels,
@@ -77,12 +78,13 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
     const focus = (row: Row, folded = false) => {
       if (!alive) return;
       if (folded) setLocated(row);
-      setSelected(row.date);
+      const day = targetRecord.day && recurring(row) ? targetRecord.day : row.date;
+      setSelected(day);
       if (row.kind === "deadline" || row.kind === "plan") {
         setMobileTab("board");
         setOverlay({kind: "detail", id: row.id});
       }
-      const d = parseDateKey(row.date);
+      const d = parseDateKey(day);
       setMonth(new Date(d.year, d.monthIndex, 1));
     };
     const visible = data.records.find((row) => row.id === targetRecord.id);
@@ -162,12 +164,10 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
     setOverlay({kind: "mood"});
   };
   const records = data?.records || [];
-  const onDay = (row: Row) => row.kind === "event" && recurring(row) && due(row, selected)
-    ? { ...row, ...row.exceptions?.[selected], date: selected, occurrence_day: selected } : row;
   const dayChecks = data?.daily_checks?.days[selected] || {};
   useEffect(() => {
     const now = Date.now();
-    const next = Math.min(...Object.values(data?.daily_checks?.days[selected] || {})
+    const next = Math.min(...Object.values(dayChecks)
       .filter(check => check.followup === "snoozed")
       .map(check => Date.parse(check.snoozed_until || ""))
       .filter(at => at > now));
@@ -178,7 +178,7 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
   }, [data, selected, clock]);
   const detail = overlay?.kind === "detail" ? overlay.id : null;
   const found = records.find(row => row.id === detail) ?? (located?.id === detail ? located : undefined);
-  const detailRow = found && onDay(found);
+  const detailRow = found && onDay(found, selected);
   const overlayProps = {
     overlay, detailRow, data, selected, mood, setMood, userName, sinceDraft, setSinceDraft, saveSince, saveForm,
     busy, error, action, todayKey,
@@ -194,13 +194,13 @@ function useLifeRecords({revision, epoch, targetRecord, together, userName, pete
     return role === "character" ? peterName : role === "user" ? userName : actor || "共同";
   };
 
-  const rows = selectLifeRows(records, selected, todayKey, filter, dayChecks).filter(matches).map(onDay);
+  const rows = selectLifeRows(records, selected, todayKey, filter, dayChecks).filter(matches);
   if (located && filter === "all" && owner === "all" && selected === located.date && !rows.some((r) => r.id === located.id)) rows.unshift(located);
 
   const chatDailyCounts = together?.activity || {};
   const periodContains = (key: string) => (data?.periods || []).some((p) => key >= p.start && key <= (p.end || todayKey));
   const hasEventOnDate = (day: string) =>
-    records.some((r) => r.kind !== "sticky" && matches(r) && (recurring(r) ? due(r, day, data?.daily_checks?.days[day]?.[r.id]) : r.date === day));
+    records.some((r) => r.kind !== "sticky" && matches(r) && due(r, day));
   const filteredNotes = records.filter((r) => r.kind === "sticky" && (matches(r) || (owner === "character" && !!r.replies?.length)));
   const filteredPlans = records.filter((r) => r.kind === "plan" && matches(r));
   const filteredDeadlines = records.filter((r) => r.kind === "deadline" && matches(r));

@@ -183,7 +183,7 @@ def _message_fields(row, state, heart_ids):
 
 
 def bubble_fields(hub, row, *, state=None, heart_ids=()):
-    fields = {k: row[k] for k in ('message_id', 'request_id', 'life_id') if isinstance(row.get(k), str)}
+    fields = {k: row[k] for k in ('message_id', 'request_id', 'life_id', 'life_day') if isinstance(row.get(k), str)}
     fields.update(_message_fields(row, state or {}, heart_ids))
     if row.get('input_message_ids'):
         fields['input_message_ids'] = row['input_message_ids']

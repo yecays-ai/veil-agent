@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../liveChat";
 import { errorMessage } from "./uiPrimitives";
-import type { ChatMessage } from "../types/veil";
+import type { ChatMessage, LifeTarget } from "../types/veil";
 import { dayDifference, today } from "./CalendarMonth";
 
 export { dayDifference, today };
@@ -129,7 +129,7 @@ export type Props = {
   revision?: number;
   epoch?: number;
   together?: Together | null;
-  targetRecord?: {id: string};
+  targetRecord?: LifeTarget;
   favoriteQuoteMessages?: ChatMessage[];
   onJumpToChatMessage?: (messageId: string) => void;
 };
@@ -141,9 +141,17 @@ export const surface = { background: "var(--veil-surface-strong)", border: "1px 
 export const lifeCard = { backgroundColor: "var(--veil-surface)", border: "1px solid var(--veil-hairline)" };
 
 export const recurring = (row: Row) => row.repeat === "daily" || row.repeat === "weekly";
-export const due = (row: Row, day: string, check?: unknown) =>
-  !!row.interval_days && row.date <= day && dayDifference(day, row.date) % row.interval_days === 0 &&
-  (row.kind === "event" ? row.exceptions?.[day]?.state !== "cancelled" && row.state !== "cancelled" : !row.created_at || day >= row.created_at.slice(0, 10) || !!check || row.occurrence_day === day || row.date === day);
+export function due(row: Row, day: string) {
+  if (!row.interval_days) return row.date === day;
+  if (row.date > day || dayDifference(day, row.date) % row.interval_days !== 0) return false;
+  if (row.kind === "event") return row.state !== "cancelled" && row.exceptions?.[day]?.state !== "cancelled";
+  return row.repeat !== "daily" || !row.created_at || day >= row.created_at.slice(0, 10);
+}
+
+export function onDay(row: Row, day: string) {
+  return row.kind === "event" && recurring(row) && due(row, day)
+    ? { ...row, ...row.exceptions?.[day], date: day, occurrence_day: day } : row;
+}
 
 export function todoDone(row: Row, check?: DayCheck) {
   return (row.kind === "note" && recurring(row) ? check?.state : row.state) === "completed";
@@ -188,17 +196,15 @@ export function selectLifeRows(
   filter: Kind | "all" | "completed",
   dayChecks: Record<string, DayCheck> = {},
 ) {
-  const byDate = (r: Row) =>
-    (r.kind === "event" && recurring(r) ? due(r, selected) : r.date === selected) ||
-    r.kind === "sticky" ||
-    (r.kind === "plan" && r.state === "active") ||
-    (r.kind === "deadline" && r.state === "active") ||
-    (r.kind === "note" &&
-      (recurring(r)
-        ? due(r, selected, dayChecks[r.id])
-        : (selected >= current && r.date < selected && r.state !== "completed") ||
-          (selected === current && r.completed_at?.slice(0, 10) === selected)));
-  return records.filter((r) => (filter === "all" ? byDate(r) : filter === "completed" ? todoDone(r, dayChecks[r.id]) && r.kind !== "sticky" : r.kind === filter));
+  return records.map(row => onDay(row, selected)).filter(r => {
+    if (filter === "completed") return r.kind !== "sticky" && todoDone(r, dayChecks[r.id]);
+    if (filter !== "all") return r.kind === filter;
+    if (r.kind === "sticky" || due(r, selected)) return true;
+    if (r.kind === "plan" || r.kind === "deadline") return r.state === "active";
+    return r.kind === "note" && !recurring(r) &&
+      ((selected >= current && r.date < selected && r.state !== "completed") ||
+       (selected === current && r.completed_at?.slice(0, 10) === selected));
+  });
 }
 
 export function getNextMilestone(daysTogether: number | null) {

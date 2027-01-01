@@ -205,9 +205,10 @@ class _ToolExecution:
 
 class LifeNotice(str):
     """Calendar notice linked to its record."""
-    def __new__(cls, text, life_id=None, undo_id=None):
+    def __new__(cls, text, life_id=None, undo_id=None, *, day=None):
         value = super().__new__(cls, text)
         value.calendar_undo_id = undo_id
+        value.life_day = day
         value.life_id = life_id if isinstance(life_id, str) else None
         return value
 

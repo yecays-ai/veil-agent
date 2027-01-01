@@ -553,7 +553,7 @@ class TurnContext:
                 calibration=self.calibration, read_tools=self.read_tools)
             budget = getattr(self.memory, 'last_memory_budget', {}) or {}
             history_allowance, auxiliary_allowance = budget.get('history_allowance'), budget.get('auxiliary_allowance')
-            self.dedup_experience(self.auxiliary_context, allowance=auxiliary_allowance)
+            self.dedup_experience(auxiliary_allowance)
         fit_messages(self.history, 0, history_count, lambda: self.bound() > self.limit,
                      cfg=self.cfg, ratio=self.calibration, image_tokens=self.image_tokens,
                      history_allowance=history_allowance, auxiliary_allowance=auxiliary_allowance,
@@ -617,21 +617,18 @@ class TurnContext:
         messages.insert(len(messages) if index is None else index, block)
         return block
 
-    def dedup_experience(self, messages, *, insert_at=None, allowance=None):
+    def dedup_experience(self, allowance=None):
         if not self.experience_entries:
             return
-        prev = self.experience_message
+        if self.experience_message:
+            self.auxiliary_context.remove(self.experience_message)
         content = self.memory.without_recalled_notes(
             self.experience_original['content'], self.experience_entries,
             fits=lambda text: allowance is None or tokens_for(text, self.calibration) <= allowance)
-        if (idx := next((i for i, row in enumerate(messages) if row is prev), insert_at)) is None:
-            return
-        if messages[idx] is prev:
-            messages.pop(idx)
-        self.experience_message = repl = {'role': 'system', 'content': content} if content else None
-        if repl:
-            messages.insert(idx, repl)
-            self.labels[id(repl)] = 'memory.experience'
+        self.experience_message = {'role': 'system', 'content': content} if content else None
+        if content:
+            self.auxiliary_context.insert(0, self.experience_message)
+            self.labels[id(self.experience_message)] = 'memory.experience'
 
     def fit_step(self, offered, protected=None):
         # A supplement may reintroduce background that did not fit the initial request.
@@ -682,7 +679,11 @@ class TurnContext:
             self.rows.extend(new_rows)
             if self.tool_schema:
                 self.refresh_quote_targets(self.rows)
+        if self.experience_message and not any(m is self.experience_message for m in sent_messages):
+            self.experience_entries = []  # Trimmed for space, not hidden by recall.
         replaced = {id(m) for m in (*self.recalled_memories, self.background_message) if m is not None}
+        if self.experience_entries and self.defer_recall:
+            replaced.add(id(self.experience_message))
         sent_messages[:] = [m for m in sent_messages if id(m) not in replaced]
         for key in replaced:
             self.labels.pop(key, None)
@@ -694,14 +695,14 @@ class TurnContext:
         if self.memory and not self.skip_recall:
             self.recalled_memories = self._recall(self.current_text, history)
             if self.defer_recall:
-                reserved = (
-                    [m for m in sent_messages if m is not self.experience_message]
-                    + ([self.experience_original] if self.experience_original else [])
-                )
+                reserved = [*sent_messages, self.experience_original] if self.experience_entries else sent_messages
                 space = max(0, self.limit - self._estimate(reserved, self.tool_schema))
                 self.recalled_memories = self.memory.finish_recall(space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
                                                                    calibration=self.calibration, request_id=self.turn.request_id, read_tools=self.read_tools)
-                self.dedup_experience(sent_messages, insert_at=len(sent_messages) - 1)
+                if self.experience_entries:
+                    self.dedup_experience()
+                    if self.experience_message:
+                        sent_messages.insert(-1, self.experience_message)
             self.bind_recall_request()
             self._label_recall()
             sent_messages[-1:-1] = self.recalled_memories

@@ -72,34 +72,16 @@ LIFE_TOOL = local_tool(
 EVENT_DAYS = 3
 
 
-def weekly_due(start, day):
-    """Does this weekly record occur on this calendar date?"""
-    if not start or not day or day < start:
-        return False
-    return (calendar_date.fromisoformat(day) - calendar_date.fromisoformat(start)).days % 7 == 0
-
-
-def daily_due(row, day):
-    return (row.get('kind') == 'note' and row.get('repeat') == 'daily'
-            and (row.get('date') or '') <= day and row.get('created_at', '')[:10] <= day)
-
-
 def occurrence_day(row, today):
-    """The occurrence available on the calendar, including a weekly carryover."""
-    if row.get('state') == 'paused':
+    """A weekly check remains available the next day."""
+    if not today or row.get('state') == 'paused' or row.get('repeat') not in ('daily', 'weekly'):
         return None
-    if row.get('repeat') == 'daily':
-        return today if daily_due(row, today) else None
-    if row.get('repeat') != 'weekly':
-        return None
-    start = row.get('date')
-    if weekly_due(start, today):
+    if series_days(row, today, today):
         return today
-    if today:
+    if row['repeat'] == 'weekly' and today > row['date']:
         yesterday = (calendar_date.fromisoformat(today) - timedelta(days=1)).isoformat()
-        if weekly_due(start, yesterday):
+        if series_days(row, yesterday, yesterday):
             return yesterday
-    return None
 
 
 def check_on(row, day, checks):
@@ -178,10 +160,10 @@ def occurrence_matches(actual, state):
 
 
 def series_days(row, start, end):
-    first = calendar_date.fromisoformat(row['date']).toordinal()
+    first = calendar_date.fromisoformat(row.get('date') or start).toordinal()
     step = 7 if row['repeat'] == 'weekly' else 1
     if row['kind'] == 'note' and step == 1:
-        start = max(start, row['created_at'][:10])
+        start = max(start, row.get('created_at', '')[:10])
     lo = max(first, calendar_date.fromisoformat(start).toordinal())
     return range(lo + (first - lo) % step, calendar_date.fromisoformat(end).toordinal() + 1, step)
 
@@ -194,6 +176,29 @@ def series_item(row, day):
     base = row.copy()
     change = base.pop('exceptions', {}).get(day, {})
     return {**base, **change, 'date': day, 'occurrence_day': day, 'series_start': row['date']}
+
+
+def _update_series(series, prior, row):
+    """Store only overrides so later group edits flow through untouched fields."""
+    day = row['date']
+    exceptions = series.get('exceptions', {}).copy()
+    old = exceptions.pop(day, {})
+    change = {k: row[k] for k in (*RECORD_FIELDS, 'completed_at') if k != 'date'
+              and (row[k] != series[k] or (k in old and row[k] == prior[k]))}
+    # Switching an alert on explicitly owns its time. Moving an event alone inherits the group switch.
+    if row['remind'] and (not prior['remind'] or change.get('remind')):
+        change.update(remind=True, time=row['time'], remind_before=row['remind_before'])
+    elif change.get('time') == '':
+        change['remind'] = False
+    if change.keys() & {'time', 'remind', 'remind_before'}:
+        change['reminder_revision'] = row['reminder_revision']
+    if change:
+        exceptions[day] = change
+    saved = {**series, **{k: row[k] for k in ('updated_at', 'updated_by', 'revision')}}
+    saved.pop('exceptions', None)
+    if exceptions:
+        saved['exceptions'] = exceptions
+    return saved
 
 
 def _event_summary(row, *, details=False):
@@ -218,7 +223,7 @@ class LifeRecords(CalendarDB):
         with self.transaction(read=True):
             through = (day + timedelta(days=EVENT_DAYS)).isoformat()
             rows = [item for row in self.context_rows(today, through)
-                    for item in (self._occurrences(row, today, through, 'active') if event_series(row) else [row])]
+                    for item in (self._occurrences(row, series_days(row, today, through), 'active') if event_series(row) else [row])]
             checks = self.daily_checks(since=(day - timedelta(days=1)).isoformat(), through=today)
             try:
                 moods = self.moods(today)
@@ -228,8 +233,8 @@ class LifeRecords(CalendarDB):
         return dict(life_rows=rows, checks=checks, moods=moods, today=today)
 
     @staticmethod
-    def _occurrences(row, start, end, state=None):
-        for ordinal in series_days(row, start, end):
+    def _occurrences(row, days, state):
+        for ordinal in days:
             item = series_item(row, calendar_date.fromordinal(ordinal).isoformat())
             if occurrence_matches(item['state'], state):
                 yield item
@@ -312,25 +317,11 @@ class LifeRecords(CalendarDB):
                     undo_id = secrets.token_hex(12)
                 if original:
                     append_edit(db, prior if single else original)
-                saved = row
                 if single:
-                    saved = {**original, **{k: row[k] for k in ('updated_at', 'updated_by', 'revision')}}
-                    exceptions = saved.pop('exceptions', {}).copy()
-                    old = exceptions.pop(target, {})
-                    change = {k: row[k] for k in (*RECORD_FIELDS, 'completed_at') if k != 'date'
-                              and (row[k] != original[k] or (k in old and row[k] == prior[k]))}
-                    # A separately enabled alert owns its time. Moving an event alone inherits the series switch.
-                    if row['remind'] and (not original['remind'] or old.get('remind')):
-                        change.update(remind=True, time=row['time'], remind_before=row['remind_before'])
-                    elif change.get('time') == '':
-                        change['remind'] = False
-                    if change.keys() & {'time', 'remind', 'remind_before'}:
-                        change['reminder_revision'] = row['reminder_revision']
-                    if change:
-                        exceptions[target] = change
-                    if exceptions:
-                        saved['exceptions'] = exceptions
+                    saved = _update_series(original, prior, row)
                     row = series_item(saved, target)
+                else:
+                    saved = row
                 save_record(db, saved)
                 previous_check = None
                 if row['kind'] == 'note' and row['repeat'] in ('daily', 'weekly'):
@@ -417,10 +408,8 @@ class LifeRecords(CalendarDB):
                 or remind_before < 0 or (remind and not time)):
             raise ValueError('remind must be boolean. Alerts need a time and non-negative minutes.')
 
-        if kind == 'note' and repeat == 'daily' and state == 'completed' and date > today:
-            raise ValueError('This daily to-do has not started.')
-        if kind == 'note' and repeat == 'weekly' and state == 'completed' and not weekly_due(date, today):
-            raise ValueError('This weekly to-do is not scheduled for today.')
+        if kind == 'note' and repeat != 'none' and state == 'completed' and not series_days(fields, today, today):
+            raise ValueError(f'This {repeat} to-do is not scheduled for today.')
 
         stamp = current.isoformat()
         schedule_fields = {'date': date, 'time': time, 'remind': remind, 'remind_before': remind_before}
@@ -518,17 +507,13 @@ class LifeRecords(CalendarDB):
                 item = series_item(row, day)
                 if item['state'] != 'active' or not item['remind']:
                     continue
-                schedule = reminder_schedule(item)
-                prior = db.execute('SELECT status FROM reminders WHERE id=? AND schedule=?', (row['id'], schedule)).fetchone()
-                if not prior or prior[0] != 'processed':
-                    yield item, prior and prior[0]
+                yield item, None
 
     def claim_due_reminder(self, at=None):
         """Claim one due event once, including reminders missed while VEIL was closed."""
         current = at or datetime.fromisoformat(now())
         with self.transaction() as db:
             for row, status in self._reminders(db, current):
-                revision = row.get('updated_at')
                 try:
                     starts = datetime.fromisoformat(f"{row['date']}T{row['time']}").replace(tzinfo=current.tzinfo)
                     due = starts - timedelta(minutes=row.get('remind_before', 0))
@@ -537,11 +522,17 @@ class LifeRecords(CalendarDB):
                     continue
                 if due > current or changed > due:
                     continue
+                schedule = reminder_schedule(row)
+                if event_series(row):
+                    previous = db.execute('SELECT status FROM reminders WHERE id=? AND schedule=?', (row['id'], schedule)).fetchone()
+                    status = previous and previous[0]
+                    if status == 'processed':
+                        continue
                 late = (current - due).total_seconds()
                 event = {
                     **{k: row.get(k) for k in ('id', 'title', 'date', 'time', 'created_by', 'remind_before')},
-                    'revision': revision,
-                    'schedule_revision': reminder_schedule(row),
+                    'revision': row['updated_at'],
+                    'schedule_revision': schedule,
                     'status': 'claimed',
                     'due': due.isoformat(),
                     'at': current.isoformat(),
@@ -598,14 +589,14 @@ class LifeRecords(CalendarDB):
                 + json.dumps(targets, ensure_ascii=False) + '\n')
 
     def pending_daily(self, day, ids=None):
-        return [row for row in self.daily_candidates(day, ids, allow_self_check=False) if daily_due(row, day)]
+        return self.daily_candidates(day, ids, allow_self_check=False)
 
     def daily_reply_current(self, day, pending):
         # The role may have checked its own work during generation.
         before = {row['id']: row for row in pending}
         rows = self.daily_candidates(day, before, allow_self_check=True)
         return len(rows) == len(before) and all(
-            daily_due(row, day) and all(row.get(k) == before[row['id']].get(k) for k in ('title', 'content', 'date'))
+            all(row.get(k) == before[row['id']].get(k) for k in ('title', 'content', 'date'))
             for row in rows
         )
 
@@ -760,15 +751,14 @@ class LifeRecords(CalendarDB):
                 row['exceptions'] = {} if row['state'] == 'paused' else completed.get(row['id'], {})
                 row.update(state=effective_state(row['repeat'], row['state'], None), completed_at=None)
             days = series_days(row, start, end)
-            included = occurrence_matches(row['state'], state)
-            count = len(days) if included else 0
-            for day, change in row.get('exceptions', {}).items():
-                if calendar_date.fromisoformat(day).toordinal() in days:
-                    actual = change.get('state', row['state'])
-                    count += occurrence_matches(actual, state) - included
-            if count:
-                streams.append(self._occurrences(row, start, end, state))
-                total += count
+            changes = {calendar_date.fromisoformat(day).toordinal(): change['state']
+                       for day, change in row.get('exceptions', {}).items() if 'state' in change}
+            if occurrence_matches(row['state'], state):
+                total += len(days) - sum(d in days and not occurrence_matches(s, state) for d, s in changes.items())
+            else:
+                days = sorted(d for d, s in changes.items() if d in days and occurrence_matches(s, state))
+                total += len(days)
+            streams.append(self._occurrences(row, days, state))
         if offset >= total:
             return [], total
         ordered = heapq.merge(*streams, key=lambda r: (r['date'], r.get('time') or '99:99'))

@@ -40,10 +40,6 @@ def _now():
     return datetime.now().astimezone()
 
 
-def _parse(value):
-    return datetime.fromisoformat(value)
-
-
 class ThoughtIndex:
     def __init__(self, store, character_id, *, clock=_now):
         self.path = store.root / character_id / 'thoughts.json'
@@ -67,8 +63,8 @@ class ThoughtIndex:
         try:
             return (isinstance(item, dict) and isinstance(item.get('id'), str)
                     and isinstance(item.get('text'), str) and item.get('state') in STATES
-                    and _parse(item['created_at'])
-                    and _parse(item['last_touched']) and isinstance(item.get('memory_ids'), list))
+                    and datetime.fromisoformat(item['created_at'])
+                    and datetime.fromisoformat(item['last_touched']) and isinstance(item.get('memory_ids'), list))
         except (KeyError, TypeError, ValueError):
             return False
 
@@ -124,8 +120,7 @@ class ThoughtIndex:
                     return 'The idea needs text.', '被拒绝', 'thought'
                 text = text.strip()
             memory_id = args.get('memory_id')
-            if memory_id is not None and (not isinstance(memory_id, str) or not memory_id.strip()
-                                          or len(memory_id) > 80):
+            if memory_id is not None and (not isinstance(memory_id, str) or not memory_id.strip()):
                 return 'memory_id must be a valid memory ID.', '被拒绝', 'thought'
             if 'keep' in args and (action not in ('create', 'touch') or type(args['keep']) is not bool):
                 return 'Use keep=true with create or touch.', '被拒绝', 'thought'

@@ -66,6 +66,7 @@ def desktop_page(browser, request, suffix="", *, theme="night"):
     page = browser.new_page(viewport={'width': 1440, 'height': 900})
     page.expose_function('fixtureRequest', request)
     page.add_init_script("""window.veilDesktop=new Proxy({request:window.fixtureRequest,
+        onOpenLifeRecord:cb=>{window.openRecord=cb},openLifeRecord:async record=>{window.openRecord(record);return true},
         detachedViews:async()=>[],getVisualTheme:async()=>({visualTheme:THEME}),getAvatar:async()=>'',getPinned:async()=>false},
         {get:(o,k)=>o[k]||(async()=>null)});""".replace('THEME', json.dumps(theme)))
     open_renderer(page, suffix)
@@ -1502,6 +1503,20 @@ class ChatSendUITests(unittest.TestCase):
                 expect(mobile.locator('[data-favorite-id]')).to_have_count(1)
                 expect(mobile.locator(f'[data-favorite-id="{mid}"]')).to_be_visible()
         fixture.model.assert_not_called()
+
+    def test_daily_event_completion_receipt_opens_the_edited_day(self):
+        from datetime import date, timedelta
+        fixture, token, request = self.paired_chat()
+        records = fixture.hub.chat.life_records
+        key = records.write(dict(kind='event', title='Series', repeat='daily'), 'user')['id']
+        day = (date.today() + timedelta(days=35)).isoformat()
+        records.write(dict(id=key, occurrence_day=day, title='Single visit'), 'user')
+        self.assertEqual(records.invoke(dict(action='update', id=key, occurrence_day=day, state='completed'))[1], '成功')
+        with chat_browser(fixture, token) as (browser, port, expect):
+            page = desktop_page(browser, request)
+            expect(page.get_by_role('button', name='撤销', exact=True)).to_be_visible()
+            page.get_by_role('button', name='查看', exact=True).click()
+            expect(page.get_by_text('Single visit', exact=True).first).to_be_visible()
 
     def test_calendar_receipt_opens_then_undo_updates_both_views(self):
         from datetime import date

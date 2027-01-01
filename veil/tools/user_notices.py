@@ -95,7 +95,7 @@ class UserNotices:
             entry = {'role': 'system', 'origin': 'system_notice', 'message_id': item_id,
                      'time': now.isoformat(), 'content': normalized}
             if isinstance(text, LifeNotice):
-                entry['life_id'] = text.life_id
+                entry.update(life_id=text.life_id, life_day=text.life_day)
             data['items'].append({
                 'id': item_id, 'at': now.isoformat(), 'kind': str(kind or 'timeline'),
                 'text': normalized, 'state': 'delivered', 'wake_attempted': True,
@@ -460,7 +460,7 @@ def calendar_due(chat, due, output):
 
 def _deliver_calendar_reminder(chat, due, output, ref):
     def notify(text):
-        notice = LifeNotice(text, due['id'])
+        notice = LifeNotice(text, due['id'], day=due.get('date'))
         try:
             if not chat.user_notices.record_timeline(notice, kind='calendar_' + due['outcome'], event_id=f'calendar:{ref}'):
                 return

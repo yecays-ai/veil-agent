@@ -551,12 +551,14 @@ ipcMain.handle('view:set-pinned', (event, view, pinned) => {
   return val;
 });
 // a notice about a calendar record opens it in whichever window shows the life page.
-ipcMain.handle('life:open-record', (event, id) => {
+ipcMain.handle('life:open-record', (event, record) => {
+  const { id, day } = record || {};
   if (!fromChatPage(event) || typeof id !== 'string' || !/^[\w:.-]{1,120}$/.test(id)) return false;
+  if (day !== undefined && (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day))) return false;
   const life = detachedWindows.get('life');
   const target = life && !life.isDestroyed() ? life : chat && !chat.isDestroyed() ? chat : null;
   if (!target) return false;
-  target.show(); target.focus(); target.webContents.send('desktop:open-life-record', id); return true;
+  target.show(); target.focus(); target.webContents.send('desktop:open-life-record', { id, day }); return true;
 });
 ipcMain.handle('view:open-instruction', (event, id) => {
   if (!fromChatPage(event) || typeof id !== 'string' || !/^[\w:.-]{1,160}$/.test(id)) return false;

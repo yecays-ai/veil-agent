@@ -36,8 +36,7 @@ class VirtualCardRuleTests(unittest.TestCase):
         self.assertEqual(normalize_note('x' * 241), 'x' * 241)
         self.assertEqual(normalize_icon(None), '🎁')
         self.assertEqual(normalize_icon(''), '🎁')
-        with self.assertRaises(VirtualCardError):
-            normalize_icon('花' * 25)
+        self.assertEqual(normalize_icon('花' * 25), '花' * 25)
         with self.assertRaises(VirtualCardError):
             normalize_gift('   ')
         self.assertEqual(normalize_gift('礼' * 501), '礼' * 501)

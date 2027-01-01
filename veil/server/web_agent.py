@@ -287,7 +287,7 @@ class Hub:
                         self.emitted_error_requests.popitem(last=False)
             self.push('error', body, **({'request_id': rid} if rid else {}))
         elif not (body.startswith('接上了 ') and '输入 /cost 查花费' in body):
-            extra = {k: v for k in ('life_id', 'calendar_undo_id') if isinstance(v := getattr(text, k, None), str)}
+            extra = {k: v for k in ('life_id', 'life_day', 'calendar_undo_id') if isinstance(v := getattr(text, k, None), str)}
             self.push('notice', body, **extra)
 
     def output(self, text):

@@ -439,7 +439,7 @@ function GiftCard({ gift, peterName = "角色", onClick }: { gift: GiftPayload; 
       <div className="pointer-events-none absolute top-7 left-0 right-0 h-px opacity-20 bg-accent" aria-hidden="true" />
       <div className="relative px-4 pt-3.5 pb-3 flex items-center gap-3.5">
         <div
-          className="w-12 h-12 rounded-[15px] flex items-center justify-center shrink-0 text-[24px] leading-none select-none bg-accent-soft border border-hairline"
+          className="w-12 h-12 rounded-[15px] overflow-hidden flex items-center justify-center shrink-0 text-[24px] leading-none select-none bg-accent-soft border border-hairline"
         >
           {gift.emoji || "🎁"}
         </div>
@@ -476,7 +476,7 @@ export function GiftRevealModal(props: ReceiptProps) {
     <ReceiptDialog gift onClose={onClose}>
       <div className="pt-2 flex flex-col items-center">
         <div
-          className="w-20 h-20 rounded-[24px] flex items-center justify-center text-[38px] leading-none transition-transform duration-300 select-none bg-accent-soft border border-border"
+          className="min-w-20 min-h-20 max-w-full p-2 break-all text-center rounded-[24px] flex items-center justify-center text-[38px] leading-none transition-transform duration-300 select-none bg-accent-soft border border-border"
         >
           {gift.emoji || "🎁"}
         </div>

@@ -35,7 +35,6 @@ class VirtualCardError(ValueError):
 
 
 AMOUNT_LIMIT = Decimal('1000000000000')
-ICON_LIMIT = 24
 CLIENT_ACTION_RE = re.compile(r'^[A-Za-z0-9_-]{8,64}$')
 MESSAGE_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
 _CONTROL = dict.fromkeys(map(ord, '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069'), None)
@@ -99,11 +98,8 @@ def normalize_note(value):
 def normalize_icon(value):
     if value is None or value == '':
         value = '🎁'
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not (icon := _clean(value)):
         raise VirtualCardError('请选一个礼物图标。', 'Choose a gift icon.')
-    icon = _clean(value)
-    if not icon or len(icon) > ICON_LIMIT:
-        raise VirtualCardError('礼物图标请控制在 1 到 24 个字。', 'A gift icon must contain 1–24 characters.')
     return icon
 
 

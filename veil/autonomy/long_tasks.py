@@ -291,27 +291,28 @@ class LongTaskStore:
             return task
         raise ValueError('This active task does not exist. Reopen completed work with status=active.')
 
-    def _apply_progress(self, task, status, progress, stamp=None):
+    def _apply_progress(self, task, status, progress):
         if status is not None and status not in TASK_STATUS:
             raise ValueError('The task status is invalid. Choose active, paused, blocked, or completed.')
         if progress is not None and not self._valid_text(progress):
             raise ValueError('Progress must include a concise, confirmed result and its evidence.')
+        items = task['progress']
         if task['status'] == 'completed' and status == 'active':
-            self._apply_progress(task, None, task.get('completion_evidence') or None, task['updated_at'])
+            if evidence := task.get('completion_evidence'):
+                items.append({'time': task['updated_at'], 'text': evidence})
             task['completion_evidence'] = ''
         if status == 'completed':
             task['completion_evidence'] = progress.strip() if progress else '用户手动标记完成。'
         elif progress:
-            items = task['progress']
-            if len(items) == MAX_PROGRESS_ITEMS:
-                # The snapshot commits this ordinal; a prior interrupted save may already have appended it.
-                number = task['archived_steps'] = task.get('archived_steps', 0) + 1
-                path = f'{self.character_id}/long-task-progress-archive.jsonl'
-                rows = self.store.read_tail(path, 1, where=lambda row: row.get('task_id') == task['task_id'])
-                oldest = items.pop(0)
-                if not rows or rows[0].get('number') != number:
-                    self.store.append(path, {'task_id': task['task_id'], 'title': task['title'], 'number': number, **oldest})
-            items.append({'time': stamp or now(), 'text': progress.strip()})
+            items.append({'time': now(), 'text': progress.strip()})
+        while len(items) > MAX_PROGRESS_ITEMS:
+            # The snapshot commits this ordinal; a prior interrupted save may already have appended it.
+            number = task['archived_steps'] = task.get('archived_steps', 0) + 1
+            path = f'{self.character_id}/long-task-progress-archive.jsonl'
+            rows = self.store.read_tail(path, 1, where=lambda row: row.get('task_id') == task['task_id'])
+            oldest = items.pop(0)
+            if not rows or rows[0].get('number') != number:
+                self.store.append(path, {'task_id': task['task_id'], 'title': task['title'], 'number': number, **oldest})
         if status is not None:
             task['status'] = status
             if status != 'paused':
@@ -331,7 +332,7 @@ class LongTaskStore:
                 raise ValueError('The user paused this task. Resume it in the task panel before continuing.')
         if 'thought_id' in args:
             idea = args['thought_id']
-            if not isinstance(idea, str) or len(idea) > 80:
+            if not isinstance(idea, str):
                 raise ValueError('Use a thought ID or an empty string.')
             task['thought_id'] = idea.strip()
         previous_definition = (task.get('title'), task.get('goal'))
@@ -364,26 +365,22 @@ class LongTaskStore:
     @staticmethod
     def checkpoint_target(name, args, fallback):
         """Use stable targets for replay checks because a successful edit can change its display title."""
-        if name.startswith('mcp__') and isinstance(args, dict):
+        if not isinstance(args, dict):
+            return fallback
+        if name.startswith('mcp__'):
             encoded = json.dumps(args, sort_keys=True, separators=(',', ':')).encode('utf-8')
             return name + ':' + hashlib.sha256(encoded).hexdigest()
-        if name in {'hold', 'trace_mem'} and isinstance(args, dict):
-            memory_id = args.get('bucket_id') or args.get('target_id')
-            if isinstance(memory_id, str) and memory_id.strip():
-                return memory_id
-        if name == 'quest_update' and isinstance(args, dict) and args.get('action') == 'update':
-            task_id = args.get('task_id')
-            if isinstance(task_id, str) and task_id:
-                return task_id
-        if name == 'read_memory' and isinstance(args, dict):
-            memory_id = args.get('memory_id')
-            if isinstance(memory_id, str) and memory_id.strip():
-                return memory_id
-        if name == 'scribble' and isinstance(args, dict) and args.get('operation') == 'move':
-            destination = args.get('destination')
-            if isinstance(destination, str) and destination.strip():
-                return destination
-        return fallback
+        if name in {'hold', 'trace_mem'}:
+            target = args.get('bucket_id') or args.get('target_id')
+        elif name == 'quest_update' and args.get('action') == 'update':
+            target = args.get('task_id')
+        elif name == 'read_memory':
+            target = args.get('memory_id')
+        elif name == 'scribble' and args.get('operation') == 'move':
+            target = args.get('destination')
+        else:
+            return fallback
+        return target if LongTaskStore._valid_text(target) else fallback
 
     @staticmethod
     def _latest_tasks(rows):

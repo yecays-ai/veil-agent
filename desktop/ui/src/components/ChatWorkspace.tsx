@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import type { ChatMessage, NavId, StickerCatalog } from "../types/veil";
+import type { ChatMessage, LifeTarget, NavId, StickerCatalog } from "../types/veil";
 import type { MobilePushState } from "../mobileTransport";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 import type { TimelineSignals, useLiveTimeline } from "../useLiveTimeline";
@@ -43,7 +43,7 @@ export interface ChatWorkspaceProps {
   onChangeChatWallpaper: (url: string | null) => void;
   intent: ChatIntent;
   onNavigate: (id: NavId) => void;
-  onOpenLifeRecord: (id: string) => void;
+  onOpenLifeRecord: (life: LifeTarget) => void;
   onToggleFavorite: (id: string, favorite: boolean) => Promise<boolean>;
   phonePush?: MobilePushState | null;
   onPhonePush?: (enabled: boolean) => void;

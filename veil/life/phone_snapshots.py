@@ -28,14 +28,14 @@ def _snapshot_text(topic, content, items, index):
     info = next((body for kind, *_, body in items if kind == 'sleep'), {})
     if not index:
         return content + ''.join(f'；{instant(a):{DATE}}→{instant(b):{DATE}} {k}' for a, b, k in info.get('segments', ()))
-    if topic in ('步数', '心率', '心率步数', *_WEATHER_SNAPSHOTS) and len(content) <= 120:
+    if topic in ('步数', '心率', '心率步数', *_WEATHER_SNAPSHOTS):
         return content
     if topic not in ('健康', '睡眠'):
         return '已更新'
     fields = [
         part.strip()
         for part in content.split('；')
-        if part.strip().startswith(('今日步数', '最近心率', '睡眠心率')) and len(part.strip()) <= 80
+        if part.strip().startswith(('今日步数', '最近心率', '睡眠心率'))
     ]
     if info:
         fields.insert(0, _daily_detail(topic, info))

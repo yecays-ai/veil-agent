@@ -92,7 +92,7 @@ class PendingApprovals:
         data = approvals.read_items(self.path)
         if self._expire(data):
             approvals.write_items(self.path, data)
-        return data
+        return [item for item in data['items'] if not (item.get('target') or {}).get('screen_share')]
 
     def _load_item(self, item_id):
         data = approvals.read_items(self.path)
@@ -352,9 +352,9 @@ class PendingApprovals:
 
     def list(self, include_decided=True):
         with self.lock:
-            data = self._read_current()
-            pending = [i for i in data['items'] if i.get('status') == approvals.STATUS_PENDING and not i.get('revoked')]
-            decided = [i for i in data['items'] if i.get('status') != approvals.STATUS_PENDING or i.get('revoked')]
+            items = self._read_current()
+            pending = [i for i in items if i.get('status') == approvals.STATUS_PENDING and not i.get('revoked')]
+            decided = [i for i in items if i.get('status') != approvals.STATUS_PENDING or i.get('revoked')]
             items = (list(reversed(decided[-20:])) + list(reversed(pending))) if include_decided else list(reversed(pending))
             return {'items': items, 'pending': len(pending)}
 
@@ -373,7 +373,7 @@ class PendingApprovals:
     def timeline(self, after):
         try:
             with self.lock:
-                items = self._read_current()['items']
+                items = self._read_current()
         except UserError:
             return []
         cutoff = timeline_time(after)
@@ -384,8 +384,7 @@ class PendingApprovals:
 
     def wake_offer(self):
         with self.lock:
-            data = self._read_current()
-            items = data['items']
+            items = self._read_current()
             pending = [i for i in items if i.get('status') == approvals.STATUS_PENDING and not i.get('revoked')]
             unseen = [i for i in items if i.get('status') in _TERMINAL_DECISIONS and not i.get('told_at')]
             if not pending and not unseen:
@@ -395,7 +394,7 @@ class PendingApprovals:
                 label = ('{user_name} approved, activation not confirmed; awaiting retry'
                          if item.get('decided_at') else 'waiting for {user_name}')
                 prompt = json.dumps(item['prompt'][:MAX_PROMPT], ensure_ascii=False)
-                lines.append(f'- {identity_text(label, self.cfg)}: {prompt} (requested {item["created_at"][:16]})')
+                lines.append(f'- {identity_text(label, self.cfg)}: {prompt} (ID {item["id"]}, requested {item["created_at"][:16]})')
             shown = unseen[:5]
             for item in shown:
                 verdict = item['status']
@@ -403,7 +402,7 @@ class PendingApprovals:
                     verdict = 'cancelled further attempts; current setting unchanged'
                 detail = ' (not executed; live approval still required)' if verdict == 'approved' and item['kind'] == 'action' else ''
                 lines.append(identity_text(
-                    f'- {{user_name}} {verdict}: {json.dumps(item["prompt"][:MAX_PROMPT], ensure_ascii=False)}{detail}', self.cfg))
+                    f'- {{user_name}} {verdict}: {json.dumps(item["prompt"][:MAX_PROMPT], ensure_ascii=False)} (ID {item["id"]}){detail}', self.cfg))
             return '\n'.join(lines), tuple(i['id'] for i in shown)
 
     def context(self):
@@ -464,7 +463,7 @@ def request(chat, args):
             if not amount.is_finite() or not Decimal(0) < amount <= MAX_RUN_BUDGET_REQUEST:
                 return f'amount_cny must be greater than 0 and at most {MAX_RUN_BUDGET_REQUEST}.', '被拒绝', 'request_approval'
             labels = {'autonomy': '自主活动', 'glance': '瞄一眼', 'chat': '聊天'}
-            item = pending.add(f'预算申请：{explanation}（¥{format_cny(amount)}，放行给{labels[activity]}）',
+            item = pending.add(f'预算申请（¥{format_cny(amount)}，放行给{labels[activity]}）：{explanation}',
                                run_id, kind='budget', amount_cny=str(amount), target={'activity': activity})
         elif kind == 'enable':
             setting = args.get('setting')
@@ -486,4 +485,4 @@ def request(chat, args):
         return 'The request could not be recorded.', '出错', 'request_approval'
     if item['status'] != 'pending':
         return f'Today’s extra wake request was already {item["status"]}.', '成功', summary
-    return 'Request submitted to the user’s pending decisions.', '成功', summary
+    return f'Request submitted to the user’s pending decisions. ID {item["id"]}.', '成功', summary
