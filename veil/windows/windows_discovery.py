@@ -57,9 +57,10 @@ _RISKY_CONTROL = re.compile(
     r'(?<![a-z])(?:delete|remove|uninstall|install|buy|(?:confirm|place|submit) (?:the )?order|'
     r'subscribe|save|send|submit|post|publish|sign in|log in|share|upload|e-?mail)(?![a-z])'
     r'|确认订单|删除|卸载|安装|购买|保存|另存为|发送|提交|发布|发表|登录|下单|分享|上传', re.I)
-_RISKY_SCOPE = re.compile(
-    r'(?<![a-z])(?:confirm save as|already exists|overwrite|replace it|pay|payment|checkout|purchase|transfer)(?![a-z])'
-    r'|确认另存为|已存在|覆盖|支付|付款|结账|转账|不可撤销|[¥￥$€£]\s*\d|\d\s*元', re.I)
+ACTION_CONTEXT_PATTERN = re.compile(
+    r'(?<![a-z])(?:confirm save as|already exists|overwrite|replace it|pay|payment|checkout|purchase|transfer|non-?refundable|cannot be undone)(?![a-z])'
+    r'|确认另存为|已存在|覆盖|支付|付款|结账|转账|不可撤销|不可退款|[¥￥$€£]\s*\d|\d\s*元'
+    r'|(?-i:\b[A-Z]{3}\s*\d|\d\s*[A-Z]{3}\b)', re.I)
 _RISKY_ACTIONS = frozenset({'invoke', 'toggle', 'select'})
 GENERIC_CONFIRMATION_PATTERN = re.compile(r'^(?:ok|yes|confirm|确认|确定|是|apply|应用|continue|继续)(?:\s*\(&?[a-z]\))?$', re.I)
 UNSAFE_TEXT_INPUT_PATTERN = re.compile(r'(?<![a-z])(?:path|file|cmd|command|url|address|location)(?![a-z])|路径|文件|命令|地址|位置', re.I)
@@ -422,7 +423,7 @@ def needs_approval(action, meta, window):
     broad = action == 'canvas' or GENERIC_CONFIRMATION_PATTERN.fullmatch(name) or not re.search(r'\w', name)
     match = _RISKY_CONTROL.search if broad else _RISKY_CONTROL.fullmatch
     own = (name, meta.get('automation_id'), meta.get('help_text'))
-    return bool(any(_RISKY_SCOPE.search(value) for value in (*own, *context) if value)
+    return bool(any(ACTION_CONTEXT_PATTERN.search(value) for value in (*own, *context) if value)
                 or any(_RISKY_CONTROL.search(value) for value in own if value)
                 or any(match(label.strip()) for label in context)
                 or is_file_dialog_control(meta, window) or is_ambiguous_confirmation(meta, window))

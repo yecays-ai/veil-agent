@@ -359,7 +359,7 @@ class WindowsInteractionTests(unittest.TestCase):
         button = SimpleNamespace(ControlTypeName='ButtonControl', Name='付款', IsEnabled=True, IsOffscreen=False,
                                  GetChildren=list, GetInvokePattern=lambda: True)
         footer = SimpleNamespace(ControlTypeName='GroupControl', Name='Footer', GetChildren=lambda: [button])
-        summary = SimpleNamespace(ControlTypeName='GroupControl', Name='Order summary', GetChildren=lambda: [amount])
+        summary = SimpleNamespace(ControlTypeName='GroupControl', Name='Total $88', IsOffscreen=False, GetChildren=lambda: [amount])
         root = SimpleNamespace(ControlTypeName='WindowControl', Name='订单详情', GetChildren=lambda: [summary, footer])
         button.GetParentControl = lambda: footer
         footer.GetParentControl = lambda: root
@@ -369,13 +369,14 @@ class WindowsInteractionTests(unittest.TestCase):
         native._physical_desktop_coordinates = contextlib.nullcontext
         for canvas in (True, False):
             meta = native.inspect_visual_point((1, 2), lambda: False, canvas=canvas)
-            self.assertEqual(meta['details'], (amount.Name,))
+            self.assertEqual(meta['details'], (summary.Name, amount.Name))
         backend.inspect_control = lambda w, cid, stop: native._find_control(w, cid, stop)[1]
         cid = _control_identity(WINDOW_ID, button, (1, 0), '', button.ControlTypeName, button.Name)
 
         def approve(prompt):
             self.assertIn(amount.Name, prompt)
-            amount.Name = '合计 ¥888，付款后不可撤销'
+            self.assertIn(summary.Name, prompt)
+            summary.Name = 'Total $888'
             return 'y'
 
         args = dict(app_id='notepad', window_id=WINDOW_ID, action='invoke', control_id=cid)

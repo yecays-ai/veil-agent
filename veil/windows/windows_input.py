@@ -38,6 +38,7 @@ from veil.windows.windows_desktop import (
     _text,
 )
 from veil.windows.windows_discovery import (
+    ACTION_CONTEXT_PATTERN,
     approval_control_label,
     needs_approval,
     safe_window_capture,
@@ -176,8 +177,11 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     continue
                 self._check_password(control, 'The input field could not be checked safely.')
                 context = None
-            if kind == 'TextControl' and context is not None and not control.IsOffscreen:
-                context.append(_text(control.Name))
+            if (context is not None and kind in ('TextControl', 'GroupControl', 'PaneControl', 'CustomControl')
+                    and not getattr(control, 'IsOffscreen', True)):
+                label = _text(control.Name)
+                if label and (kind == 'TextControl' or ACTION_CONTEXT_PATTERN.search(label)):
+                    context.append(label)
             if control_id is not None and match is None:
                 name, auto_id = _control_labels(control)
                 if _control_identity(window_id, control, path, auto_id, kind, name) == control_id:
