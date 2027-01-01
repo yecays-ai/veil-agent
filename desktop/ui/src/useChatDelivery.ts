@@ -55,7 +55,7 @@ type Owner = {
   supportsReplyTo?: boolean;
   setError: Dispatch<SetStateAction<string>>;
   flushReplies: { current: () => void };
-  syncComposing: (active?: boolean, reason?: "input" | "sent") => void;
+  syncComposing: (active?: boolean, reason?: "input") => void;
 };
 export const encodeFile = (file: Blob) =>
   new Promise<string>((resolve, reject) => {
@@ -171,10 +171,10 @@ export function useChatDelivery({
     flushReplies.current();
     return true;
   }
-  function endSend(sentDraft = false) {
+  function endSend() {
     lock.current = false;
     setSending(false);
-    syncComposing(undefined, sentDraft ? "sent" : undefined);
+    syncComposing();
   }
   async function deliver(body: { text: string; request_id: string; reply_to?: string; after_media?: string; sticker_id?: string; media?: { id: string } }) {
     const received = new Promise<void>((resolve) => {
@@ -252,7 +252,7 @@ export function useChatDelivery({
       if (!content.startsWith("/")) optimistic(message.id, content);
       return await sendPart(source, message);
     } finally {
-      endSend(source === "draft");
+      endSend();
     }
   }
 
