@@ -169,6 +169,7 @@ class RuntimeReceiptTests(unittest.TestCase):
 
     def test_diagnostics_snapshot_run_discovery_is_bounded_without_losing_exact_request_read(self):
         from os import utime
+
         from veil.system import request_snapshots
 
         hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
