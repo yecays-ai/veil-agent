@@ -1,6 +1,8 @@
 """Read names in persisted receipts and description overrides, never in live dispatch."""
 import ntpath
 
+_CAPABILITY_LOG_NAMES = ('capability_history', 'patch_notes')
+
 LEGACY_NAMES = {
     'ambush_your_screen': 'ambush_screen',
     'autonomy_history': 'my_log',
@@ -9,7 +11,6 @@ LEGACY_NAMES = {
     'bookmark_thought': 'reply_later',
     'breath_search': 'recall',
     'build_a_room': 'create_directory',
-    'capability_history': 'patch_notes',
     'check_the_quest': 'quest_check',
     'desktop_icons_arrange': 'tidy_icons',
     'desktop_icons_read': 'scout_icons',
@@ -83,6 +84,8 @@ LEGACY_NAMES = {
 
 def recorded_tool_name(row):
     name = row.get("canonical_name") or row.get("canonical_tool") or row.get("tool")
+    if name in _CAPABILITY_LOG_NAMES:
+        return 'my_log'
     if name == 'web_research':
         return 'dig_deep'
     return LEGACY_NAMES.get(name, name) if isinstance(name, str) else ''
@@ -100,7 +103,12 @@ def previous_action(name, args):
 
 def recorded_target(row, target):
     """A tool name used as its own summary isn't a second target."""
-    return '' if target in (row.get('tool'), row.get('canonical_name'), row.get('canonical_tool'), recorded_tool_name(row)) else target
+    names = (row.get('tool'), row.get('canonical_name'), row.get('canonical_tool'))
+    if target in names or target == recorded_tool_name(row):
+        return ''
+    if target in _CAPABILITY_LOG_NAMES and any(n in _CAPABILITY_LOG_NAMES for n in names):
+        return ''
+    return target
 
 
 def normalized_target(target):
