@@ -25,6 +25,7 @@ from veil.brain.storage.brain_authority import (
     ProjectionConflict,
     ProjectionLocked,
     UnconfirmedWrite,
+    review_user_edit,
     trace_changes,
 )
 from veil.brain.storage.brain_lock import write_lock
@@ -137,12 +138,20 @@ class NativeMemoryTools:
                 return lookup[name](args, self.max_result_bytes)
             if name == 'memory_timeline':
                 return self.lookup.timeline(args, self.events)
-            if name == 'hold':
-                return self._hold(args)
             if name == 'recall':
                 return self._search(args)
-            if name == 'trace_mem':
-                return self._trace(args, approval, should_stop=should_stop)
+            if name in ('hold', 'trace_mem'):
+                def review(changes):
+                    try:
+                        approvals.authorize_edit(approval, '记忆', changes, should_stop)
+                    except approvals.ApprovalDenied as exc:
+                        raise ProjectionLocked('User approval not granted. Nothing changed.') from exc
+
+                token = review_user_edit.set(review if approval else None)
+                try:
+                    return self._hold(args) if name == 'hold' else self._trace(args, approval, should_stop=should_stop)
+                finally:
+                    review_user_edit.reset(token)
             return 'This tool is not authorized for the current role. Choose an available tool; permissions cannot be bypassed.', '被拒绝', self.preview_summary(name, args)
         except (MemoryCapacityError, ProjectionConflict, ProjectionLocked) as exc:
             return str(exc), '被拒绝', self.preview_summary(name, args)

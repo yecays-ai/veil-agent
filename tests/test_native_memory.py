@@ -432,8 +432,31 @@ class MemoryToolGuardTests(Fixture):
             self.assertEqual(self.call('trace_mem', {'bucket_id': key, **fields})[1], '被拒绝')
         self.assertEqual(self.memory.content_for(key), 'Lan corrected the note')
         self.assertEqual(self.call('read_memory', {'memory_id': key})[1], '成功')
-        self.assertEqual(self.call('trace_mem', {'bucket_id': key, 'content': 'New understanding'})[1], '成功')
+        change = {'bucket_id': key, 'content': 'New understanding'}
+        self.assertEqual(self.call('trace_mem', change, lambda _: 'n')[1], '被拒绝')
+        self.assertEqual(self.memory.content_for(key), 'Lan corrected the note')
+        prompts = []
+        self.assertEqual(self.call('trace_mem', change, lambda p: prompts.append(p) or 'y')[1], '成功')
+        self.assertEqual(len(prompts), 1)
+        self.assertIn('Lan corrected the note', prompts[0])
+        self.assertIn('New understanding', prompts[0])
         self.assertEqual(self.memory.content_for(key), 'New understanding')
+
+    def test_user_edits_during_the_approval_window_win(self):
+        key = 'mem001'
+        self.assertTrue(self.native.panel_edit(key, {'content': 'First revision'})[0])
+        self.call('read_memory', {'memory_id': key})
+        seen = []
+
+        def approve(prompt):
+            seen.append(prompt)
+            self.native.panel_edit(key, {'content': 'Changed during approval'})
+            return 'y'
+
+        reply, status, _ = self.call('trace_mem', {'bucket_id': key, 'content': 'Proposed replacement'}, approve)
+        self.assertNotEqual(status, '成功', reply)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(self.memory.content_for(key), 'Changed during approval')
 
     def test_unchanged_text_is_still_version_checked_before_writing(self):
         key = 'mem001'

@@ -578,13 +578,13 @@ class ChatSendUITests(unittest.TestCase):
         with chat_browser(fixture, token) as (browser, port, expect):
             phone = browser.new_page(viewport={'width': 430, 'height': 932}, is_mobile=True, has_touch=True)
             open_phone_chat(phone, port, token)
-            directive = 'Choose your own virtual color.'
+            directive = 'Choose your own virtual color.' * 20
 
             def editor(page):
                 page.get_by_role('button', name='聊天设置').click()
                 section = page.locator('section').filter(has=page.get_by_role('heading', name='Response Directive', exact=True))
                 field = section.get_by_role('textbox', name='Response Directive')
-                expect(field).to_have_attribute('maxlength', '500')
+                self.assertIsNone(field.get_attribute('maxlength'))
                 return field, section.get_by_role('button', name='保存', exact=True)
 
             field, save = editor(phone)

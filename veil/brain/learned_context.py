@@ -582,7 +582,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             paragraphs = []
             for row in text_entries(name, block):
                 proof = block['citations'].get(row['id'], {})
-                valid, changed = remaining(proof) if not row['user_text'] else (proof, False)
+                valid, changed = remaining(proof) if not row['requires_approval'] else (proof, False)
                 if valid != proof:
                     block['updated_at'] = stamp
                 if not changed:

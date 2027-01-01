@@ -48,7 +48,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     id, kind: 'note', title, content: '', date, state: 'active', repeat: 'weekly', created_by: 'character', revision: 3, occurrence_day: date, interval_days: 7,
   });
   const longTask={id:'long-task:fixture',kind:'plan',title:'Fixture paused task',content:'',date:fixtureYesterday,
-    state:'paused',source:'long_task_update',revision:7,read_only:true,created_by:'character',
+    state:'paused',source:'long_task_update',revision:7,read_only:false,created_by:'character',
     updated_at:'2026-01-01T00:00:00',progress:[{text:'Latest step'}]};
   let progressReads=0;
   const weeklyRecords=[weekly('weekly-yesterday','Fictional weekly check',fixtureYesterday),
@@ -103,7 +103,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/activity') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);activityWrites.push(body);activityEnabled=body.enabled;data={ok:true};}
     else if(u.pathname==='/api/stickers') data={packs:[]};
     else if(u.pathname==='/api/character-page') {
-      if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw); if(body.action==='load_response_directive'){data={text:'',max_chars:500};}else{ const group=body.action.includes('ongoing')?'ongoing':'relationship';const block=cognition.learned[group];assert.equal(body.expected_updated_at,block.updated_at);
+      if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw); if(body.action==='load_response_directive'){data={text:'',max_bytes:40000};}else{ const group=body.action.includes('ongoing')?'ongoing':'relationship';const block=cognition.learned[group];assert.equal(body.expected_updated_at,block.updated_at);
         if(body.action==='save_'+group)block.items=body.items;
         if(body.action==='lock_relationship')block.items.find(x=>x.id===body.id).locked=body.locked;
         if(body.action==='restore_relationship')block.items.push({id:'restored-fixture',text:'Fictional restored relationship',status:'confirmed'});

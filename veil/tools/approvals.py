@@ -259,6 +259,14 @@ def authorize_now(approval_cb, *, kind, summary, scope, prompt, risk='sensitive'
     return consume(grant, expected_kind=kind, expected_scope=scope, should_stop=should_stop, now_fn=now_fn)
 
 
+def authorize_edit(approval, section, changes, should_stop):
+    label = {'facts': '事实', 'growth': '成长', 'relationship': '关系约定', 'ongoing': '未完事项'}.get(section, section)
+    authorize_now(approval, kind='action', summary=f'修改你写的内容 · {label}',
+                  scope={'op': 'edit_user_text', 'section': section, 'changes': changes},
+                  prompt=f'申请修改你写的内容（{label}）\n{changes}\n仅同意这一次修改？y/N',
+                  should_stop=should_stop)
+
+
 def refusal(reason, cfg, denied_text):
     """Only an explicit refusal is a decision by the user."""
     if reason in ('timed_out', 'expired'):

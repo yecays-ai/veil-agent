@@ -481,9 +481,11 @@ class EventMemoryTests(EventFixture):
 
         self.save_sidecar({'kind': 'lan_edit', 'memory_id': key, 'time': '2099-01-01T00:00:00+00:00'})
         before = self.memory.content_for(key)
-        self.events.record('A fourth note arrives after Lan fixed the story.', 'The charcoal note',
-                           at='2026-11-21T12:00:00+08:00', event_id=event_id)
-        self.assertIn(before, self.memory.content_for(key))
+        from veil.brain.storage.brain_authority import ProjectionLocked
+        with self.assertRaises(ProjectionLocked):
+            self.events.record('A fourth note arrives after Lan fixed the story.', 'The charcoal note',
+                               at='2026-11-21T12:00:00+08:00', event_id=event_id)
+        self.assertEqual(before, self.memory.content_for(key))
 
         # Restart keeps both memories intact.
         self.open_memory(self.budget)
@@ -614,7 +616,9 @@ class EventMemoryTests(EventFixture):
             self.native.sidecar.set_locked(key, False)
 
         self.save_sidecar({'kind': 'lan_edit', 'memory_id': old_key, 'time': '2099-01-01T00:00:00+00:00'})
-        self.memory.brain_authority.notify_edit = notify = unittest.mock.Mock()
+        from veil.brain.storage.brain_authority import review_user_edit
+        approve = unittest.mock.Mock()
+        self.addCleanup(review_user_edit.reset, review_user_edit.set(approve))
         with patch.object(brain_writer, 'apply_set_state', side_effect=RuntimeError('archive boom')):
             with self.assertRaisesRegex(RuntimeError, 'archive boom'):
                 self.events.move_stage(stages[1]['stage_id'], new_id)
@@ -622,9 +626,9 @@ class EventMemoryTests(EventFixture):
         self.assertEqual(len(self.events.stages(event_id)), 1)
         self.assertTrue(self.memory.refresh_visibility(old_key))
 
-        notify.assert_not_called()
+        approve.assert_not_called()
         self.assertTrue(self.events.move_stage(stages[1]['stage_id'], new_id))
-        notify.assert_called_once()
+        approve.assert_called_once()
         old_event = self.events.events()[event_id]
         self.assertEqual(old_event['status'], 'closed')
         self.assertEqual(old_event['closed_reason'], 'emptied')

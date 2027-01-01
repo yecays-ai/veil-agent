@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.core.veil_agent import Budget, Character, Chat, Store
+from veil.core.veil_agent import Budget, Character, Store
 from veil.tools.tools_agent import FilesystemTools, mount_tools
 
 
@@ -156,18 +156,23 @@ class RewriteTests(Fixture):
         self.assertEqual(state, '成功', result)
         self.assertTrue(self.memory.is_archived(self.b))
 
-    def test_merge_of_a_reread_user_correction_reports_the_change(self):
-        chat = Chat(self.cfg, self.store, self.budget, Mock(), memory=self.memory, tools=self.tools)
-        chat.publish_timeline = Mock()
+    def test_merge_of_a_reread_user_correction_needs_approval(self):
         self.assertTrue(self.native.panel_edit(self.b, {'content': 'Lan corrected the tide.'})[0])
         self.assertEqual(self.tools.invoke('read_memory', {'memory_id': self.b})[1], '成功')
         args = dict(bucket_id=self.a, content='A combined account.', merge_ids=[self.b])
-        reply, state, _ = self.tools.invoke('trace_mem', args)
+        prompts = []
+
+        def verify(prompt):
+            prompts.append(prompt)
+            self.assertFalse(self.memory.is_archived(self.b))
+            self.assertIn('Lan corrected the tide.', self.memory.content_for(self.b))
+            return 'y'
+
+        reply, state, _ = self.tools.invoke('trace_mem', args, verify)
         self.assertEqual(state, '成功', reply)
-        notice, = chat.user_notices.with_history([])
-        self.assertIn('Lan corrected the tide.', notice['content'])
-        self.assertIn('A combined account.', notice['content'])
-        self.assertEqual(chat.publish_timeline.call_args.args[0]['content'], notice['content'])
+        self.assertEqual(len(prompts), 1)
+        self.assertIn('Lan corrected the tide.', prompts[0])
+        self.assertIn('A combined account.', prompts[0])
         self.assertTrue(self.memory.is_archived(self.b))
 
     def test_merge_archives_the_copies_and_lan_can_restore_them(self):
@@ -232,7 +237,8 @@ class RewriteTests(Fixture):
         args = {'bucket_id': self.a, 'content': 'on 11-06 mine'}
         self.assertEqual(self.tools.invoke('trace_mem', args, None)[1], '被拒绝')
         self.assertIn('Lan fixed this', self.tools.invoke('read_memory', {'memory_id': self.a}, None)[0])
-        self.assertEqual(self.tools.invoke('trace_mem', args, None)[1], '成功')
+        self.assertEqual(self.tools.invoke('trace_mem', args, None)[1], '被拒绝')
+        self.assertEqual(self.tools.invoke('trace_mem', args, lambda _: 'y')[1], '成功')
 
     def test_title_and_reason_edits_are_part_of_the_seen_revision(self):
         for field in ('title', 'why_remembered'):
@@ -265,7 +271,7 @@ class RewriteTests(Fixture):
     def test_peter_changing_what_lan_corrected_is_flagged_until_she_looks(self):
         self.native.panel_edit(self.a, {'content': 'Lan fixed this: on 11-06 fog tide.'})
         self.tools.invoke('recall', {'query': 'fog'}, None)
-        self.assertEqual(self.tools.invoke('trace_mem', dict(bucket_id=self.a, content='on 11-06 fog tide, my way.'))[1], '成功')
+        self.assertEqual(self.tools.invoke('trace_mem', dict(bucket_id=self.a, content='on 11-06 fog tide, my way.'), lambda _: 'y')[1], '成功')
         item = self.native.sidecar.get(self.a)
         self.assertTrue(item['peter_after_lan'])
         self.native.panel_seen(self.a)

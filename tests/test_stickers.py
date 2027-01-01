@@ -244,15 +244,35 @@ class StickerToolTests(unittest.TestCase):
     def test_large_pack_lists_names_beyond_the_first_page(self):
         from unittest.mock import patch
 
-        from veil.chat.stickers import MAX_NAMES_LISTED
-        names = [f'贴纸{i}' for i in range(MAX_NAMES_LISTED + 1)]
+        names = [f'贴纸{i}' + '猫' * 20 for i in range(311)]
         with patch.object(self.library, 'names', return_value=('丑猫', names)):
             hint, state = run_tool(self.library, {'pack': '丑猫', 'look': '没有'})
             self.assertEqual(state, '被拒绝')
-            self.assertIn(f'offset: {MAX_NAMES_LISTED}', hint)
-            text, state = run_tool(self.library, {'pack': '丑猫', 'offset': MAX_NAMES_LISTED})
+            self.assertIn('offset:', hint)
+            seen = []
+            while len(seen) < len(names):
+                text, state = run_tool(self.library, {'pack': '丑猫', 'offset': len(seen)}, capacity=1024)
+                self.assertEqual(state, '成功')
+                self.assertLessEqual(len(text.encode()), 1024)
+                page = [line for line in text.splitlines() if line.startswith('贴纸')]
+                self.assertTrue(page)
+                seen.extend(page)
+                if len(seen) < len(names):
+                    self.assertTrue(text.endswith(f'offset: {len(seen)}'))
+            self.assertEqual(seen, names)
+
+    def test_long_catalog_can_be_read_without_filling_the_tool_description(self):
+        from unittest.mock import patch
+
+        catalog = [('猫' * 50 + str(i), i) for i in range(20)]
+        with patch.object(self.library, 'pack_summary', return_value='猫' * 800):
+            self.assertNotIn('猫' * 800, stickers.tool_schema(self.library)['function']['description'])
+        with patch.object(self.library, 'catalog', return_value=catalog):
+            first, state = run_tool(self.library, {}, capacity=400)
             self.assertEqual(state, '成功')
-            self.assertTrue(text.endswith(names[-1]))
+            self.assertTrue(first.endswith('offset: 2'))
+            second, _ = run_tool(self.library, {'offset': 2}, capacity=400)
+            self.assertIn(catalog[2][0], second)
 
     def test_empty_library_is_not_a_read_error(self):
         library = StickerLibrary(self.library.root / 'empty-library')
@@ -326,7 +346,7 @@ class StickerToolTests(unittest.TestCase):
         self.assertFalse(stickers.sticker_write_requested({'pack': 'mixed', 'look': 'foreign'}))
 
     def test_bad_arguments_are_refused(self):
-        for args in ({}, {'pack': 'x', 'add': 'y'}, {'pack': 'x', 'svg': SVG}, {'pack': 'x', 'bogus': 1}):
+        for args in ({'offset': -1}, {'pack': 'x', 'add': 'y'}, {'pack': 'x', 'svg': SVG}, {'pack': 'x', 'bogus': 1}):
             self.assertEqual(run_tool(self.library, args)[1], '被拒绝')
 
 

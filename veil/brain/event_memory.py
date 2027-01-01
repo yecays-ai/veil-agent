@@ -454,7 +454,7 @@ class EventMemory:
 
     @_serialized
     def _regroup(self, stage_ids, why, **destination):
-        result = self.memory.brain_authority.write_event_rows(lambda db: regroup_stages(db, stage_ids, why, **destination), notify=True)
+        result = self.memory.brain_authority.write_event_rows(lambda db: regroup_stages(db, stage_ids, why, **destination), review=True)
         if result and self.memory.reverify_relationship_evidence:
             self.memory.reverify_relationship_evidence()
         return result

@@ -23,8 +23,8 @@ from veil.core.model_settings import request_output_capacity
 from veil.integrations.mcp_local import change_local
 from veil.interaction import execute_message_interact
 from veil.life import virtual_cards
+from veil.tools import approvals, tool_failures
 from veil.tools import pending_approvals as approval_requests
-from veil.tools import tool_failures
 from veil.tools.tool_activity import private_browser_tool
 
 _UNSET_TOOL_SCHEMAS = object()
@@ -72,8 +72,11 @@ def local_mcp_tool(chat, arguments, autonomy):
 def _tool_approval(chat, name, autonomy):
     approval, should_stop = turn_approval(chat, autonomy), _stop_check(chat, autonomy)
     bg = chat.bg if autonomy else None
+    personal_edit = name in ('profile_edit', 'ongoing', 'hold', 'trace_mem')
+    if autonomy and personal_edit:
+        approval = None  # A deferred intent cannot approve a specific edit.
     if (bg and (runner := getattr(chat, 'autonomy_controller', None)) and not bg.is_glance
-            and not chat.turn.dream and (name in ('poke_control', 'shell') or (name.startswith('mcp__')
+            and not chat.turn.dream and (personal_edit or name in ('poke_control', 'shell') or (name.startswith('mcp__')
             and chat.mcp_services.managed_provider(name) in ('github', 'chrome_bridge')))):
         wake_stop = should_stop
         def should_stop():
@@ -208,6 +211,7 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
         return (*stickers.run_tool(
             chat.sticker_library, args, chat.attachment_reader,
             send_tool=send_name if has_send else None, author=chat.cfg.id,
+            capacity=(chat.cfg.tools or {}).get('max_result_bytes', 8192),
         ), name)
     if name == 'memory_checkup':
         from veil.brain.checkups import role_checkup
@@ -217,7 +221,16 @@ def _dispatch_builtin(chat, name, args, request_id, tool_call_id, autonomy, offe
         return (*query_chat_history(chat, args, wrap_untrusted_tool_data, tool_call_id=tool_call_id), name)
     if chat.profile and name in ('profile_sheet', 'profile_edit', 'ongoing'):
         operation = f'{request_id}:{tool_call_id}' if tool_call_id else None
-        return chat.profile.invoke(name, args, operation_id=operation, notify=chat.notify_edit)
+        plan = chat.profile.invoke(name, args, operation_id=operation, approval_preview=True)
+        if not isinstance(plan, dict):
+            return plan
+        section = 'ongoing' if name == 'ongoing' else args['section']
+        approval, should_stop = _tool_approval(chat, name, autonomy)
+        try:
+            approvals.authorize_edit(approval, section, plan['diff'], should_stop)
+        except approvals.ApprovalDenied as exc:
+            return *approvals.refusal(exc.reason, chat.cfg, 'User approval required. Nothing changed.'), name
+        return chat.profile.invoke(name, args, operation_id=operation, approved_base=plan['base'])
     if name == 'life_record':
         if (args.get('kind') == 'care' and args.get('action') != 'list'
                 and (autonomy or not chat.host_turn.owner_job_controls())):

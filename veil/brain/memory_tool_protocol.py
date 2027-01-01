@@ -67,7 +67,7 @@ SEARCH = local_tool(
 TRACE = local_tool(
     'trace_mem',
     'Edit or manage an existing memory by exact ID. Read the complete current version before replacing its body, '
-    'changing title/why, or merging. Locked memories cannot change. The user is notified of edits to their text.',
+    'changing title/why, or merging. Locked memories cannot change. Changing user text requires approval.',
     {
         'bucket_id': _text('Exact shown memory ID; read_memory first if its version is missing or changed.'),
         'old_str': _text('Exact unique passage to replace (pair with new_str).'),

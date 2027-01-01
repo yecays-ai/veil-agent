@@ -137,18 +137,36 @@ def _stay_silent(chat, args):
     return 'No reply sent. Continue your activity.' if turn.autonomy else 'Staying silent. Your turn ends here.', '成功', 'stay_silent'
 
 
-def pending(chat):
+def _same_local_day(stamp, current):
     try:
-        return reminders(read(chat))
+        return datetime.fromisoformat(stamp).astimezone().date() == current.date()
+    except ValueError:
+        return False
+
+
+def wake_usage(chat, saved, current):
+    wakes = [s for s in saved.get('wake_log', []) if isinstance(s, str) and _same_local_day(s, current)]
+    daily = int((chat.cfg.tools or {}).get('reply_later_daily_wakes', 20))
+    return wakes, max(0, daily - len(wakes))
+
+
+def _pending_ledger(chat):
+    try:
+        return read(chat)
     except UserError:
-        return []  # The scheduler reports unreadable records without blocking ordinary chat.
+        return {}  # Scheduling errors should not prevent ordinary chat.
+
+
+def pending(chat):
+    return reminders(_pending_ledger(chat))
 
 
 def pending_context(chat):
-    rows = pending(chat)
-    if rows:
+    saved = _pending_ledger(chat)
+    if rows := reminders(saved):
         first = min(rows, key=lambda r: timeline_time(r.get('due')))
-        return f'Pending reply_later ({len(rows)} private, nearest first; {{}} lists):\n' + followup_context.describe_followup(chat, first)
+        _, left = wake_usage(chat, saved, datetime.now().astimezone())
+        return f'Pending reply_later ({len(rows)} private, nearest; {left} wakes left today):\n' + followup_context.describe_followup(chat, first)
 
 
 def _changes(args, previous, current, sources):

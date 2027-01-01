@@ -97,11 +97,11 @@ RELATIONSHIP_STATUS = _p('string', description='relationship only: confirmed nee
 RELATIONSHIP_SOURCES = _p('array', description='Per entry: chat:<id> (dig_back), memory:/event: (read_memory or expand memory_admin for memory_timeline), autonomy: (my_log), long_task:.', items=_p('string'))
 PROFILE_MANIFEST = _fn(
     'profile_sheet',
-    description="Current entries with IDs, text, sources, author, locks and byte budgets.",
+    description="Current entries with IDs, text, sources, author, locks, approval and byte budgets.",
     props={'section': _p('string', description='Omit to read all four sections.', enum=['facts', 'growth', 'relationship', 'ongoing'])})
 PROFILE_EDIT = _fn(
     'profile_edit',
-    description='Atomic edit. Read profile_sheet for IDs. Ops: add (text), replace (id, text, optional inherit_from), retire (id). To merge, replace one with inherit_from and retire the others. Omit sources to inherit, cite fresh sources for corrections. Personal reflections need no proof. Edits to user text notify the user. Locked entries cannot change.',
+    description='Atomic add/replace/retire. Get IDs from profile_sheet. Merge via replace with inherit_from, then retire originals in this batch. Omit sources to inherit; cite corrections, not reflections. User text needs approval. Locks hold.',
     props={'section': SECTION_PARAM, 'ops': _p('array', minItems=1, items={
         'type': 'object', 'required': ['op'], 'additionalProperties': False, 'properties': {
             'op': _p('string', enum=['add', 'replace', 'retire']), 'id': _p('string', description='Manifest id for replace/retire.'),
@@ -207,7 +207,10 @@ def _available_schemas(chat, configurable):
             schemas.append(CHAT_APPEARANCE)
         if configurable or (not chat.turn.force_reply and (not autonomous or chat.turn.reply_later_batch)):
             schemas.append(with_text(STAY_SILENT, 'chat.stay_silent'))
-        schemas.append(with_text(REPLY_LATER, 'chat.reply_later'))
+        later = with_text(REPLY_LATER, 'chat.reply_later')
+        daily = (chat.cfg.tools or {}).get('reply_later_daily_wakes', 20)
+        later['function']['description'] += f' {daily} wakes/day.'
+        schemas.append(later)
         if chat.sticker_library is not None:
             from veil.chat import stickers
             schemas.append(stickers.tool_schema(chat.sticker_library))

@@ -176,7 +176,14 @@ class FormationFlowTests(unittest.TestCase):
         self.assertTrue(self.native.panel_edit(a, {'content': 'My handwritten recollection'})[0])
         for key in (a, b):
             call('read_memory', {'memory_id': key})
-        self.assertEqual(call('trace_mem', {'bucket_id': b, 'merge_ids': [a], 'content': 'Both details'})[1], '成功')
+        args = {'bucket_id': b, 'merge_ids': [a], 'content': 'Both details'}
+        self.assertEqual(call('trace_mem', args, lambda _: 'n')[1], '被拒绝')
+        self.assertFalse(self.memory.is_archived(a))
+        prompts = []
+        self.assertEqual(call('trace_mem', args, lambda prompt: prompts.append(prompt) or 'y')[1], '成功')
+        self.assertEqual(len(prompts), 1)
+        self.assertIn('My handwritten recollection', prompts[0])
+        self.assertIn('Both details', prompts[0])
         self.assertTrue(self.memory.is_archived(a))
         self.assertEqual(self.memory.content_for(b), 'Both details')
         self.assertEqual(json.loads(call('mem_shelf', {})[0])['total'], 1)
@@ -1108,7 +1115,7 @@ class Stage1AcceptanceTests(unittest.TestCase):
         ok_edit, msg_edit = self.native.panel_edit(mid_lan, {'content': 'Lan亲自修改后的定稿'})
         self.assertTrue(ok_edit, msg_edit)
         self.native.invoke('read_memory', {'memory_id': mid_lan})
-        lan_reply, lan_state, _ = self.native.invoke('hold', {'link_to': mid_lan, 'content': '尝试覆盖'})
+        lan_reply, lan_state, _ = self.native.invoke('hold', {'link_to': mid_lan, 'content': '尝试覆盖'}, lambda _: 'y')
         self.assertEqual(lan_state, '成功', lan_reply)
         self.assertIn('Lan亲自修改后的定稿', self.memory.content_for(mid_lan))
         self.assertIn('尝试覆盖', self.memory.content_for(mid_lan))

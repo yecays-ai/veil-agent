@@ -186,6 +186,9 @@ class FollowupTests(ChatTestCase):
             clock.now.return_value = current
             self.assertEqual(chat.claim_due_reply_later()['id'], 'first')
             self.assertEqual(len(followups.read(chat)['wake_log']), 101)
+            with patch.object(followups, 'datetime', wraps=datetime) as shown_clock:
+                shown_clock.now.return_value = current
+                self.assertIn('0 wakes left today', followups.pending_context(chat))
             self.assertEqual(chat.claim_due_reply_later(), {'daily_cap': current.date().isoformat()})
             self.assertEqual(followups.pending(chat)[0]['id'], 'second')
             clock.now.return_value = current + timedelta(days=1)

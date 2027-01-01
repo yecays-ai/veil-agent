@@ -36,20 +36,12 @@ def resume_receipt(chat, task, output, *, terminal):
     )
 
 
-def _same_local_day(stamp, current):
-    try:
-        return datetime.fromisoformat(stamp).astimezone().date() == current.date()
-    except ValueError:
-        return False
-
-
 def claim_due_reply_later(chat):
     current = datetime.now().astimezone()
     if chat.autonomy_controller and chat.autonomy_controller.in_quiet(current):
         return None
     saved = followups.read(chat, due_by=current.timestamp())
-    wakes = [s for s in saved.get('wake_log', []) if isinstance(s, str) and _same_local_day(s, current)]
-    daily = int((chat.cfg.tools or {}).get('reply_later_daily_wakes', 20))
+    wakes, remaining = followups.wake_usage(chat, saved, current)
     for row in sorted(followups.reminders(saved), key=lambda r: agent_types.timeline_time(r.get("due"))):
         try:
             due = followup_context.local_time(row['due'])
@@ -57,7 +49,7 @@ def claim_due_reply_later(chat):
             continue
         if due > current:
             continue
-        if len(wakes) >= daily:
+        if not remaining:
             return {'daily_cap': current.date().isoformat()}
         row['state'] = 'claimed'
         saved['wake_log'] = [*wakes, current.isoformat()]

@@ -8,9 +8,9 @@ from pathlib import Path
 
 from veil.core.agent_types import UserError, identity_text, now
 from veil.paths import atomic_write_bytes
+from veil.prompts.store import MAX_BYTES as DIRECTIVE_BYTES
 
 VERSION_DIR = 'versions'
-RESPONSE_DIRECTIVE_MAX_CHARS = 500
 _NAME = re.compile(r'^(?P<stem>.+)\.(?P<stamp>\d{8}-\d{6})(?:-(?P<n>\d+))?\.md$')
 
 
@@ -195,10 +195,7 @@ def response_directive_path(chat):
 def read_response_directive(chat, *, editing=False):
     path = response_directive_path(chat)
     try:
-        text = path.read_text(encoding='utf-8-sig').strip()
-        if editing and len(text) > RESPONSE_DIRECTIVE_MAX_CHARS:
-            raise UserError('回复指令超过编辑长度上限，原文已保留。')
-        return text[:RESPONSE_DIRECTIVE_MAX_CHARS]
+        return path.read_text(encoding='utf-8-sig').strip()
     except FileNotFoundError:
         return ''
     except (OSError, UnicodeError) as exc:
@@ -240,19 +237,19 @@ def save_peter_page(chat, body):
         chat.reload_persona()
         return peter_page(chat)
     if action == 'load_response_directive':
-        return {'text': read_response_directive(chat, editing=True), 'max_chars': RESPONSE_DIRECTIVE_MAX_CHARS}
+        return {'text': read_response_directive(chat, editing=True), 'max_bytes': DIRECTIVE_BYTES}
     if action == 'save_response_directive':
         text = body.get('text')
         if (set(body) != {'action', 'text', 'previous_text'} or not isinstance(body['previous_text'], str)
-                or not isinstance(text, str) or len(text.strip()) > RESPONSE_DIRECTIVE_MAX_CHARS):
-            raise UserError(f'回复指令必须为 {RESPONSE_DIRECTIVE_MAX_CHARS} 字以内的文字。')
+                or not isinstance(text, str) or len(text.strip().encode()) > DIRECTIVE_BYTES):
+            raise UserError(f'回复指令必须为 {DIRECTIVE_BYTES} 字节以内的文字。')
         current = read_response_directive(chat, editing=True)
         if current not in (body['previous_text'], text.strip()):
             raise UserError('回复指令已在别处更新，未覆盖。')
         path = response_directive_path(chat)
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_bytes(path, text.strip().encode('utf-8'), mode=None, sync_parent=False)
-        return {'text': text.strip(), 'max_chars': RESPONSE_DIRECTIVE_MAX_CHARS}
+        return {'text': text.strip(), 'max_bytes': DIRECTIVE_BYTES}
     if action == 'save_background':
         text = body.get('text')
         if not isinstance(text, str):

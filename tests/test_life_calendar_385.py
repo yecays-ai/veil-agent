@@ -71,7 +71,10 @@ class SharedCalendarTests(CalendarFixture):
         self.assertEqual([r['title'] for r in page['items']], ['Tea', 'Coffee'])
         self.assertEqual(tool('list', **query, offset=2)['items'][0]['date'], '2027-01-22')
         self.assertEqual(tool('list', date='2027-01-15'), [])
-        self.assertEqual(tool('list', date_from='2027-01-15', limit=1)['items'][0]['date'], '2027-01-22')
+        upcoming = tool('list', date_from='2027-01-15', limit=1)
+        self.assertEqual(upcoming['items'][0]['date'], '2027-01-22')
+        self.assertIsNone(upcoming['total'])
+        self.assertEqual(upcoming['next_offset'], 1)
         self.assertEqual(tool('list', date_to='2027-01-15'), page['items'])
         for day, hour in [('01', '09'), ('08', '13'), ('22', '09')]:
             at = datetime.fromisoformat(f'2027-01-{day}T{hour}:00:00+08:00')
@@ -139,6 +142,22 @@ class SharedCalendarTests(CalendarFixture):
         self.assertEqual(checked['occurrence']['state'], 'completed')
         self.assertEqual(call('list', kind='note', date_from='2027-01-01', date_to='2027-01-11',
                               state='completed'), [checked])
+
+        for state in ('paused', 'active'):
+            call('update', id=note['id'], state=state)
+            old, = call('list', kind='note', date='2027-01-07', state='completed')
+            self.assertEqual(old['occurrence'], checked['occurrence'])
+
+    @mock.patch('veil.life.life_records.now', return_value='2027-01-01T08:00:00+08:00')
+    def test_skipped_day_does_not_hide_prior_missed_alert(self, clock):
+        event = self.records.write(dict(kind='event', title='Tea', date='2027-01-01',
+                                        repeat='daily', time='09:00', remind=True), 'user')
+        self.records.write(dict(id=event['id'], occurrence_day='2027-01-02', state='cancelled'), 'user')
+        clock.return_value = '2027-01-02T10:00:00+08:00'
+        claim = self.records.claim_due_reminder()
+        self.assertEqual((claim['date'], claim['outcome']), ('2027-01-01', 'missed'))
+        self.records.complete_due_reminder(claim)
+        self.assertIsNone(self.records.claim_due_reminder())
 
     def test_time_is_optional_events_only_and_checked(self):
         event = self.records.write({'kind': 'event', 'title': '看电影', 'date': '2026-11-20', 'time': '19:05'}, 'Lan')

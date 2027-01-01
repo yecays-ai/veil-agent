@@ -50,7 +50,7 @@ class SovereigntyTests(unittest.TestCase):
         entry = json.loads(manifest)['sections']['relationship']['entries'][0]
         args = {'section': 'relationship', 'ops': [{'op': 'replace', 'id': entry['id'], 'text': requested}]}
         self.profile.save_relationship([{'id': 'r', 'text': updated, 'status': 'confirmed'}])
-        text, state, _ = self.profile.profile_edit(args, notify=self.fail)
+        text, state, _ = self.profile.profile_edit(args, approval_preview=True)
         self.assertEqual('被拒绝', state)
         self.assertIn('changed since reading', text)
         self.assertEqual(updated, self.profile.read()['relationship']['items'][0]['text'])

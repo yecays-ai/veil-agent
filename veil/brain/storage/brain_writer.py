@@ -297,10 +297,11 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
         }
 
     if getattr(connection, 'user_edits', None) is not None and row['lan_edited']:
-        for field in changes.keys() & {'body', 'title', 'why_remembered'}:
+        for field in sorted(changes.keys() & {'body', 'title', 'why_remembered'}):
             before = previous if field == 'body' else row[field]
             if before != changes[field]:
-                connection.user_edits.append(f"#{memory_id}：{before or ''} → {changes[field] or ''}")
+                label = {'body': '正文', 'title': '标题', 'why_remembered': '记忆理由'}[field]
+                connection.user_edits.append((row['lan_edited'], f"#{memory_id} · {label}：{before or ''} → {changes[field] or ''}"))
 
     # Snapshot the pre-edit body/card into versions before updating memories so rollback is always atomic.
     fields = sorted(changes)

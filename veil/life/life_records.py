@@ -38,7 +38,7 @@ LIFE_TOOL = local_tool(
     description='Create: kind + title. Dates YYYY-MM-DD. Events and deadlines: alerts with HH:MM + remind=true. '
     'Notes/events repeat daily or weekly. List a date range for occurrences. Update an event with occurrence_day '
     'to change that date only (state=cancelled skips it), omit to edit the series. Delete removes the series. '
-    'List/history(id): offset/limit. '
+    'List/history(id): offset/limit. For open-ended repeats total is null; use next_offset. '
     'Read before edit or pass expected_revision. Delete only yours. Sticky: reply(id,content), delete_reply(id,reply_id). '
     'Period read-only. Empty emoji clears mood. Omit occurrence_day for the due check, or use YYYY-MM-DD '
     'for a past occurrence. Remind/snooze/cancel apply to weekly notes. snoozed_until needs timezone.',
@@ -497,8 +497,17 @@ class LifeRecords(CalendarDB):
                     if at.strftime('%H:%M') < row['time']:
                         at -= timedelta(days=1)
                     due = series_days(row, row['date'], at.date().isoformat())
-                    if due:
-                        days.add(calendar_date.fromordinal(due[-1]).isoformat())
+                    for ordinal in reversed(due):
+                        day = calendar_date.fromordinal(ordinal).isoformat()
+                        item = series_item(row, day)
+                        if item['state'] != 'active' or not item['remind']:
+                            if row['state'] != 'active':
+                                break
+                            continue
+                        starts = datetime.fromisoformat(f"{day}T{item['time']}").replace(tzinfo=current.tzinfo)
+                        if starts - timedelta(minutes=item['remind_before']) <= current:
+                            days.add(day)
+                            break
                 except OverflowError:
                     continue
             for day in sorted(days):
@@ -732,6 +741,9 @@ class LifeRecords(CalendarDB):
     def _occurrence_page(self, db, kind, key, start, end, state, limit, offset, checks):
         # Count dates arithmetically. Only materialize the requested page, even for multi-year series.
         streams, total = [], 0
+        open_ended = end is None
+        end = end or calendar_date.max.isoformat()
+        unbounded = False
         completed = {}
         for day, entries in checks.get('days', {}).items():
             for rid, entry in entries.items():
@@ -748,12 +760,13 @@ class LifeRecords(CalendarDB):
             if row['state'] == 'cancelled':
                 continue
             if kind == 'note':
-                row['exceptions'] = {} if row['state'] == 'paused' else completed.get(row['id'], {})
+                row['exceptions'] = completed.get(row['id'], {})
                 row.update(state=effective_state(row['repeat'], row['state'], None), completed_at=None)
             days = series_days(row, start, end)
             changes = {calendar_date.fromisoformat(day).toordinal(): change['state']
                        for day, change in row.get('exceptions', {}).items() if 'state' in change}
             if occurrence_matches(row['state'], state):
+                unbounded |= open_ended
                 total += len(days) - sum(d in days and not occurrence_matches(s, state) for d, s in changes.items())
             else:
                 days = sorted(d for d, s in changes.items() if d in days and occurrence_matches(s, state))
@@ -762,7 +775,7 @@ class LifeRecords(CalendarDB):
         if offset >= total:
             return [], total
         ordered = heapq.merge(*streams, key=lambda r: (r['date'], r.get('time') or '99:99'))
-        return list(islice(ordered, offset, min(total, offset + limit))), total
+        return list(islice(ordered, offset, min(total, offset + limit))), None if unbounded and offset + limit < total else total
 
     def _list_records(self, args, limit, offset):
         kind = args.get('kind')
@@ -799,7 +812,7 @@ class LifeRecords(CalendarDB):
                 if kind == 'note':
                     checks = self.daily_checks(record_id=key, since=start, through=end)
                 rows, total = self._occurrence_page(db, kind, key, start or calendar_date.min.isoformat(),
-                                                    end or calendar_date.max.isoformat(), state, limit, offset, checks)
+                                                    end, state, limit, offset, checks)
             else:
                 rows, total = self.record_page(key=key, kind=kind, state=state, start=start, end=end,
                                                today=today, limit=limit, offset=offset)
@@ -853,8 +866,8 @@ class LifeRecords(CalendarDB):
                     result, total, summary = self._list_records(args, limit, offset)
                 if revisions is not None:
                     revisions.update((r['id'], r['revision']) for r in result if 'revision' in r)
-                if total > limit or 'offset' in args or 'limit' in args:
-                    result = {'total': total, 'next_offset': offset + limit if offset + limit < total else None,
+                if total is None or total > limit or 'offset' in args or 'limit' in args:
+                    result = {'total': total, 'next_offset': offset + limit if total is None or offset + limit < total else None,
                               'items': result}
             elif action == 'followup':
                 result, summary = self._followup(args, expected)
