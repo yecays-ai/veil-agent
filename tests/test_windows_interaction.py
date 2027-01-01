@@ -1177,6 +1177,8 @@ idle_seconds = 3
             def UIAutomationInitializerInThread(self):
                 from contextlib import nullcontext
                 return nullcontext()
+            def GetCursorPos(self):
+                return self.moves[-1]
             def SetCursorPos(self, x, y):
                 self.moves.append((x, y))
                 return True
@@ -1222,6 +1224,13 @@ idle_seconds = 3
                                         lambda: False, monitor, None, targets=[{}])
         self.assertEqual(fake_uia.moves, [(x, 160) for x in range(150, 279, 8)])
         self.assertLess(fake_uia.wait + sum(call.args[0] for call in sleep.call_args_list), 1)
+
+        with patch.object(fake_uia, 'GetCursorPos', return_value=(155, 160)):
+            fake_uia.pressed = False
+            with self.assertRaisesRegex(HumanTookOver, 'pointer moved'):
+                backend.apply_canvas_action({'handle': 12345}, 'click', [[[50, 60]]], lambda: False,
+                                            monitor, None, targets=[{}])
+            self.assertFalse(fake_uia.pressed)
 
         press = fake_uia.PressMouse
         for foreground_change in (True, False):
@@ -1272,7 +1281,7 @@ class OwnInputMonitorTests(unittest.TestCase):
         snap = monitor.snapshot()
         with monitor.own_input():
             clock['now'] = clock['last'] = 1400
-        clock['now'] = clock['last'] = 1500   # a real mouse move well after VEIL's own input
+        clock['now'] = clock['last'] = 1408   # the next canvas step
         self.assertTrue(monitor.changed_since(snap))
 
     def test_human_input_before_own_input_is_kept(self):

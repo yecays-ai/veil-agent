@@ -44,7 +44,6 @@ from veil.windows.windows_discovery import (
     sensitive_control_label,
 )
 
-_IDLE_TICK_MARGIN_MS = 35
 MAX_KEYBOARD_FALLBACK_CHARS = 200
 
 
@@ -98,7 +97,7 @@ class DesktopInputMonitor:
         with self._lock:
             if self._own_depth > 0:
                 return self._human_tick
-            ref = self._human_tick if self._own_tick is None else (self._own_tick + _IDLE_TICK_MARGIN_MS) & 0xFFFFFFFF
+            ref = self._human_tick if self._own_tick is None else self._own_tick
             if _tick_is_after(current, ref):
                 self._human_tick = current
             return self._human_tick
@@ -567,20 +566,25 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 if not (0 <= x < cw and 0 <= y < ch):
                     raise ObservationError(f'Coordinate ({x}, {y}) is outside target window client bounds (0, 0, {cw}, {ch}).')
 
+        auto = self._uia()
+        pointer = None
+
         def check_target():
             self._require_unchanged_input(input_monitor, snapshot)
             self._cancelled(stopped)
+            if pointer is not None and auto.GetCursorPos() != pointer:
+                raise HumanTookOver('The pointer moved away from the drawing path.')
             if (self._foreground_window() != hwnd or api.GetClientRect(hwnd) != (0, 0, cw, ch)
                     or api.ClientToScreen(hwnd, (0, 0)) != (ox, oy)):
                 raise ObservationError('The canvas window lost the foreground or its client area changed.')
 
-        auto = self._uia()
-
         def move(x, y):
+            nonlocal pointer
             check_target()
             with input_monitor.own_input():
                 if not auto.SetCursorPos(x, y):
                     raise ObservationError('Could not move the pointer to the canvas point.')
+            pointer = (x, y)
 
         dispatched = False
         with auto.UIAutomationInitializerInThread():
