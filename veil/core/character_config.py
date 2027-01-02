@@ -5,11 +5,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
-from veil.brain.learned_context import SECTION_BUDGETS
+from veil.brain.learned_context import _resolve_section_budgets
 from veil.brain.relationship_base import settings as relationship_settings
 from veil.core.agent_types import CHAT_MODEL_SLOT, UserError
 from veil.core.model_settings import ModelSettings, SettingsError
-from veil.paths import lab_name_problem
+from veil.paths import file_identity, lab_name_problem, path_key
 from veil.persona import persona_versions
 from veil.persona.background import background_path
 from veil.persona.voice_style import voice_path
@@ -45,6 +45,7 @@ class Character:
     root: str = None
     user_name: str = '用户'
     model_revision: int = None
+    _persona_file_id: tuple = None
 
 
 def positive_int(value):
@@ -57,6 +58,18 @@ def step_limit(value):
     return 0 if type(value) is int and value == 0 else positive_int(value)
 
 
+def _bool(value, name):
+    if type(value) is not bool:
+        raise ValueError(f'{name} must be boolean')
+    return value
+
+
+def _enabled_table(table, name):
+    if not isinstance(table, dict):
+        raise ValueError(f'{name} must be a table')
+    return _bool(table.get('enabled', False), f'{name}.enabled')
+
+
 def parse_quiet_hours(value):
     """'01:00-06:00' -> ((1, 0), (6, 0)); an empty value means no quiet hours."""
     if value in (None, ''):
@@ -65,8 +78,7 @@ def parse_quiet_hours(value):
         start, end = str(value).split('-')
         parsed = []
         for part in (start, end):
-            hour, minute = part.strip().split(':')
-            hour, minute = int(hour), int(minute)
+            hour, minute = (int(x) for x in part.strip().split(':'))
             if not (0 <= hour <= 23 and 0 <= minute <= 59):
                 raise ValueError
             parsed.append((hour, minute))
@@ -98,11 +110,9 @@ def toml_provider(raw):
     provider['max_input_tokens'] = positive_int(provider['max_input_tokens'])
     from veil.core.model_settings import INPUT_MODALITIES, PROTOCOLS
     modalities = provider.get('input_modalities')
-    if modalities is not None:
-        if (not isinstance(modalities, list) or not modalities
-                or any(item not in INPUT_MODALITIES for item in modalities)
-                or 'text' not in modalities):
-            raise ValueError('input_modalities')
+    if modalities is not None and (not isinstance(modalities, list) or not modalities
+                                   or any(item not in INPUT_MODALITIES for item in modalities) or 'text' not in modalities):
+        raise ValueError('input_modalities')
     if (proto := provider.get('protocol')) is not None and proto not in PROTOCOLS:
         raise ValueError('protocol')
     return provider
@@ -118,16 +128,11 @@ MISSING_PROVIDER = {
 
 
 def _startup_models(root, character_id, cfg):
-    providers = cfg.get('providers')
-    if not isinstance(providers, dict):
-        providers = {}
+    providers = cfg.get('providers') if isinstance(cfg.get('providers'), dict) else {}
     default_name = cfg.get('provider')
     selected = providers.get(default_name)
     if providers and not isinstance(selected, dict):
         raise ValueError(f'provider {default_name!r} does not exist')
-
-    # Keep the configured default first in the model picker. Only a retired
-    # default may fall back to the first usable API profile.
     builtins = {}
     for name, raw in {default_name: selected, **providers}.items():
         if not isinstance(raw, dict) or raw.get('kind') == 'claude_agent':
@@ -137,57 +142,34 @@ def _startup_models(root, character_id, cfg):
         except (KeyError, ValueError, TypeError, ArithmeticError):
             if name == default_name:
                 raise  # Never silently switch a broken default to another paid provider.
-    default_name = next(iter(builtins), '__missing__')
-    models = ModelSettings(root, character_id, builtins, default_name)
+    models = ModelSettings(root, character_id, builtins, next(iter(builtins), '__missing__'))
     default_output = positive_int(cfg.get('max_output_tokens', 1024))
     raw_tools = cfg.get('tools') or {}
     models.output_defaults = {'chat': default_output,
                               'tools': positive_int(raw_tools.get('max_output_tokens', default_output))}
     chat_choice = models.startup_choice(CHAT_MODEL_SLOT)
-    if chat_choice is None:
-        provider_name, provider = '', dict(MISSING_PROVIDER)
-    else:
-        _, provider_name, provider = chat_choice
+    provider_name, provider = ('', dict(MISSING_PROVIDER)) if chat_choice is None else chat_choice[1:]
     chat_output_limit, tools_output_limit = models.output_for(provider)
     return models, provider_name, provider, chat_output_limit, tools_output_limit
 
 
-def _enabled_table(table, name):
-    if not isinstance(table, dict):
-        raise ValueError(f'{name} must be a table')
-    enabled = table.get('enabled', False)
-    if type(enabled) is not bool:
-        raise ValueError(f'{name}.enabled must be boolean')
-    return enabled
-
-
 def _tool_settings(root, cfg, character_id, tools_output_limit):
-    tools = dict(cfg['tools']) if 'tools' in cfg else None
-    raw_tools = dict(tools) if tools is not None else {}
-    if tools is not None:
-        enabled = tools.get('enabled', True)
-        if type(enabled) is not bool:
-            raise ValueError('tools.enabled must be boolean')
-        host_execution = tools.get('host_execution', False)
-        if type(host_execution) is not bool:
-            raise ValueError('tools.host_execution must be boolean')
-        split_paragraphs = tools.get('split_bubbles', True)
-        if type(split_paragraphs) is not bool:
-            raise ValueError('tools.split_bubbles must be boolean')
+    raw_tools = dict(cfg['tools']) if 'tools' in cfg else None
+    tools = None
+    if raw_tools is not None:
         tools = {
-            'enabled': enabled,
-            'host_execution': host_execution,
-            'split_bubbles': split_paragraphs,
-            'folder': str(tools.get('folder', f'data/{character_id}/workspace')),
-            'max_steps': step_limit(tools.get('max_steps', 6)),
-            'max_result_bytes': positive_int(tools.get('max_result_bytes', 8192)),
+            'enabled': _bool(raw_tools.get('enabled', True), 'tools.enabled'),
+            'host_execution': _bool(raw_tools.get('host_execution', False), 'tools.host_execution'),
+            'split_bubbles': _bool(raw_tools.get('split_bubbles', True), 'tools.split_bubbles'),
+            'folder': str(raw_tools.get('folder', f'data/{character_id}/workspace')),
+            'max_steps': step_limit(raw_tools.get('max_steps', 6)),
+            'max_result_bytes': positive_int(raw_tools.get('max_result_bytes', 8192)),
             'max_output_tokens': tools_output_limit,
-            'persistent_append_file': tools.get('persistent_append_file'),
-            'desktop_file_read': _enabled_table(cfg['desktop_file_read'], 'desktop_file_read')
-            if 'desktop_file_read' in cfg else False,
-            'lab': tools.get('lab', 'lab'),
-            'lab_max_write_bytes': positive_int(tools.get('lab_max_write_bytes', 200000)),
-            'reply_later_daily_wakes': positive_int(tools.get('reply_later_daily_wakes', 20)),
+            'persistent_append_file': raw_tools.get('persistent_append_file'),
+            'desktop_file_read': _enabled_table(cfg['desktop_file_read'], 'desktop_file_read') if 'desktop_file_read' in cfg else False,
+            'lab': raw_tools.get('lab', 'lab'),
+            'lab_max_write_bytes': positive_int(raw_tools.get('lab_max_write_bytes', 200000)),
+            'reply_later_daily_wakes': positive_int(raw_tools.get('reply_later_daily_wakes', 20)),
         }
         groups = tuple(raw_tools.get('tool_groups', ()))
         if any(not isinstance(item, str) or item not in TOOL_GROUPS for item in groups):
@@ -199,41 +181,32 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
         if folder.is_absolute() or '..' in folder.parts:
             raise ValueError('tools folder must be a safe relative path')
         grant_file = tools['persistent_append_file']
-        if grant_file is not None and (not isinstance(grant_file, str) or
-                                      Path(grant_file).name != grant_file or
-                                      grant_file in ('', '.', '..')):
+        if grant_file is not None and (not isinstance(grant_file, str) or Path(grant_file).name != grant_file or grant_file in ('', '.', '..')):
             raise ValueError('persistent append file must be a filename')
         lab = tools['lab']
-        if lab is not False and (lab_name_problem(lab) or
-                (isinstance(grant_file, str) and lab.casefold() == grant_file.casefold())):
+        if lab is not False and (lab_name_problem(lab) or (isinstance(grant_file, str) and lab.casefold() == grant_file.casefold())):
             raise ValueError('lab must be a safe folder name distinct from the journal')
-    memory_mode_setting = (cfg.get('memory') or {}).get('mode', 'native')
-    if memory_mode_setting != 'native':
+    if (cfg.get('memory') or {}).get('mode', 'native') != 'native':
         raise ValueError('memory mode must be "native"')
-    windows_observation = cfg.get('windows_observation')
-    if windows_observation is not None:
-        windows_observation = {'enabled': _enabled_table(windows_observation, 'windows_observation')}
-    windows_interaction = cfg.get('windows_interaction')
-    if windows_interaction is not None:
-        enabled = _enabled_table(windows_interaction, 'windows_interaction')
-        idle_seconds = positive_int(windows_interaction.get('idle_seconds', 3))
+    windows_observation = {'enabled': _enabled_table(cfg['windows_observation'], 'windows_observation')} if 'windows_observation' in cfg else None
+    screen_pop = {'enabled': _enabled_table(cfg['screen_pop'], 'screen_pop')} if 'screen_pop' in cfg else None
+    windows_interaction = None
+    if 'windows_interaction' in cfg:
+        raw_wi = cfg['windows_interaction']
+        idle_seconds = positive_int(raw_wi.get('idle_seconds', 3))
         if not 1 <= idle_seconds <= 30:
             raise ValueError('windows_interaction.idle_seconds must be from 1 to 30')
-        windows_interaction = {
-            'enabled': enabled,
-            'idle_seconds': idle_seconds,
-        }
-    screen_pop = cfg.get('screen_pop')
-    if screen_pop is not None:
-        screen_pop = {'enabled': _enabled_table(screen_pop, 'screen_pop')}
-    if tools is None and ((cfg.get('memory') or {}).get('enabled')
-                          or (windows_observation or {}).get('enabled')
-                          or (windows_interaction or {}).get('enabled')
-                          or (screen_pop or {}).get('enabled')):
-        # Native memory runs on the tool loop; files stay off unless [tools] says otherwise.
-        tools = {'enabled': False, 'folder': f'data/{character_id}/workspace',
-                 'max_steps': 6, 'max_result_bytes': 8192}
+        windows_interaction = {'enabled': _enabled_table(raw_wi, 'windows_interaction'), 'idle_seconds': idle_seconds}
+    if tools is None and any(d.get('enabled') for d in (cfg.get('memory') or {}, windows_observation or {},
+                                                        windows_interaction or {}, screen_pop or {})):
+        tools = {'enabled': False, 'folder': f'data/{character_id}/workspace', 'max_steps': 6, 'max_result_bytes': 8192}
     return tools, windows_observation, windows_interaction, screen_pop
+
+
+def _plain_filename(value, suffixes, error):
+    if not isinstance(value, str) or Path(value).name != value or value in ('', '.', '..') or not value.endswith(suffixes):
+        raise ValueError(error)
+    return value
 
 
 def load_character(root, character_id):
@@ -253,119 +226,93 @@ def load_character(root, character_id):
         if not persona:
             raise UserError('人设文件为空，请填写后重开。')
         persona_versions.snapshot(persona_path)
-        (models, provider_name, provider,
-         chat_output_limit, tools_output_limit) = _startup_models(root, character_id, cfg)
-        (tools, windows_observation, windows_interaction,
-         screen_pop) = _tool_settings(root, cfg, character_id, tools_output_limit)
-        autonomy = dict(cfg.get('autonomy', {}))
-        interval = positive_int(autonomy.get('interval_minutes', 180))
-        daily_runs = positive_int(autonomy.get('daily_max_runs', 6))
-        autonomy_daily = price(autonomy.get('daily_budget_cny', '2'))
-        quiet_hours = parse_quiet_hours(autonomy.get('quiet_hours', ''))
-        quiet_enabled = autonomy.get('quiet_hours_enabled', quiet_hours is not None)
-        if type(quiet_enabled) is not bool:
-            raise ValueError('autonomy.quiet_hours_enabled must be boolean')
-        threads = autonomy.get('threads', True)
-        if type(threads) is not bool:
-            raise ValueError('autonomy.threads must be boolean')
-        garden_wake = autonomy.get('garden_wake_enabled', False)
-        if type(garden_wake) is not bool:
-            raise ValueError('autonomy.garden_wake_enabled must be boolean')
-        autonomy_input = autonomy.get('max_input_tokens')
-        max_tool_steps = autonomy.get('max_tool_steps')
-        autonomy = {'interval_minutes': interval, 'daily_max_runs': daily_runs,
-                    'daily_budget_cny': autonomy_daily,
-                    'quiet_hours': quiet_hours, 'quiet_hours_enabled': quiet_enabled,
-                    'threads': threads, 'garden_wake_enabled': garden_wake}
-        if autonomy_input is not None:
-            autonomy['max_input_tokens'] = positive_int(autonomy_input)
-        if max_tool_steps is not None:
-            autonomy['max_tool_steps'] = step_limit(max_tool_steps)
-        glance_config = dict(cfg.get('glance') or {})
+        models, provider_name, provider, chat_output_limit, tools_output_limit = _startup_models(root, character_id, cfg)
+        tools, windows_observation, windows_interaction, screen_pop = _tool_settings(root, cfg, character_id, tools_output_limit)
+
+        raw_auto = dict(cfg.get('autonomy', {}))
+        quiet_hours = parse_quiet_hours(raw_auto.get('quiet_hours', ''))
+        autonomy = {
+            'interval_minutes': positive_int(raw_auto.get('interval_minutes', 180)),
+            'daily_max_runs': positive_int(raw_auto.get('daily_max_runs', 6)),
+            'daily_budget_cny': price(raw_auto.get('daily_budget_cny', '2')),
+            'quiet_hours': quiet_hours,
+            'quiet_hours_enabled': _bool(raw_auto.get('quiet_hours_enabled', quiet_hours is not None), 'autonomy.quiet_hours_enabled'),
+            'threads': _bool(raw_auto.get('threads', True), 'autonomy.threads'),
+            'garden_wake_enabled': _bool(raw_auto.get('garden_wake_enabled', False), 'autonomy.garden_wake_enabled'),
+        }
+        if raw_auto.get('max_input_tokens') is not None:
+            autonomy['max_input_tokens'] = positive_int(raw_auto['max_input_tokens'])
+        if raw_auto.get('max_tool_steps') is not None:
+            autonomy['max_tool_steps'] = step_limit(raw_auto['max_tool_steps'])
+
         glance = None
-        if glance_config:
-            enabled = glance_config.get('enabled', False)
-            minimum = positive_int(glance_config.get('min_interval_minutes', 15))
-            maximum = positive_int(glance_config.get('max_interval_minutes', 40))
-            idle_seconds = positive_int(glance_config.get('idle_seconds', 300))
-            max_steps = positive_int(glance_config.get('max_steps', 4))
-            glance_daily = price(glance_config.get('daily_budget_cny', '1'))
-            if type(enabled) is not bool or maximum < minimum:
+        if raw_glance := dict(cfg.get('glance') or {}):
+            minimum, maximum = positive_int(raw_glance.get('min_interval_minutes', 15)), positive_int(raw_glance.get('max_interval_minutes', 40))
+            if maximum < minimum:
                 raise ValueError('invalid glance configuration')
-            glance = {'enabled': enabled, 'min_interval_minutes': minimum,
-                      'max_interval_minutes': maximum, 'idle_seconds': idle_seconds,
-                      'max_steps': max_steps, 'daily_budget_cny': glance_daily}
+            glance = {'enabled': _bool(raw_glance.get('enabled', False), 'glance.enabled'),
+                      'min_interval_minutes': minimum, 'max_interval_minutes': maximum,
+                      'idle_seconds': positive_int(raw_glance.get('idle_seconds', 300)),
+                      'max_steps': positive_int(raw_glance.get('max_steps', 4)),
+                      'daily_budget_cny': price(raw_glance.get('daily_budget_cny', '1'))}
+
         voice = dict(cfg.get('voice') or {}) or None
-        if voice is not None and voice.get('provider') != 'minimax':
-            raise ValueError('unsupported voice provider')
+        if voice is not None:
+            if voice.get('provider') != 'minimax':
+                raise ValueError('unsupported voice provider')
+            for key in ('voice_id', 'model'):
+                if key in voice:
+                    if not isinstance(voice[key], str) or not voice[key].strip():
+                        raise ValueError(f'voice.{key} must be a non-empty string')
+                    voice[key] = voice[key].strip()
+
         memory = dict(cfg.get('memory') or {})
         memory.pop('mode', None)
         memory.pop('ombre_port', None)
-        profile = cfg.get('profile')
-        if profile is not None:
-            raw_profile = profile
-            profile_file = profile.get('file')
-            learned = profile.get('learned', False)
-            if type(learned) is not bool:
-                raise ValueError('profile.learned must be boolean')
-            allowed = ('.md', '.json') if learned else ('.md',)
-            if (not isinstance(profile_file, str) or Path(profile_file).name != profile_file
-                    or profile_file in ('', '.', '..') or not profile_file.endswith(allowed)):
-                raise ValueError('profile.file has an invalid name')
-            profile = {'file': profile_file}
-            if learned:
-                profile['learned'] = True
-                section_budgets = dict(SECTION_BUDGETS)
-                raw_budgets = raw_profile.get('section_budgets')
-                if isinstance(raw_budgets, dict):
-                    for sec in section_budgets:
-                        if sec in raw_budgets:
-                            section_budgets[sec] = positive_int(raw_budgets[sec])
-                for sec in section_budgets:
-                    key = f'{sec}_max_bytes'
-                    if key in raw_profile:
-                        section_budgets[sec] = positive_int(raw_profile[key])
-                profile['section_budgets'] = section_budgets
-                profile['max_bytes'] = sum(section_budgets.values())
-                raw_budget = raw_profile.get('evidence_budget_ms')
-                if raw_budget is not None:
-                    if type(raw_budget) is not int or not 100 <= raw_budget <= 10000:
-                        raise ValueError('profile.evidence_budget_ms must be an integer from 100 to 10000')
-                    profile['evidence_budget_ms'] = raw_budget
-                nested = raw_profile.get('relationship_base')
-                if isinstance(nested, dict):
-                    profile['relationship_base'] = relationship_settings(profile | {'relationship_base': nested})
-            else:
-                profile['max_bytes'] = positive_int(raw_profile.get('max_bytes', 3000))
-        user_persona = cfg.get('user_persona')
+
+        profile = None
+        if (raw_profile := cfg.get('profile')) is not None:
+            if not _bool(raw_profile.get('learned', True), 'profile.learned'):
+                raise UserError('旧版 Markdown 档案（profile.learned = false）已停用，磁盘原文件已保留；请迁移到习得档案并移除 learned = false。')
+            profile = {
+                'file': _plain_filename(raw_profile.get('file'), ('.md', '.json'), 'profile.file has an invalid name'),
+                'section_budgets': _resolve_section_budgets(raw_profile, strict=True),
+            }
+            if (raw_budget := raw_profile.get('evidence_budget_ms')) is not None:
+                if type(raw_budget) is not int or not 100 <= raw_budget <= 10000:
+                    raise ValueError('profile.evidence_budget_ms must be an integer from 100 to 10000')
+                profile['evidence_budget_ms'] = raw_budget
+            if isinstance(nested := raw_profile.get('relationship_base'), dict):
+                profile['relationship_base'] = relationship_settings(profile | {'relationship_base': nested})
+
+        user_persona = None
+        if (raw_user := cfg.get('user_persona')) is not None:
+            user_persona = {
+                'file': _plain_filename(raw_user.get('file'), ('.md',), 'user_persona.file must be a .md filename'),
+                'max_bytes': positive_int(raw_user.get('max_bytes', 4000)),
+            }
+
+        bg_path, vs_path = background_path(persona_path), voice_path(persona_path)
+        role_files = [('人设 (persona)', persona_path), ('背景资料 (background)', bg_path), ('说话样例 (voice_style)', vs_path)]
         if user_persona is not None:
-            user_file = user_persona.get('file')
-            if (not isinstance(user_file, str) or Path(user_file).name != user_file
-                    or user_file in ('', '.', '..') or not user_file.endswith('.md')):
-                raise ValueError('user_persona.file must be a .md filename')
-            user_persona = {'file': user_file,
-                            'max_bytes': positive_int(user_persona.get('max_bytes', 4000))}
-        web = cfg.get('web')
-        if web is not None:
-            enabled = web.get('enabled', False)
-            if type(enabled) is not bool:
-                raise ValueError('web.enabled must be boolean')
-            web = {'enabled': enabled}
-        context_cfg = dict(cfg.get('context') or {})
-        keep_checkpoint = context_cfg.get('work_checkpoint', True)
-        if type(keep_checkpoint) is not bool:
-            raise ValueError('context.work_checkpoint must be boolean')
-        return Character(character_id, str(cfg['name']), persona,
-                         positive_int(cfg.get('history_rounds', 20)),
-                         chat_output_limit, provider, provider_name,
-                         memory, tools, autonomy, voice, profile, web, windows_observation,
-                         windows_interaction, screen_pop, glance,
-                         persona_path=str(persona_path),
-                         background=str(background_path(persona_path)),
-                         voice_style=str(voice_path(persona_path)),
-                         models=models, model_revision=models.revision,
-                         context={'work_checkpoint': keep_checkpoint},
-                         user_persona=user_persona, root=str(root), user_name=str(cfg.get('user_name') or '用户'))
+            role_files.append(('关于你 (user_persona)', (persona_path.parent / user_persona['file']).resolve()))
+        seen = {}
+        for label, candidate in role_files:
+            if (key := path_key(candidate)) in seen:
+                raise UserError(f'角色配置路径冲突：{seen[key]} 与 {label} 不能指向同一个文件（{candidate.name}）。')
+            seen[key] = label
+
+        web = {'enabled': _enabled_table(cfg['web'], 'web')} if 'web' in cfg else None
+        keep_checkpoint = _bool(dict(cfg.get('context') or {}).get('work_checkpoint', True), 'context.work_checkpoint')
+        return Character(
+            character_id, str(cfg['name']), persona, positive_int(cfg.get('history_rounds', 20)),
+            chat_output_limit, provider, provider_name, memory, tools, autonomy, voice, profile, web,
+            windows_observation, windows_interaction, screen_pop, glance,
+            persona_path=str(persona_path), background=str(bg_path), voice_style=str(vs_path),
+            models=models, model_revision=models.revision, context={'work_checkpoint': keep_checkpoint},
+            user_persona=user_persona, root=str(root), user_name=str(cfg.get('user_name') or '用户'),
+            _persona_file_id=file_identity(persona_path.stat()),
+        )
     except UserError:
         raise
     except SettingsError as exc:

@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -30,6 +31,11 @@ DESKTOP_COMPONENT = "desktop-data"
 DESKTOP_FILES = ("desktop.json",) + tuple(
     "appearance-background" + extension for extension in (".png", ".jpg", ".jpeg", ".webp")
 )
+_AVATAR_FILE = re.compile(r"^avatar(?:-[a-z0-9][a-z0-9_-]*)?\.(?:png|jpg|jpeg|webp|gif)$")
+
+
+def _is_desktop_file(name):
+    return name in DESKTOP_FILES or bool(_AVATAR_FILE.fullmatch(name))
 BACKUP_DIR_KEY = "VEIL_BACKUP_DIR"
 _AUTO = object()
 MANIFEST_NAME = "manifest.json"
@@ -62,12 +68,16 @@ def default_desktop_dir():
 
 
 def _desktop_files(desktop_dir):
-    if desktop_dir is None:
+    if desktop_dir is None or not Path(desktop_dir).is_dir():
         return []
-    path = Path(desktop_dir) / 'desktop.json'
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise BackupError('桌面端设置不是普通文件，已停止：desktop.json')
-    return [path.name] if path.is_file() else []
+    names = []
+    for item in sorted(Path(desktop_dir).iterdir(), key=lambda p: p.name):
+        if not (item.name == 'desktop.json' or _AVATAR_FILE.fullmatch(item.name)):
+            continue
+        if item.is_symlink() or not item.is_file():
+            raise BackupError(f'桌面端设置不是普通文件，已停止：{item.name}')
+        names.append(item.name)
+    return names
 
 
 def _desktop_app_running():
@@ -409,7 +419,7 @@ def verify_backup(backup):
     desktop_paths = {path for path in expected_files if path.startswith(desktop_root + "/")}
     if has_desktop != (desktop_root in expected_dirs) or (desktop_paths and not has_desktop):
         raise BackupError("备份清单中的桌面端数据登记不一致。")
-    if any(PurePosixPath(path).name not in DESKTOP_FILES or len(PurePosixPath(path).parts) != 3
+    if any(not _is_desktop_file(PurePosixPath(path).name) or len(PurePosixPath(path).parts) != 3
            for path in desktop_paths):
         raise BackupError("备份清单含未登记的桌面端文件。")
 
@@ -535,7 +545,7 @@ def _restore_desktop(backup, names, live_dir, side_parent, running, notice):
         reason = "无法确定桌面端数据位置"
     elif running():
         reason = "VEIL 桌面版正在运行"
-    elif any((Path(live_dir) / name).exists() or (Path(live_dir) / name).is_symlink() for name in DESKTOP_FILES):
+    elif any((Path(live_dir) / name).exists() or (Path(live_dir) / name).is_symlink() for name in set(DESKTOP_FILES) | set(names)):
         reason = "当前桌面端已有设置文件"
     use_live = reason is None
     destination = Path(live_dir) if use_live else side_parent / f"restored-desktop-data-{utc_stamp()}"

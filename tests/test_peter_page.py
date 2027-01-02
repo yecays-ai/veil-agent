@@ -10,30 +10,11 @@ from unittest.mock import Mock
 
 import test_mobile_lan as phone_test
 
-from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
+from tests.chat_fixture import write_character
+from veil.core.veil_agent import Budget, Chat, Store, UserError
 from veil.persona import persona_versions
 from veil.server.mobile_gateway import create_server
 from veil.server.web_agent import Hub, create_local_server
-
-CONFIG = '''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[profile]
-file = "learned-context.json"
-learned = true
-max_bytes = 4000
-[user_persona]
-file = "lan.md"
-max_bytes = 4000
-'''
 
 
 class PeterPageTests(unittest.TestCase):
@@ -41,12 +22,10 @@ class PeterPageTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
         (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Old persona', encoding='utf-8')
         (self.root / 'persona' / 'lan.md').write_text('Lan is a designer.', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(CONFIG, encoding='utf-8')
-        cfg = load_character(self.root, 'test')
+        cfg = write_character(self.root, persona='Old persona',
+                              config='[profile]\nfile = "learned-context.json"\nlearned = true\nmax_bytes = 4000\n[user_persona]\nfile = "lan.md"\nmax_bytes = 4000\n')
         store = Store(self.root / 'data')
         (self.root / 'data' / 'test').mkdir(parents=True, exist_ok=True)
         chat = Chat(cfg, store, Budget(store), Mock(return_value=('ok', 1, 1, 0)), output=lambda _: None)
@@ -91,9 +70,7 @@ class PeterPageTests(unittest.TestCase):
                 page = json.loads(raw)
                 self.assertEqual(page['persona']['text'], 'Edited on phone')
                 self.assertNotIn('learned', page)
-                status, _, legacy = request(phone, '/api/peter-page', {'action': 'load'})
-                self.assertEqual(status, 200)
-                self.assertEqual(json.loads(legacy)['persona']['text'], 'Edited on phone')
+                self.assertEqual(request(phone, '/api/peter-page', {'action': 'load'})[0], 404)
                 status, _, raw = request(phone, path, {'action': 'save_user_persona', 'text': 'New user note'})
                 self.assertEqual(status, 200)
                 original = json.loads(raw)['user_persona']['versions'][0]['name']
@@ -110,6 +87,7 @@ class PeterPageTests(unittest.TestCase):
                 })
                 self.assertEqual(status, 200)
                 self.assertEqual(self.hub.chat.cfg.persona, 'Old persona')
+
                 for invalid in ({'action': 'save_response_directive', 'text': 42},
                                 {'action': 'save_response_directive', 'text': 'x' * (persona_versions.DIRECTIVE_BYTES + 1)},
                                 {'action': 'save_response_directive', 'text': 'x', 'role': 'other'}):
@@ -263,3 +241,26 @@ class PeterPageTests(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertIn('过大', json.loads(body)['error'])
         self.assertEqual(self.hub.chat.cfg.persona, 'Old persona')
+
+    def test_stale_page_edits_and_restores_return_409_and_external_persona_edit_syncs(self):
+        request = phone_test.MobileLanTest().request
+        with phone_test.serve(create_local_server(self.hub, phone_test.LOCAL_KEY, 0)) as desktop:
+            path = '/api/character-page'
+            # Stale persona edit returns 409 and preserves newer text.
+            self.assertEqual(request(desktop, path, {'action': 'save_persona', 'text': 'NEW_PERSONA', 'previous_text': 'Old persona'}, key=phone_test.LOCAL_KEY)[0], 200)
+            self.assertEqual(request(desktop, path, {'action': 'save_persona', 'text': 'STALE_PERSONA', 'previous_text': 'Old persona'}, key=phone_test.LOCAL_KEY)[0], 409)
+            self.assertEqual(self.hub.chat.cfg.persona, 'NEW_PERSONA')
+            # Stale background and user_persona edits return 409.
+            self.assertEqual(request(desktop, path, {'action': 'save_background', 'text': 'BG_NEW', 'previous_text': ''}, key=phone_test.LOCAL_KEY)[0], 200)
+            self.assertEqual(request(desktop, path, {'action': 'save_background', 'text': 'BG_STALE', 'previous_text': ''}, key=phone_test.LOCAL_KEY)[0], 409)
+            self.assertEqual(request(desktop, path, {'action': 'save_user_persona', 'text': 'U_NEW', 'previous_text': 'Lan is a designer.'}, key=phone_test.LOCAL_KEY)[0], 200)
+            self.assertEqual(request(desktop, path, {'action': 'save_user_persona', 'text': 'U_STALE', 'previous_text': 'Lan is a designer.'}, key=phone_test.LOCAL_KEY)[0], 409)
+            # Stale restore returns 409.
+            page = persona_versions.peter_page(self.hub.chat)
+            ver = page['persona']['versions'][0]['name']
+            self.assertEqual(request(desktop, path, {'action': 'restore', 'section': 'persona', 'version': ver, 'previous_text': 'Old persona'}, key=phone_test.LOCAL_KEY)[0], 409)
+            # External disk edit to persona is reflected immediately on page load and next request.
+            (self.root / 'persona' / 'test.md').write_text('EXTERNAL_DISK_EDIT', encoding='utf-8')
+            self.assertEqual(persona_versions.peter_page(self.hub.chat)['persona']['text'], 'EXTERNAL_DISK_EDIT')
+            self.hub.chat.send('Check live persona')
+            self.assertEqual(self.hub.chat.model.call_args.args[0][0]['content'], 'EXTERNAL_DISK_EDIT')

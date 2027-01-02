@@ -33,7 +33,7 @@ GET = STRICT_QUERIES | {
     '/api/health', '/api/events', '/api/stickers', '/api/config/overview',
     '/api/chat/search', '/api/chat/together',
     '/api/attachment-text',
-    '/api/life', '/api/wallet', '/api/bookkeeping', '/api/pending-approvals', '/api/character-page', '/api/peter-page',
+    '/api/life', '/api/wallet', '/api/bookkeeping', '/api/pending-approvals', '/api/character-page',
     '/api/memory/library', '/api/memory/events', '/api/memory/event',
     '/api/brain/overview', '/api/brain/growth', '/api/brain/day-changes', '/api/brain/growth-report',
     '/api/brain/recall-turns', '/api/brain/recall-report',
@@ -43,7 +43,7 @@ GET = STRICT_QUERIES | {
     '/api/diagnostics/trace', '/api/diagnostics/report',
 }
 PAGE_WRITES = {
-    '/api/character-page', '/api/peter-page', '/api/instructions',
+    '/api/character-page', '/api/instructions',
     '/api/memory/edit', '/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
     '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
     '/api/memory/event/split', '/api/memory/event/move',
@@ -273,7 +273,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
         if query:
             raise ValueError('invalid request')
         payload = self._json_object(body)
-        if path in ('/api/character-page', '/api/peter-page'):
+        if path == '/api/character-page':
             action = payload.get('action')
             if not isinstance(action, str) or action not in PROFILE_ACTIONS:
                 raise ValueError('This profile action is desktop-only')

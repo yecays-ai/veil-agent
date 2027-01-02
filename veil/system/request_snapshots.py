@@ -97,6 +97,7 @@ def _tools(schemas):
     """The tool definitions as sent, with a size ceiling. Returns (tools, complete)."""
     from veil import prompts
     tools = []
+    store = prompts.store()
     overrides = prompts.tool_overrides()
     for schema in schemas or []:
         function = schema.get('function') if isinstance(schema, dict) else None
@@ -105,7 +106,7 @@ def _tools(schemas):
         name = function.get('name')
         entry_id = prompts.registry.TEXT_TOOL_IDS.get(name)
         source = _source(entry_id) if entry_id else {
-            'source': 'persona/instructions/tool.' + str(name) + '.md' if name in overrides else '工具定义 · 代码默认',
+            'source': store.tool_source_label(str(name)) if name in overrides else '工具定义 · 代码默认',
             'instruction_id': 'tool.' + str(name), 'overridden': name in overrides}
         tools.append({'name': name, 'description': function.get('description'),
                       'parameters': function.get('parameters'), **source})
@@ -134,7 +135,7 @@ def _source(label):
         return {'source': data_sources[label], 'instruction_id': None}
     if entry := prompts.registry.BY_ID.get(label):
         overridden = prompts.store().overridden(entry.id)
-        return {'source': ('persona/instructions/' if overridden else 'veil/prompts/defaults/') + entry.id + '.md',
+        return {'source': prompts.store().source_label(entry.id),
                 'overridden': overridden, 'instruction_id': entry.id if entry.editable else None}
     return {'source': '程序生成 · ' + title_of(label), 'instruction_id': None}
 

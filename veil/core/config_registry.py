@@ -59,16 +59,19 @@ def config_overview(chat):
     if getattr(cfg, 'memory', None) is not None:
         memory = getattr(chat, 'memory', None)
         retrieval = load_settings(cfg.memory.get('retrieval'))
-        recall = recall_settings(cfg.memory)
-        effective = memory.effective_recall_settings() if memory else {}
-        for group, key, label, defaults, live in (
-            ('retrieval', 'stopwords_enabled', '检索中文停用词过滤（候选开关）', retrieval, getattr(memory, 'retrieval_settings', {})),
-            ('retrieval', 'candidate_k', '混合检索候选数 K', retrieval, getattr(memory, 'retrieval_settings', {})),
-            ('recall', 'association_enabled', '自然联想总开关', recall, effective),
-        ):
-            raw = cfg.memory.get(group)
-            entries.append(_entry(f'memory.{group}.{key}', label, defaults[key], live.get(key),
-                                  saved=isinstance(raw, dict) and key in raw, timing='next_request'))
+        raw_ret = cfg.memory.get('retrieval')
+        live_ret = getattr(memory, 'retrieval_settings', {})
+        for key, label in (('stopwords_enabled', '检索中文停用词过滤（候选开关）'), ('candidate_k', '混合检索候选数 K')):
+            entries.append(_entry(f'memory.retrieval.{key}', label, retrieval[key], live_ret.get(key),
+                                  saved=isinstance(raw_ret, dict) and key in raw_ret, timing='next_request'))
+        raw_recall = cfg.memory.get('recall')
+        assoc = memory.association_status() if hasattr(memory, 'association_status') else None
+        persisted = bool(assoc and getattr(memory, 'store', None) and (memory.store.root / assoc['persistence_path']).is_file())
+        configured = assoc['enabled'] if assoc else recall_settings(cfg.memory)['association_enabled']
+        effective = (assoc['effective_mode'] != 'disabled') if assoc else None
+        entries.append(_entry('memory.recall.association_enabled', '自然联想总开关', configured, effective,
+                              saved=persisted or (isinstance(raw_recall, dict) and 'association_enabled' in raw_recall),
+                              timing='next_request'))
     if getattr(chat, 'consolidation', None):
         saved = load_persisted(chat.store, cfg.id)
         for key, label in (('enabled', '后台认知巩固开关（默认关闭）'), ('interval_hours', '认知巩固执行间隔（小时）')):

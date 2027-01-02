@@ -537,12 +537,15 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
             backup_restore.verify_backup(backup)
 
     def test_restore_writes_desktop_data_only_to_an_empty_idle_location(self):
-        backup, _ = backup_restore.create_backup(self.source, self.backups, desktop_dir=self._desktop())
+        desktop = self._desktop()
+        (desktop / "avatar-iris.png").write_bytes(b"\x89PNG\r\n\x1a\navatar")
+        backup, _ = backup_restore.create_backup(self.source, self.backups, desktop_dir=desktop)
         fresh = self.base / "fresh-appdata"
         messages = []
         backup_restore.restore_backup(backup, self.target, desktop_dir=fresh,
                                       desktop_running=lambda: False, notice=messages.append)
         self.assertEqual(json.loads((fresh / "desktop.json").read_text())["visualTheme"], "rose")
+        self.assertEqual((fresh / "avatar-iris.png").read_bytes(), b"\x89PNG\r\n\x1a\navatar")
         self.assertIn(str(fresh), messages[-1])
 
     def test_restore_never_overwrites_a_running_or_existing_desktop_config(self):

@@ -25,7 +25,6 @@ from veil.core.veil_agent import Chat, Store, make_model
 from veil.server.web_agent import Hub
 
 CHAR_TOML = """
-id = "probe"
 name = "Probe"
 persona = "persona/probe.md"
 provider = "alpha"
@@ -52,7 +51,6 @@ cached_input_cny_per_million = "0.5"
 output_cny_per_million = "2"
 
 [autonomy]
-enabled = true
 interval_minutes = 60
 daily_budget_cny = "2"
 daily_max_runs = 4

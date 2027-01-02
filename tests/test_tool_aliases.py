@@ -15,17 +15,18 @@ class ToolNameTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        from veil.prompts.tools import ToolText
+        from veil import prompts
+        from veil.prompts.store import PromptStore
 
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / 'tool.beg_lan.md').write_text('Owner instructions', encoding='utf-8')
-            text = ToolText(root)
-            self.assertEqual(text.all()['request_approval'], 'Owner instructions')
-            text.save('request_approval', 'Updated instructions')
-            self.assertEqual(text.all()['request_approval'], 'Updated instructions')
-            text.reset('request_approval')
-            self.assertNotIn('request_approval', text.all())
+            text = PromptStore(prompts.DEFAULTS, root)
+            self.assertEqual(text.tool_overrides()['request_approval'], 'Owner instructions')
+            text.save_tool('request_approval', 'Updated instructions')
+            self.assertEqual(text.tool_overrides()['request_approval'], 'Updated instructions')
+            text.reset_tool('request_approval')
+            self.assertNotIn('request_approval', text.tool_overrides())
 
     def test_capability_history_uses_my_log_in_model_requests_and_historical_receipts(self):
         import tempfile
@@ -40,8 +41,9 @@ class ToolNameTests(unittest.TestCase):
             tool_response,
             write_character,
         )
+        from veil import prompts
         from veil.core.capability_state import record_capability_change
-        from veil.prompts.tools import ToolText
+        from veil.prompts.store import PromptStore
         from veil.tools.recorded_tools import recorded_target
         from veil.tools.tools_agent import FilesystemTools, open_tool_services
 
@@ -52,10 +54,10 @@ class ToolNameTests(unittest.TestCase):
             store = Store(root / 'data')
             directory, *_ = open_tool_services(stack, FilesystemTools(root, cfg, store), None, None, None)
             record_capability_change(store.root / 'test/capabilities.json', 'Fictional preview enabled.')
-            overrides = ToolText(root / 'overrides')
+            overrides = PromptStore(prompts.DEFAULTS, root / 'overrides')
             retired = {'patch_notes', 'capability_history'}
             for name in retired:
-                overrides.save(name, 'Retired capability-only description.')
+                overrides.save_tool(name, 'Retired capability-only description.')
             model, sent = _model_script(
                 tool_response([_call('patch_notes', {}, 'retired'),
                                _call('my_log', {'view': 'capabilities'}, 'current')]),
@@ -63,7 +65,7 @@ class ToolNameTests(unittest.TestCase):
             )
             chat = Chat(cfg, store, Budget(store), model, tools=directory, output=lambda *_: None)
             stack.callback(chat.mcp_services.close)
-            with patch('veil.chat.tool_schemas.prompts.tool_overrides', side_effect=overrides.all):
+            with patch('veil.chat.tool_schemas.prompts.tool_overrides', side_effect=lambda *_a, **_k: overrides.tool_overrides()):
                 self.assertEqual(chat.send('What changed in your capabilities?'), 'Done.')
             for _, offered in sent:
                 functions = {tool['function']['name']: tool['function'] for tool in offered}

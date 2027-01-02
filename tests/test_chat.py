@@ -386,7 +386,9 @@ class ChatTests(unittest.TestCase):
         with patch.object(prompts, 'text', side_effect=lambda key: 'off' if key == 'memory.heart' else base_text(key)):
             chat.send('Read a saved idea.')
         first, last = captured
-        self.assertTrue(any(idea in str(message.get('content', '')) for message in first))
+        idea_msgs = [str(m.get('content', '')) for m in first if idea in str(m.get('content', ''))]
+        self.assertTrue(idea_msgs)
+        self.assertFalse(any(m.startswith('Where I left off emotionally:') for m in idea_msgs))
         self.assertTrue(any(message['role'] == 'tool' and idea in message['content'] for message in last))
         from veil.system import request_snapshots
         record = request_snapshots.recent(self.store.root, cfg.id)[0]
@@ -761,7 +763,10 @@ class ChatTests(unittest.TestCase):
             self.chat.send('before edit')
             first = request_snapshots.recent(self.store.root, 'test')[0]['request_id']
             old = request_snapshots.for_request(self.store.root, 'test', first)['steps'][-1]
-            prompts.store().save('system.facts', 'Fictional edited system instruction.')
+            prompts.store().save(
+                'system.facts',
+                'Fictional edited system instruction. {name} ({provider}/{model}, {rounds}). {memory}{tools}{voice}',
+            )
             self.chat.send('after edit')
             latest = request_snapshots.recent(self.store.root, 'test')[0]['request_id']
             record = request_snapshots.for_request(self.store.root, 'test', latest)['steps'][-1]

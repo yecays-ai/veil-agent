@@ -258,7 +258,7 @@ class CognitiveConsolidator:
         head = []
         if persona := getattr(self.cfg, 'persona', None):
             head.append({'role': 'system', 'content': persona})
-        head.append({'role': 'system', 'content': identity_text(prompts.text(PROMPT_ID), self.cfg)})
+        head.append({'role': 'system', 'content': identity_text(prompts.text(PROMPT_ID, self.chat), self.cfg)})
         previous = next((r['note'] for r in self.recent_runs() if r.get('status') == 'completed' and r.get('note')), '')
         payload = {'as_of': self._now(), 'last_success_at': materials['last_success_at'],
                    'last_review': previous, **materials['counts']}

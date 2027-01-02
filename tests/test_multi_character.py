@@ -193,3 +193,28 @@ class MultiCharacterTests(unittest.TestCase):
                 self.assertIn(f'{cfg.id}-recall', response.text)
                 self.assertNotIn(f'{other.id}-recall', response.text)
                 self.assertIn('retrieval', response.text)
+
+    def test_same_role_file_collision_and_retired_markdown_profile_rejected(self):
+        from veil.core.agent_types import UserError
+
+        base_toml = (self.root / 'characters/ghost/character.toml').read_text(encoding='utf-8')
+        # P0: same role persona and user_persona pointing to the same file must be rejected.
+        (self.root / 'characters/ghost/character.toml').write_text(
+            base_toml + '\n[user_persona]\nfile = "ghost.md"\n', encoding='utf-8')
+        with self.assertRaisesRegex(UserError, '路径冲突'):
+            load_character(self.root, 'ghost')
+        # P1: retired profile.learned = false must be rejected without touching existing .md file.
+        legacy_md = self.root / 'data/ghost/legacy.md'
+        legacy_md.parent.mkdir(parents=True, exist_ok=True)
+        legacy_md.write_text('Keep untouched', encoding='utf-8')
+        (self.root / 'characters/ghost/character.toml').write_text(
+            base_toml + '\n[profile]\nfile = "legacy.md"\nlearned = false\n', encoding='utf-8')
+        with self.assertRaisesRegex(UserError, 'learned = false'):
+            load_character(self.root, 'ghost')
+        self.assertEqual(legacy_md.read_text(encoding='utf-8'), 'Keep untouched')
+        # Intentional cross-role sharing of persona file remains allowed.
+        (self.root / 'characters/ghost/character.toml').write_text(base_toml, encoding='utf-8')
+        (self.root / 'characters/twin').mkdir()
+        (self.root / 'characters/twin/character.toml').write_text(
+            base_toml.replace('"Ghost"', '"Twin"'), encoding='utf-8')
+        self.assertEqual(load_character(self.root, 'twin').persona, load_character(self.root, 'ghost').persona)

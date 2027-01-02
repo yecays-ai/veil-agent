@@ -58,7 +58,7 @@ class FakeDesktop(BaseHTTPRequestHandler):
             value = {'items': ['m1']} if self.path == '/api/message/action' else {'ok': True}
             if self.path.startswith('/api/events?'):
                 value = {'events': [], 'started_at': 1, 'ready': True, 'busy': False}
-            if self.path == '/api/peter-page':
+            if self.path == '/api/character-page':
                 if raw:
                     self.server.persona = json.loads(raw)['text']
                 value = {'persona': {'text': self.server.persona}}
@@ -786,7 +786,7 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, '/api/life?month=2026-01&extra=x')[0], 400)
 
     def test_phone_pages_work_with_same_persona_and_no_host_control(self):
-        reads = ('/api/peter-page?view=cognition', '/api/instructions', '/api/diagnostics/overview',
+        reads = ('/api/character-page?view=cognition', '/api/instructions', '/api/diagnostics/overview',
                  '/api/brain/overview', '/api/brain/recall-turns?page=1',
                  '/api/brain/health', '/api/budget/summary',
                  '/api/memory/library?q=fixture', '/api/memory/events', '/api/memory/event?id=one',
@@ -834,7 +834,7 @@ class MobileLanTest(TestCase):
             self.assertEqual(calls[-1], ('POST', '/api/models', {'endpoints': []}))
             self.assertEqual(self.request(port, '/api/models/fetch', {'endpoint_id': 'e1'})[0], 200)
             self.assertEqual(calls[-1], ('POST', '/api/models/fetch', {'endpoint_id': 'e1'}))
-            path = '/api/peter-page'
+            path = '/api/character-page'
             self.assertEqual(self.request(port, path, key=None)[0], 403)
             self.assertEqual(json.loads(self.request(port, path)[2])['persona']['text'],
                              'Existing desktop persona')

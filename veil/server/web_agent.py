@@ -894,6 +894,8 @@ def main(argv=None):
             failed = False
             try:
                 with connect(approval=hub.approval, output=hub.output) as chat:
+                    from veil import prompts
+                    prompts.set_default_store(chat.prompts)
                     hub.memory_tools = chat.memory_tools
                     serve_chat(chat, hub, acceptance=args.acceptance)
             except UserError as exc:
@@ -901,6 +903,8 @@ def main(argv=None):
                 save_startup_error(error_path, str(exc))
                 failed = True
             finally:
+                from veil import prompts
+                prompts.set_default_store(None)
                 if hub.chat is not None:
                     hub.chat.mcp_services.close()
                 hub.stop()

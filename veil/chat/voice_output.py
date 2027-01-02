@@ -43,11 +43,16 @@ class VoiceError(Exception):
         self.user_message, self.outcome_unknown = user_message, outcome_unknown
 
 
-def load_voice_config(root):
+def load_voice_config(root, *, voice_id=None, model=None, allow_env_voice_id=True):
     from dotenv import dotenv_values
     values = dotenv_values(env_file(root), interpolate=False, encoding='utf-8-sig')
-    req = {k: str(values.get(k) or '').strip() for k in ('MINIMAX_API_KEY', 'MINIMAX_VOICE_ID', 'MINIMAX_MODEL', 'MINIMAX_REGION')}
-    if not all(req.values()) or req['MINIMAX_REGION'].lower() not in REGION_HOSTS:
+    api_key = str(values.get('MINIMAX_API_KEY') or '').strip()
+    region = str(values.get('MINIMAX_REGION') or '').strip().lower()
+    chosen_voice = (str(voice_id).strip() if isinstance(voice_id, str) else '') or (
+        str(values.get('MINIMAX_VOICE_ID') or '').strip() if allow_env_voice_id else ''
+    )
+    chosen_model = (str(model).strip() if isinstance(model, str) else '') or str(values.get('MINIMAX_MODEL') or '').strip()
+    if not all((api_key, chosen_voice, chosen_model)) or region not in REGION_HOSTS:
         return None
     try:
         rate = Decimal(str(values.get('MINIMAX_CNY_PER_10K_CHARS') or '3.5').strip())
@@ -55,7 +60,7 @@ def load_voice_config(root):
             return None
     except Exception:
         return None
-    return VoiceConfig(req['MINIMAX_API_KEY'], req['MINIMAX_VOICE_ID'], req['MINIMAX_MODEL'], req['MINIMAX_REGION'].lower(), rate)
+    return VoiceConfig(api_key, chosen_voice, chosen_model, region, rate)
 
 
 def billed_characters(text):
@@ -78,8 +83,10 @@ def _read_bounded(response):
 
 
 class MiniMaxVoice:
-    def __init__(self, config, store, budget, character, *, opener=DEFAULT_OPEN, root=None):
+    def __init__(self, config, store, budget, character, *, opener=DEFAULT_OPEN, root=None,
+                 voice_id=None, model=None, allow_env_voice_id=True):
         self.root, self.config, self.store, self.budget, self.character, self.opener = root, config, store, budget, character, opener
+        self.voice_id, self.model, self.allow_env_voice_id = voice_id, model, allow_env_voice_id
         self.media_root = store.root / character / 'media'
 
     def _request(self, text, cfg):
@@ -118,7 +125,9 @@ class MiniMaxVoice:
 
     def synthesize(self, text):
         chars = billed_characters(text)
-        cfg = load_voice_config(self.root) if self.root is not None else self.config
+        cfg = (load_voice_config(self.root, voice_id=self.voice_id, model=self.model,
+                                 allow_env_voice_id=self.allow_env_voice_id)
+               if self.root is not None else self.config)
         if cfg is None:
             raise VoiceError('MiniMax 配置不完整，未发送。')
         amount = Decimal(chars) * cfg.cny_per_10k_chars / Decimal(10_000)

@@ -276,7 +276,8 @@ DREAM_TOOLS = frozenset({
 def tool_schemas(chat, *, full=False, remaining=float('inf')):
     from veil.tools.tool_groups import grouped_schemas, offer_groups
 
-    schemas = _render_schemas(chat, _available_schemas(chat, full))
+    with prompts.scoped(chat):
+        schemas = _render_schemas(chat, _available_schemas(chat, full))
     if full:
         return schemas
     if chat.turn.dream:
@@ -294,7 +295,7 @@ def tool_schemas(chat, *, full=False, remaining=float('inf')):
 
 
 def _render_schemas(chat, schemas):
-    if overrides := prompts.tool_overrides():
+    if overrides := prompts.tool_overrides(chat):
         for i, s in enumerate(schemas):
             fn = s.get('function') or {}
             if isinstance(n := fn.get('name'), str) and n not in prompts.registry.TEXT_TOOL_IDS and n in overrides:
@@ -305,7 +306,8 @@ def _render_schemas(chat, schemas):
 def expand_capability(chat, arguments):
     from veil.tools.tool_groups import grouped_schemas, open_groups
 
-    schemas = _render_schemas(chat, _available_schemas(chat, False))
+    with prompts.scoped(chat):
+        schemas = _render_schemas(chat, _available_schemas(chat, False))
     groups, directories = grouped_schemas(schemas, chat.tool_groups, chat.mcp_services, autonomy=chat.turn.autonomy)
     args = decode_tool_arguments(arguments)
     text, state = open_groups(args, groups, directories, chat.turn.expanded_groups)

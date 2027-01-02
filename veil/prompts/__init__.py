@@ -1,4 +1,6 @@
-"""Load per-role instruction overrides ahead of repository defaults."""
+"""Load per-role instruction and tool description overrides ahead of repository defaults."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import re
 from pathlib import Path
 
@@ -6,37 +8,60 @@ from veil.paths import PROJECT_ROOT as ROOT
 
 from . import registry
 from .store import PromptStore
-from .tools import ToolText
 
 DEFAULTS = Path(__file__).with_name('defaults')
 OVERRIDES = ROOT / 'persona' / 'instructions'
 
-_store = None
-_tools = None
+_store = None  # Explicit global override (used by isolated unit tests).
+_default_store = None  # Process default bound by web_agent startup.
+_fallback_store = None
+_active_store = ContextVar('veil_prompt_store', default=None)
 
 
-def store():
-    global _store
-    if _store is None:
-        _store = PromptStore(DEFAULTS, OVERRIDES)
-    return _store
+def for_role(data_root, role_id, config_root=None):
+    """Per-role override store; only legacy peter reads persona/instructions fallback."""
+    legacy = (Path(config_root) / 'persona' / 'instructions') if (role_id == 'peter' and config_root is not None) else None
+    return PromptStore(DEFAULTS, Path(data_root) / role_id / 'instructions',
+                       legacy_dir=legacy, source_prefix=f'data/{role_id}/instructions/')
 
 
-def tools():
-    """Per-tool description overrides; a new tool needs no registration."""
-    global _tools
-    if _tools is None:
-        _tools = ToolText(OVERRIDES)
-    return _tools
+def set_default_store(prompt_store):
+    global _default_store
+    _default_store = prompt_store
 
 
-def tool_overrides():
-    return tools().all()
+def store(chat=None):
+    global _fallback_store
+    if _store is not None:
+        return _store
+    if chat is not None and (bound := getattr(chat, 'prompts', None)) is not None:
+        return bound
+    if (active := _active_store.get()) is not None:
+        return active
+    if _default_store is not None:
+        return _default_store
+    if _fallback_store is None:
+        _fallback_store = PromptStore(DEFAULTS, OVERRIDES)
+    return _fallback_store
 
 
-def text(entry_id):
-    """The text for one registered entry: Lan's edit if she saved one, otherwise the default."""
-    return store().text(entry_id)
+@contextmanager
+def scoped(chat_or_store):
+    target = chat_or_store if isinstance(chat_or_store, PromptStore) else store(chat_or_store)
+    token = _active_store.set(target)
+    try:
+        yield target
+    finally:
+        _active_store.reset(token)
+
+
+def tool_overrides(chat=None):
+    return store(chat).tool_overrides()
+
+
+def text(entry_id, chat=None):
+    """The text for one registered entry: role edit if saved, otherwise the default."""
+    return store(chat).text(entry_id)
 
 
 PLACEHOLDER = re.compile(r'\{([a-z_]+)\}')

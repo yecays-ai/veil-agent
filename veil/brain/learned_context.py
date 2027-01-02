@@ -51,15 +51,19 @@ def _now():
     return datetime.now().astimezone().isoformat(timespec='microseconds')
 
 
-def _resolve_section_budgets(settings):
+def _resolve_section_budgets(settings, *, strict=False):
     budgets = dict(SECTION_BUDGETS)
     if not isinstance(settings, dict):
         return budgets
     raw = settings.get('section_budgets') if isinstance(settings.get('section_budgets'), dict) else {}
     for sec in ALL_SECTIONS:
         for val in (raw.get(sec), settings.get(f'{sec}_max_bytes')):
+            if val is None:
+                continue
             if type(val) is int and val > 0:
                 budgets[sec] = val
+            elif strict:
+                raise ValueError('positive integer required')
     return budgets
 
 
@@ -265,7 +269,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     ongoing.append(f'- [{item["status"]} {item["id"]}] {item["text"].strip()}')
         lines = [prompts.text('memory.ongoing.header'), *ongoing] if ongoing else []
         if done:
-            lines.append(prompts.text('memory.ongoing.done').format(count=done))
+            lines.append(prompts.fill(prompts.text('memory.ongoing.done'), {'count': done}))
         projection['ongoing'] = '\n'.join(lines) or None
         return projection
 

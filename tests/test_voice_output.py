@@ -69,6 +69,17 @@ class VoiceOutputTests(unittest.TestCase):
         self.assertIsNone(make_voice(self.root, self.cfg, self.store, self.budget))
         self.cfg.voice = {'provider': 'minimax'}
         self.assertIsInstance(make_voice(self.root, self.cfg, self.store, self.budget), MiniMaxVoice)
+        noel = Character('noel', 'Noel', 'fictional persona', 20, 50, self.cfg.provider, 'fake', voice={'provider': 'minimax'})
+        self.assertIsNone(make_voice(self.root, noel, self.store, self.budget))
+        noel.voice = {'provider': 'minimax', 'voice_id': 'noel-voice'}
+        noel_voice = make_voice(self.root, noel, self.store, self.budget)
+        self.assertIsInstance(noel_voice, MiniMaxVoice)
+        self.assertEqual(noel_voice.config.voice_id, 'noel-voice')
+        captured = {}
+        payload = json.dumps({'base_resp': {'status_code': 0}, 'data': {'audio': b'ID3abc'.hex()}}).encode()
+        noel_voice.opener = lambda req, timeout: (captured.update(json.loads(req.data)), FakeResponse(payload))[1]
+        noel_voice.synthesize('hello')
+        self.assertEqual(captured['voice_setting']['voice_id'], 'noel-voice')
 
     def test_billing_counts_cjk_as_two_and_saves_relative_mp3_path(self):
         audio = b'ID3fictional-mp3'

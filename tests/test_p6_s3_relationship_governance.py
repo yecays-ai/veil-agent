@@ -118,7 +118,8 @@ class ProfileBudgetTests(ProfileFixture):
     def test_load_character_ignores_legacy_max_bytes_cap(self):
         cfg = _load_profile(self.root, 'max_bytes = 0\nevidence_budget_ms = 2500\n')
         self.assertEqual(cfg.profile['section_budgets'], SECTION_BUDGETS)
-        self.assertEqual(cfg.profile['max_bytes'], 8400)
+        self.assertNotIn('learned', cfg.profile)
+        self.assertNotIn('max_bytes', cfg.profile)
         self.assertEqual(cfg.profile['evidence_budget_ms'], 2500)
 
 class CapacityAndPresentationBudgetTests(ProfileFixture):

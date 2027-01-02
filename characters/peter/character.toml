@@ -68,7 +68,6 @@ persistent_append_file = "growth-journal.md"
 lab = "lab"
 lab_max_write_bytes = 200000
 enabled = true
-folder = "data/peter/workspace"
 max_steps = 0 # Auto: finish by progress, budget, or stop.
 # Peter opens these groups through expand_capability; tool_groups.py defines always-offered tools.
 # Public web tools open together through the web group.
