@@ -60,9 +60,17 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
     });
   const saveVoice = (body: { enabled?: boolean; text?: string; previous_text?: string }) =>
     run(async () => {
-      const result = await api<{ voice_style: Voice }>("/api/voice-style", body);
-      setData((old) => old && { ...old, voice_style: result.voice_style });
-      if (body.text !== undefined) setDraft(null);
+      try {
+        const result = await api<{ voice_style: Voice }>("/api/voice-style", body);
+        setData((old) => old && { ...old, voice_style: result.voice_style });
+        if (body.text !== undefined) setDraft(null);
+      } catch (e) {
+        if ((e as { status?: number }).status === 409) {
+          const latest = await read().catch(() => undefined);
+          if (latest) setData(latest);
+        }
+        throw e;
+      }
     });
   const closeCheckpoint = () =>
     run(async () => {

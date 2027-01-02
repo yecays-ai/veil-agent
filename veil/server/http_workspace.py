@@ -107,10 +107,12 @@ class WorkspaceRoutes:
         else:
             try:
                 if text is not None:
-                    voice_style.save(text, previous_text=body.get('previous_text') if 'previous_text' in body else None)
+                    kwargs = {'previous_text': body['previous_text']} if 'previous_text' in body else {}
+                    status = voice_style.save(text, with_text=True, **kwargs)
                 else:
                     voice_style.set_enabled(enabled)
-                return http_response(200, {'ok': True, 'voice_style': voice_style.status(with_text=True)})
+                    status = voice_style.status(with_text=True)
+                return http_response(200, {'ok': True, 'voice_style': status})
             except UserError as exc:
                 return http_response(409 if '覆盖' in str(exc) else 400, {'error': str(exc)})
             except OSError as exc:

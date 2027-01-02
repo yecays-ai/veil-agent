@@ -82,18 +82,29 @@ class PromptStoreTests(unittest.TestCase):
             with self.assertRaises(UserError):
                 tools.save_tool('../find-item', 'Invalid')
 
-            # Legacy persona/instructions applies only to peter, never to iris/noel.
-            (root / 'persona' / 'instructions').mkdir(parents=True)
-            (root / 'persona' / 'instructions' / 'voice.frame.md').write_text('LEGACY_PETER', encoding='utf-8')
+            # Legacy persona/instructions migrates once for peter only (never iris/noel) and never resurrects OLD.
+            legacy_file = root / 'persona' / 'instructions' / 'voice.frame.md'
+            legacy_file.parent.mkdir(parents=True)
+            legacy_file.write_text('LEGACY_PETER', encoding='utf-8')
             store = Store(root / 'data')
             tool_stub = SimpleNamespace(tools=[SimpleNamespace(name='eye_window', description='Original tool text.', inputSchema={'type': 'object'})])
             chats = {role: Chat(write_character(root, role=role, name=role.title()), store, Budget(store),
                                 Mock(return_value=('ok', 1, 1, 0)), tools=tool_stub, output=lambda *_: None)
-                     for role in ('peter', 'iris', 'noel')}
+                     for role in ('iris', 'noel')}
+            self.assertNotEqual(prompts.text('voice.frame', chats['iris']), 'LEGACY_PETER')
+            self.assertTrue(legacy_file.exists())
+            chats['peter'] = Chat(write_character(root, role='peter', name='Peter'), store, Budget(store),
+                                  Mock(return_value=('ok', 1, 1, 0)), tools=tool_stub, output=lambda *_: None)
             for c in chats.values():
                 self.addCleanup(c.mcp_services.close)
             self.assertEqual(prompts.text('voice.frame', chats['peter']), 'LEGACY_PETER')
-            self.assertNotEqual(prompts.text('voice.frame', chats['iris']), 'LEGACY_PETER')
+            self.assertFalse(legacy_file.exists())
+            self.assertTrue(legacy_file.with_name('voice.frame.md.migrated').exists())
+            instructions.save_page(chats['peter'], {'id': 'voice.frame', 'text': 'NEW_PETER'})
+            chats['peter'].prompts.override_path('voice.frame').unlink()
+            default_frame = chats['peter'].prompts.default('voice.frame')
+            self.assertEqual(prompts.text('voice.frame', chats['peter']), default_frame)
+            self.assertEqual(prompts.for_role(root / 'data', 'peter', root).text('voice.frame'), default_frame)
 
             # HTTP edit of tool & instruction for iris never leaks to noel, and noel reset keeps iris intact.
             hub = Hub('Iris', ActivityState(root / 'state.json'), data_root=root / 'data', config_root=root)

@@ -1,0 +1,32 @@
+name = "Companion"
+user_name = "User"
+provider = "deepseek"
+persona = "persona/companion.md"
+history_rounds = 80
+max_output_tokens = 8192
+
+# [voice]
+# provider = "minimax"
+# voice_id = "your-character-voice-id"
+
+[providers.deepseek]
+model = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+max_input_tokens = 983040
+input_cny_per_million = "2"
+cached_input_cny_per_million = "0.04"
+output_cny_per_million = "8"
+
+[memory]
+enabled = true
+model = "BAAI/bge-m3"
+base_url = "https://api.siliconflow.cn/v1"
+input_cny_per_million = "0"
+
+[tools]
+enabled = true
+host_execution = false
+
+[profile]
+file = "learned-context.json"

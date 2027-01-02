@@ -36,7 +36,7 @@ DEEPSEEK_API_KEY=你自己的模型密钥
 EMBED_API_KEY=你的硅基流动密钥      # 记忆向量召回用
 ```
 
-**`persona/peter.md`** —— 由 `persona/peter.example.md` 复制后改成你要的人设。人设缺失或为空时程序会直接停止，不会用默认设定顶替。
+**`persona/peter.md`** —— 由 `persona/peter.example.md` 复制后改成你要的人设（新建其他角色可从 `characters/character.example.toml` 起步）。人设缺失或为空时程序会直接停止，不会用默认设定顶替。
 
 > 密钥只从项目 `.env` 读取，不读系统环境变量，也不写进日志。人设与密钥都不进仓库。
 

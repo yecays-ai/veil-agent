@@ -10,7 +10,7 @@
 | 层 | 位置 | 谁会改 | 更新时 |
 |---|---|---|---|
 | 默认文本 | `veil/prompts/defaults/<编号>.md` | 开发者（仓库内） | 随 git 更新 |
-| 你的覆盖 | `data/<角色>/instructions/<编号>.md`（旧 `persona/instructions/` 仅对 `peter` 兼容读取，重置时会归档旧文件以防旧值复活） | 你在软件里改 | 不动（不进仓库） |
+| 你的覆盖 | `data/<角色>/instructions/<编号>.md`（旧 `persona/instructions/` 仅在 `peter` 首次启动时一次性迁移到此目录，原文件改名为 `*.migrated` 留作回滚副本，运行时不再回读旧目录） | 你在软件里改 | 不动（不进仓库） |
 | 登记表 | `veil/prompts/registry.py` | 开发者 | 随 git 更新 |
 
 请求时：有覆盖用覆盖，没有就用默认。整条替换，不留版本。

@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from veil.paths import atomic_write_bytes, file_identity
 from veil.prompts.store import MAX_BYTES as DIRECTIVE_BYTES
 
 VERSION_DIR = 'versions'
+PAGE_WRITE_LOCK = threading.RLock()
 _NAME = re.compile(r'^(?P<stem>.+)\.(?P<stamp>\d{8}-\d{6})(?:-(?P<n>\d+))?\.md$')
 _SECTION_LABELS = {'persona': '人设', 'background': '背景资料', 'user_persona': '关于我'}
 
@@ -321,54 +323,55 @@ def save_peter_page(chat, body):
     action = body.get('action')
     if action == 'load':
         return peter_page(chat)
-    if action in ('save_persona', 'save_background', 'save_user_persona'):
-        section = action.removeprefix('save_')
-        target, current = _section_state(chat, section)
-        text = body.get('text')
-        _check_conflict(current, body, _SECTION_LABELS[section], new_text=text if isinstance(text, str) else None)
-        _write_section(chat, section, target, text)
-        return peter_page(chat)
-    if action == 'load_response_directive':
-        return {'text': read_response_directive(chat, editing=True), 'max_bytes': DIRECTIVE_BYTES}
-    if action == 'save_response_directive':
-        text = body.get('text')
-        if (set(body) != {'action', 'text', 'previous_text'} or not isinstance(body['previous_text'], str)
-                or not isinstance(text, str) or len(text.strip().encode()) > DIRECTIVE_BYTES):
-            raise UserError(f'回复指令必须为 {DIRECTIVE_BYTES} 字节以内的文字。')
-        _check_conflict(read_response_directive(chat, editing=True), body, '回复指令', new_text=text)
-        path = response_directive_path(chat)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_bytes(path, text.strip().encode('utf-8'), mode=None, sync_parent=False)
-        return {'text': text.strip(), 'max_bytes': DIRECTIVE_BYTES}
-    if action in ('save_learned', 'save_ongoing', 'save_relationship', 'lock_relationship',
-                  'restore_relationship', 'reverify_relationship'):
-        profile = getattr(chat, 'profile', None)
-        if not profile:
-            raise UserError('这个角色没有启用已学习的上下文。')
-        exp, force = body.get('expected_updated_at'), body.get('force') is True
-        {
-            'save_learned': lambda: profile.save_section(body.get('section'), body.get('text'), exp, force),
-            'save_ongoing': lambda: profile.save_ongoing(body.get('items'), exp, force),
-            'save_relationship': lambda: profile.save_relationship(body.get('items'), exp, force),
-            'lock_relationship': lambda: profile.set_relationship_lock(body.get('id'), bool(body.get('locked')), exp),
-            'restore_relationship': lambda: profile.restore_relationship_item(body.get('id'), exp),
-            'reverify_relationship': profile.reverify_relationship_evidence,
-        }[action]()
-        return {'ok': True}
-    if action == 'save_identity_reference':
-        save_identity_reference(chat.store.root, chat.cfg.id, description=body.get('description'),
-                                image_data_uri=body.get('image_data_uri'), remove_image=body.get('remove_image') is True)
-        return peter_page(chat)
-    if action == 'restore':
-        section, version = body.get('section'), body.get('version')
-        if section not in _SECTION_LABELS or not isinstance(version, str):
-            raise UserError('只能恢复人设、背景或关于你的人设。')
-        target, current = _section_state(chat, section)
-        folder = versions_dir(target)
-        source = folder / Path(version).name
-        if source not in list_versions(target) or not source.resolve().is_relative_to(folder.resolve()):
-            raise UserError('这个历史版本不存在。')
-        _check_conflict(current, body, _SECTION_LABELS[section])
-        _write_section(chat, section, target, source.read_text(encoding='utf-8-sig'))
-        return peter_page(chat)
+    with PAGE_WRITE_LOCK:
+        if action in ('save_persona', 'save_background', 'save_user_persona'):
+            section = action.removeprefix('save_')
+            target, current = _section_state(chat, section)
+            text = body.get('text')
+            _check_conflict(current, body, _SECTION_LABELS[section], new_text=text if isinstance(text, str) else None)
+            _write_section(chat, section, target, text)
+            return peter_page(chat)
+        if action == 'load_response_directive':
+            return {'text': read_response_directive(chat, editing=True), 'max_bytes': DIRECTIVE_BYTES}
+        if action == 'save_response_directive':
+            text = body.get('text')
+            if (set(body) != {'action', 'text', 'previous_text'} or not isinstance(body['previous_text'], str)
+                    or not isinstance(text, str) or len(text.strip().encode()) > DIRECTIVE_BYTES):
+                raise UserError(f'回复指令必须为 {DIRECTIVE_BYTES} 字节以内的文字。')
+            _check_conflict(read_response_directive(chat, editing=True), body, '回复指令', new_text=text)
+            path = response_directive_path(chat)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_bytes(path, text.strip().encode('utf-8'), mode=None, sync_parent=False)
+            return {'text': text.strip(), 'max_bytes': DIRECTIVE_BYTES}
+        if action in ('save_learned', 'save_ongoing', 'save_relationship', 'lock_relationship',
+                      'restore_relationship', 'reverify_relationship'):
+            profile = getattr(chat, 'profile', None)
+            if not profile:
+                raise UserError('这个角色没有启用已学习的上下文。')
+            exp, force = body.get('expected_updated_at'), body.get('force') is True
+            {
+                'save_learned': lambda: profile.save_section(body.get('section'), body.get('text'), exp, force),
+                'save_ongoing': lambda: profile.save_ongoing(body.get('items'), exp, force),
+                'save_relationship': lambda: profile.save_relationship(body.get('items'), exp, force),
+                'lock_relationship': lambda: profile.set_relationship_lock(body.get('id'), bool(body.get('locked')), exp),
+                'restore_relationship': lambda: profile.restore_relationship_item(body.get('id'), exp),
+                'reverify_relationship': profile.reverify_relationship_evidence,
+            }[action]()
+            return {'ok': True}
+        if action == 'save_identity_reference':
+            save_identity_reference(chat.store.root, chat.cfg.id, description=body.get('description'),
+                                    image_data_uri=body.get('image_data_uri'), remove_image=body.get('remove_image') is True)
+            return peter_page(chat)
+        if action == 'restore':
+            section, version = body.get('section'), body.get('version')
+            if section not in _SECTION_LABELS or not isinstance(version, str):
+                raise UserError('只能恢复人设、背景或关于你的人设。')
+            target, current = _section_state(chat, section)
+            folder = versions_dir(target)
+            source = folder / Path(version).name
+            if source not in list_versions(target) or not source.resolve().is_relative_to(folder.resolve()):
+                raise UserError('这个历史版本不存在。')
+            _check_conflict(current, body, _SECTION_LABELS[section])
+            _write_section(chat, section, target, source.read_text(encoding='utf-8-sig'))
+            return peter_page(chat)
     raise UserError('未知的保存操作。')

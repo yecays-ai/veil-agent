@@ -1,7 +1,7 @@
 """Load per-role instruction and tool description overrides ahead of repository defaults."""
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
-import re
 from pathlib import Path
 
 from veil.paths import PROJECT_ROOT as ROOT
@@ -18,7 +18,7 @@ _active_store = ContextVar('veil_prompt_store', default=None)
 
 
 def for_role(data_root, role_id, config_root=None):
-    """Per-role override store; only legacy peter reads persona/instructions fallback."""
+    """Per-role override store; only legacy peter performs one-time migration from persona/instructions."""
     legacy = (Path(config_root) / 'persona' / 'instructions') if (role_id == 'peter' and config_root is not None) else None
     return PromptStore(DEFAULTS, Path(data_root) / role_id / 'instructions',
                        legacy_dir=legacy, source_prefix=f'data/{role_id}/instructions/')

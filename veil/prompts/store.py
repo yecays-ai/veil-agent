@@ -35,15 +35,31 @@ class PromptStore:
     def __init__(self, defaults_dir, overrides_dir, *, legacy_dir=None, max_bytes=MAX_BYTES, source_prefix=None):
         self.defaults = Path(defaults_dir)
         self.overrides = Path(overrides_dir)
-        legacy = Path(legacy_dir) if legacy_dir else None
-        self.legacy = legacy if (legacy and legacy.resolve() != self.overrides.resolve()) else None
         self.max_bytes = int(max_bytes)
         self.source_prefix = source_prefix or 'persona/instructions/'
         self.lock = threading.RLock()
+        if legacy_dir and Path(legacy_dir).resolve() != self.overrides.resolve():
+            self._migrate_legacy(Path(legacy_dir))
 
-    def _sources(self):
-        primary = ((self.overrides, self.source_prefix),)
-        return (*primary, (self.legacy, 'persona/instructions/')) if self.legacy else primary
+    def _migrate_legacy(self, legacy_dir):
+        try:
+            items = [p for p in sorted(legacy_dir.iterdir())
+                     if p.is_file() and (p.name == BASE or p.suffix == '.md')]
+            if not items:
+                return
+            self.overrides.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        for item in items:
+            target, archived = self.overrides / item.name, item.with_name(item.name + '.migrated')
+            try:
+                if not target.exists():
+                    atomic_write_bytes(target, item.read_bytes(), mode=None, sync_parent=False)
+                if archived.exists():
+                    archived = item.with_name(f'{item.name}.migrated-{uuid.uuid4().hex[:8]}')
+                item.replace(archived)
+            except OSError:
+                continue
 
     def _write_override(self, filename, text, limit, *, blank_error, size_label, write_error):
         if not isinstance(text, str):
@@ -64,9 +80,8 @@ class PromptStore:
 
     def _reset_files(self, filenames):
         with self.lock:
-            for folder, _ in self._sources():
-                for name in filenames:
-                    _archive_reset(folder / name)
+            for name in filenames:
+                _archive_reset(self.overrides / name)
 
     def default_path(self, entry_id):
         return self.defaults / (entry_id + '.md')
@@ -75,14 +90,11 @@ class PromptStore:
         return self.overrides / (entry_id + '.md')
 
     def baseline(self):
-        for folder, _ in self._sources():
-            try:
-                data = json.loads((folder / BASE).read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                continue
-            if isinstance(data, dict):
-                return data
-        return {}
+        try:
+            data = json.loads((self.overrides / BASE).read_text(encoding='utf-8'))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
     def _remember_base(self, entry_id, digest):
         with self.lock:
@@ -108,10 +120,9 @@ class PromptStore:
             raise UserError(f'读不到指令默认文本：{entry_id}（{exc}）。') from exc
 
     def _find_override(self, names):
-        for folder, prefix in self._sources():
-            for name in names:
-                if (value := _read_md(folder / name)) is not None:
-                    return value, prefix + name
+        for name in names:
+            if (value := _read_md(self.overrides / name)) is not None:
+                return value, self.source_prefix + name
         return None, None
 
     def overridden(self, entry_id):
@@ -166,15 +177,14 @@ class PromptStore:
 
     def tool_overrides(self):
         found = {}
-        for folder, _ in self._sources():
-            try:
-                paths = list(folder.glob('tool.*.md'))
-            except OSError:
-                continue
-            for path in sorted(paths, key=lambda p: p.name[5:-3] in LEGACY_NAMES):
-                name = path.name[5:-3]
-                if TOOL_NAME.fullmatch(name) and (text := _read_md(path)) is not None:
-                    found.setdefault(LEGACY_NAMES.get(name, name), text)
+        try:
+            paths = list(self.overrides.glob('tool.*.md'))
+        except OSError:
+            return found
+        for path in sorted(paths, key=lambda p: p.name[5:-3] in LEGACY_NAMES):
+            name = path.name[5:-3]
+            if TOOL_NAME.fullmatch(name) and (text := _read_md(path)) is not None:
+                found.setdefault(LEGACY_NAMES.get(name, name), text)
         return found
 
     def tool_source_label(self, name):

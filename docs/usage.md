@@ -65,4 +65,4 @@
 
 ## 多角色
 
-建立 `characters/<id>/character.toml` 与自己的本机人设，用 `start.bat --character <id>` 启动。人设、历史、记忆按角色分开；费用共用一个总账；同一运行实例的电脑与手机共享聊天；终端与桌面后端不能同时占用同一个聊天锁。
+从 `characters/character.example.toml` 复制建立 `characters/<id>/character.toml`（默认关闭宿主机执行与桌面操作权限），再配合自己的本机人设，用 `start.bat --character <id>` 启动。人设、指令、音色、历史与记忆按角色分开；费用共用一个总账；同一运行实例的电脑与手机共享聊天；终端与桌面后端不能同时占用同一个聊天锁。
