@@ -311,7 +311,7 @@ class CognitiveConsolidator:
         try:
             response, settled = self.budget.dispatch_reserved_model(
                 rid, step, self.model, outbound, role='dream', stopped=stopped, tools=tools, max_tokens=tokens,
-                accounting=COST_CATEGORY, category=COST_CATEGORY, input_bytes=request_byte_size(outbound, tools, provider=cfg.provider),
+                accounting=COST_CATEGORY, input_bytes=request_byte_size(outbound, tools, provider=cfg.provider),
                 accept_unknown_usage=False, message_output=True, detail=True,
             )
         except RequestNotSent:

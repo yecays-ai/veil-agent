@@ -11,13 +11,25 @@ from unittest.mock import Mock, patch
 import httpx
 from openai import OpenAI
 
-from tests.chat_fixture import ModelCase, completion_json, provider_toml, save_fallbacks, save_role_options
+from tests.chat_fixture import (
+    ModelCase,
+    completion_json,
+    provider_toml,
+    save_fallbacks,
+    save_role_options,
+)
 from tests.file_tool_fixture import file_tool_options
 from veil.autonomy.autonomy import AutonomyController
 from veil.chat import reply_cadence
 from veil.chat import tool_schemas as chat_tools
 from veil.chat.turn import BackgroundContext
-from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent, TruncatedToolResult, UserError
+from veil.core.agent_types import (
+    BudgetExceeded,
+    RequestFailed,
+    RequestNotSent,
+    TruncatedToolResult,
+    UserError,
+)
 from veil.core.budget import Budget
 from veil.core.model_client import ProviderHTTPError, SubscriptionLimit
 from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL, request_config
@@ -385,6 +397,8 @@ class G202ModelRoutingTests(ModelCase):
                     with self.assertRaises((RequestFailed, RequestNotSent)) as caught:
                         chat.send('Inspect available models and use the subscription.', autonomy=autonomy)
                 self.assertEqual(self.sent_models(), ['standard', 'standard', 'quota'] if swapped else ['quota'])
+                if isinstance(failure, int):
+                    self.assertIn('外部费用以供应商账单为准', str(caught.exception))
                 if isinstance(failure, SubscriptionLimit):
                     self.assertFalse(caught.exception.all_candidates_unavailable)
                     self.assertEqual(caught.exception.failed_candidates[-1]['reason'], 'subscription_limit')
@@ -2182,7 +2196,10 @@ class G202ModelRoutingTests(ModelCase):
 
     def test_candidate_image_cost_defaults_and_relay_override(self):
         from veil.core.facts import (
-            DEEPSEEK_IMAGE_TOKENS, DEFAULT_IMAGE_TOKENS, estimate_message_tokens, image_tokens_for_provider,
+            DEEPSEEK_IMAGE_TOKENS,
+            DEFAULT_IMAGE_TOKENS,
+            estimate_message_tokens,
+            image_tokens_for_provider,
         )
 
         official = {'model': 'deepseek-flash', 'base_url': 'https://api.deepseek.com/v1'}

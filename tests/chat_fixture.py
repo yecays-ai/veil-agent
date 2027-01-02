@@ -19,6 +19,8 @@ from veil.system.ledger_recovery import Store
 
 TINY_PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC')
 TINY_GIF = base64.b64decode('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7')
+RELAY = {'endpoints': [{'name': 'relay', 'base_url': 'https://relay.invalid/v1/', 'key': 'sk-fake-relay-1234'}],
+         'models': [], 'limits': {'daily_cny': '30', 'monthly_cny': '600'}}
 
 
 def completion_json(model, content='', tool_calls=None, prompt_tokens=100, completion_tokens=20):
@@ -154,6 +156,7 @@ max_output_tokens = 50
 
     def capture(self, cfg):
         import httpx
+
         from veil.core.veil_agent import Budget, Chat, make_model
 
         requests = []

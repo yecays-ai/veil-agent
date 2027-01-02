@@ -9,7 +9,13 @@ from unittest.mock import Mock, patch
 import httpx
 from openai import OpenAI, RateLimitError
 
-from tests.chat_fixture import ModelCase, completion_json, save_fallbacks, save_role_options, write_character
+from tests.chat_fixture import (
+    RELAY,
+    ModelCase,
+    save_fallbacks,
+    save_role_options,
+    write_character,
+)
 from veil.chat import tool_dispatch as chat_dispatch
 from veil.chat import tool_schemas as chat_tools
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError
@@ -17,20 +23,30 @@ from veil.core.budget import UsageUnavailable
 from veil.core.model_client import SubscriptionLimit, _call_responses, call_model
 from veil.core.model_routing import classify_provider_error
 from veil.core.model_settings import (
-    FOLLOW_CHAT, PLAN_PROTOCOL, PLAN_URL, TOKEN_PRICES, ModelSettings, SettingsConflict, SettingsError,
-    is_subscription_route, request_config,
+    FOLLOW_CHAT,
+    PLAN_PROTOCOL,
+    PLAN_URL,
+    TOKEN_PRICES,
+    ModelSettings,
+    SettingsConflict,
+    SettingsError,
+    is_subscription_route,
+    request_config,
 )
-from veil.core.veil_agent import Budget, Chat, Store, make_model, memory_available, prepare_chat
+from veil.core.veil_agent import (
+    Budget,
+    Chat,
+    Store,
+    make_model,
+    memory_available,
+    prepare_chat,
+)
 from veil.server.web_agent import start_server
 
 FAKE_API_CONFIG = ModelCase.fake
 RETIRED_CC = FAKE_API_CONFIG.replace('[providers.fake]', '[providers.claude_agent]\nkind = "claude_agent"')
 OFFICIAL_URLS = ('https://api.openai.com/v1', 'https://api.deepseek.com/v1')
 BROKEN_API = '\n[providers.broken]\nmodel = "broken-model"\n'
-
-RELAY = {'endpoints': [{'name': 'relay', 'base_url': 'https://relay.invalid/v1/', 'key': 'sk-fake-relay-1234'}],
-         'models': [], 'limits': {'daily_cny': '30', 'monthly_cny': '600'}}
-
 
 def _message(mid, text, phase='final_answer'):
     return {'type': 'message', 'id': mid, 'role': 'assistant', 'status': 'completed', 'phase': phase,

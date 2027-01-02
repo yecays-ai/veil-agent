@@ -6,12 +6,15 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
-from test_model_settings import RELAY
-from tests.chat_fixture import ModelCase
-
+from tests.chat_fixture import RELAY, ModelCase
 from veil.autonomy.glance import GlanceController
 from veil.chat.turn import BackgroundContext
-from veil.core.model_settings import FOLLOW_CHAT, PLAN_PROTOCOL, TOKEN_PRICES, SettingsError
+from veil.core.model_settings import (
+    FOLLOW_CHAT,
+    PLAN_PROTOCOL,
+    TOKEN_PRICES,
+    SettingsError,
+)
 from veil.core.veil_agent import Budget, Store, TooLong
 
 

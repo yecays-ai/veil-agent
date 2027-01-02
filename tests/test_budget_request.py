@@ -1,5 +1,10 @@
 from tests.chat_fixture import (
-    _text_message, _tool_message, set_cash_limit, subscription_routes, unused_cash_grant, write_character,
+    _text_message,
+    _tool_message,
+    set_cash_limit,
+    subscription_routes,
+    unused_cash_grant,
+    write_character,
 )
 from veil.chat.turn import BackgroundContext
 

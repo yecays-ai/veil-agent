@@ -350,11 +350,12 @@ def trace(root, role, request_id='', run_id='', call_id=''):
         cost_rows = _rows(base.parent / 'costs.jsonl', 400)
         # Budget ownership comes from reserve; dispatch/settle only carry its id.
         # Like LedgerTotals, the latest reservation for an id is authoritative.
-        owners = {row['id']: row.get('character') for row in cost_rows
-                  if row.get('type') == 'reserve' and isinstance(row.get('id'), str)}
-        costs = [{key: row.get(key) for key in ('type', 'category', 'amount', 'model')}
+        reserves = {row['id']: row for row in cost_rows
+                    if row.get('type') == 'reserve' and isinstance(row.get('id'), str)}
+        costs = [{'type': row['type'], 'amount': row.get('amount'),
+                  'category': reserves[row['id']].get('category'), 'model': reserves[row['id']].get('model')}
                  for row in cost_rows if isinstance(row.get('id'), str)
-                 and row['id'] in ids and owners.get(row['id']) == role
+                 and row['id'] in ids and reserves.get(row['id'], {}).get('character') == role
                  and row.get('type') in ('reserve', 'dispatch', 'settle')]
         if costs:
             chain['costs'] = costs

@@ -16,11 +16,11 @@ from veil.core.agent_types import (
 )
 from veil.core.facts import (
     CacheUsage,
-    _usage_path as response_field,
     is_deepseek_official,
     is_openai_official,
     minimum_output_tokens,
     parse_cache_usage,
+    response_field,
     response_tools,
     uses_official_responses,
 )
@@ -573,7 +573,11 @@ def _image_usage(counts):
 
 
 def _generated_image(data, gemini):
-    from veil.chat.attachment_utils import decode_image_data_uri, inspect_attachment, sniff_image
+    from veil.chat.attachment_utils import (
+        decode_image_data_uri,
+        inspect_attachment,
+        sniff_image,
+    )
 
     notes, raw = [], None
     if gemini:
@@ -659,7 +663,7 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
         else:
             usage = _parse_gemini_usage(data.get('usageMetadata')) if gemini else _image_usage(data.get('usage'))
             budget.settle_response(res_id, img_cfg, (None, *usage),
-                                   accounting='image-gen', category='image_gen', accept_unknown_usage=True)
+                                   accounting='image-gen', accept_unknown_usage=True)
     except BaseException as exc:
         if not dispatched or isinstance(exc, RequestNotSent):
             budget.release_not_sent(res_id)

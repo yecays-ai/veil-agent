@@ -12,7 +12,13 @@ from urllib.request import Request, urlopen
 
 import httpx
 
-from tests.chat_fixture import completion_json, set_cash_limit, subscription_routes, unused_cash_grant, write_character
+from tests.chat_fixture import (
+    completion_json,
+    set_cash_limit,
+    subscription_routes,
+    unused_cash_grant,
+    write_character,
+)
 from veil.core.budget import Budget
 from veil.core.model_client import SubscriptionLimit, make_model
 from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL

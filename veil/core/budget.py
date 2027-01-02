@@ -31,7 +31,11 @@ from veil.core.facts import (
     usage_status_for,
 )
 from veil.core.model_client import call_model, invalid_payload
-from veil.core.model_settings import PLAN_PROTOCOL, billing_route_key, is_subscription_route
+from veil.core.model_settings import (
+    PLAN_PROTOCOL,
+    billing_route_key,
+    is_subscription_route,
+)
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import NOT_SENT_ACCOUNTINGS, synchronized
@@ -627,13 +631,12 @@ class Budget:
 
     @synchronized
     def input_token_ratio(self, cfg):
-        rows = self.store.read_incremental('costs.jsonl')
-        reserves = {r.get('id'): r for r in rows if r.get('type') == 'reserve'}
+        run = self._read_cost_totals()
         route_key, highest = billing_route_key(cfg.provider), None
-        for row in reversed(rows):
-            if row.get('type') != 'settle' or type(row.get('input_bytes')) is not int or row['input_bytes'] < MIN_TOKEN_CALIBRATION_BYTES:
+        for key, row in run.settles.items():
+            if type(row.get('input_bytes')) is not int or row['input_bytes'] < MIN_TOKEN_CALIBRATION_BYTES:
                 continue
-            res = reserves.get(row.get('id'), {})
+            res = run.reserves.get(key, {})
             if (res.get('character') != cfg.id or res.get('model') != cfg.provider['model'] or res.get('route_key') != route_key
                     or type(row.get('prompt_tokens')) is not int or row['prompt_tokens'] <= 0 or row.get('usage_status') not in (None, 'reported')):
                 continue
@@ -650,7 +653,7 @@ class Budget:
         req_id, _ = self.reserve(cfg, estimated_input_tokens=in_tok, category=category, accounting=accounting)
         return self.dispatch_reserved_model(req_id, cfg, model, messages, accounting=accounting, role=role, max_tokens=tokens, **options)[0]
 
-    def dispatch_reserved_model(self, request_id, cfg, model, messages, *, accounting=None, role=CHAT_MODEL_SLOT, category=None,
+    def dispatch_reserved_model(self, request_id, cfg, model, messages, *, accounting=None, role=CHAT_MODEL_SLOT,
                                 input_bytes=None, previous_usage=(None, None), accept_unknown_usage=True,
                                 provider_failure=None, stopped=None, already_dispatched=False, **options):
         if not already_dispatched:
@@ -659,7 +662,7 @@ class Budget:
             except (OSError, UserError) as exc:
                 raise RequestNotSent('费用账本无法登记发送，请求未发出。') from exc
         unknown = f"{accounting or 'request'}-usage-unknown"
-        details = dict(input_bytes=input_bytes, accounting=accounting, category=category, previous_usage=previous_usage)
+        details = dict(input_bytes=input_bytes, accounting=accounting, previous_usage=previous_usage)
         try:
             response = call_model(model, messages, cfg, role, stopped=stopped, **options)
         except RequestNotSent:
@@ -681,7 +684,7 @@ class Budget:
             self.settle_upper_bound(request_id, accounting=unknown)
             raise
 
-    def settle_response(self, request_id, cfg, response, *, input_bytes=None, accounting=None, category=None,
+    def settle_response(self, request_id, cfg, response, *, input_bytes=None, accounting=None,
                         previous_usage=(None, None), accept_unknown_usage=False):
         try:
             _, prompt, completion, cached, *_ = response
@@ -691,7 +694,7 @@ class Budget:
         status = usage_status_for(prompt, input_bytes, previous_tokens=previous_usage[0], previous_bytes=previous_usage[1]) if input_bytes else None
         try:
             return self.settle(request_id, cfg, prompt, completion, cached, input_bytes=input_bytes,
-                               accounting=accounting, category=category, tolerate_over_bound=True, usage_status=status)
+                               accounting=accounting, tolerate_over_bound=True, usage_status=status)
         except UsageUnavailable:
             result = self.settle_upper_bound(request_id, accounting=f"{accounting or 'request'}-usage-unknown")
             if not accept_unknown_usage:
@@ -710,7 +713,7 @@ class Budget:
         return (cost + completion * provider['output_cny_per_million']) / MILLION
 
     def settle(self, request_id, cfg, prompt, completion, cached, *, input_bytes=None,
-               accounting=None, category=None, tolerate_over_bound=False, usage_status=None):
+               accounting=None, tolerate_over_bound=False, usage_status=None):
         details = {}
         cache_status = 'reported' if cached is not None else 'unreported'
         if isinstance(cached, CacheUsage):
@@ -734,7 +737,7 @@ class Budget:
         amount = self.usage_amount(p, prompt, completion, cached)
         return self._settle(request_id, amount, accounting, cfg=cfg, over_bound=over_bound,
                             prompt_tokens=prompt, completion_tokens=completion, cached_tokens=cached,
-                            cache_reported=cache_reported, cache_status=cache_status, category=category or None,
+                            cache_reported=cache_reported, cache_status=cache_status,
                             input_bytes=input_bytes, usage_status=usage_status or None, **details)
 
     @synchronized

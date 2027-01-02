@@ -31,7 +31,11 @@ from veil.core.facts import (
     requires_user_wake_after_system,
     uses_official_responses,
 )
-from veil.core.model_client import ModelConnectionFailed, SubscriptionLimit, invalid_payload
+from veil.core.model_client import (
+    ModelConnectionFailed,
+    SubscriptionLimit,
+    invalid_payload,
+)
 from veil.core.model_request import (
     _portable_history,
     fit_attempt_output,
@@ -166,7 +170,7 @@ def request_failed(chat, exc, provider, reason, attempts):
         reason, f'接口返回 HTTP {status}' if isinstance(status, int) else
         '超时' if 'Timeout' in type(exc).__name__ else '连不上接口' if 'Connection' in type(exc).__name__ else type(exc).__name__)
     attempt_info = '未自动重试' if attempts == 1 else f'已尝试 {attempts} 条线路'
-    charge = '本线路未产生按量费用' if is_subscription_route(provider) else '本线路按预留上限结算'
+    charge = '本线路不计入本机人民币预算，外部费用以供应商账单为准' if is_subscription_route(provider) else '本线路按预留上限结算'
     return RequestFailed(f'请求失败，{attempt_info}。{charge}。（{kind}，模型 {provider.get("model")}；详情在 data/{chat.cfg.id}/provider-errors.jsonl）')
 
 
