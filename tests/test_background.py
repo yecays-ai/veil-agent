@@ -57,6 +57,17 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(self.pick(current, recent), expected)
         self.assertEqual(select_background([{'index': 1, 'text': 'I may fix the roof.', 'keywords': []}], 'You may want to rest.', '')[0], [])
 
+    def test_background_preserves_english_inflection_without_generic_matches(self):
+        for passage, query, expected in (
+            ('I taught biology at Columbia.', 'How did you teach?', True),
+            ('I slept on a rooftop.', 'Did you sleep well?', True),
+            ('Today I visited Queens.', 'How are you today?', False),
+            ('I feel happy when I see birds.', 'Do you feel happy?', False),
+        ):
+            with self.subTest(query=query):
+                _, rows = split_background(passage)
+                self.assertEqual(bool(select_background(rows, query, '')[0]), expected)
+
     def test_matching_passages_share_the_character_budget(self):
         library = '\n\n'.join(f'Paragraph {i} about pizza.' for i in range(6))
         _, retrievable = split_background(library)

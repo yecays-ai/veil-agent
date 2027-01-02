@@ -11,7 +11,7 @@ from veil.tools.tool_access import LOCAL_TOOL_POLICIES, tool_policy
 
 
 class ToolNameTests(unittest.TestCase):
-    def test_renamed_tool_descriptions_load_edit_and_reset_old_files(self):
+    def test_current_tool_description_does_not_read_old_alias(self):
         import tempfile
         from pathlib import Path
 
@@ -20,13 +20,9 @@ class ToolNameTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            legacy = root / 'legacy'
-            legacy.mkdir()
-            (legacy / 'tool.beg_lan.md').write_text('Owner instructions', encoding='utf-8')
-            text = PromptStore(prompts.DEFAULTS, root / 'current', legacy_dir=legacy)
-            self.assertFalse((legacy / 'tool.beg_lan.md').exists())
-            self.assertTrue((root / 'current' / 'tool.request_approval.md').is_file())
-            self.assertEqual(text.tool_overrides()['request_approval'], 'Owner instructions')
+            (root / 'tool.beg_lan.md').write_text('Retired description', encoding='utf-8')
+            text = PromptStore(prompts.DEFAULTS, root)
+            self.assertNotIn('request_approval', text.tool_overrides())
             text.save_tool('request_approval', 'Updated instructions')
             self.assertEqual(text.tool_overrides()['request_approval'], 'Updated instructions')
             text.reset_tool('request_approval')

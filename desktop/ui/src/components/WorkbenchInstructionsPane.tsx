@@ -65,6 +65,7 @@ export function WorkbenchInstructionsPane(props: {
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [baseText, setBaseText] = useState("");
   const task = useAsyncTask();
   const loadVersion = useRef(0);
   const selectedRef = useRef(selected);
@@ -114,6 +115,7 @@ export function WorkbenchInstructionsPane(props: {
   const startEdit = () => {
     if (!chosen) return;
     setDraft(chosen.text || "");
+    setBaseText(chosen.text || "");
     setEditing(true);
   };
 
@@ -123,12 +125,19 @@ export function WorkbenchInstructionsPane(props: {
     const targetId = chosen.id;
     const textToSave = draft;
     await task.run(async () => {
-      const data = await api<{ page: InstructionPage }>(
-        "/api/instructions",
-        reset ? { id: targetId, action: "reset" } : { id: targetId, text: textToSave },
-      );
-      setInstructions(data.page);
-      if (selectedRef.current === targetId) setEditing(false);
+      try {
+        const data = await api<{ page: InstructionPage }>("/api/instructions", reset
+          ? { id: targetId, action: "reset", previous_text: chosen.text || "" }
+          : { id: targetId, text: textToSave, previous_text: baseText });
+        setInstructions(data.page);
+        if (selectedRef.current === targetId) setEditing(false);
+      } catch (e) {
+        if ((e as { status?: number }).status === 409) {
+          const latest = await api<InstructionPage>("/api/instructions").catch(() => null);
+          if (latest) setInstructions(latest);
+        }
+        throw e;
+      }
     });
   }
 

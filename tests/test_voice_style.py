@@ -40,19 +40,19 @@ class FileTests(unittest.TestCase):
     def test_save_and_read_use_the_current_pair_without_stripping_other_names(self):
         ghost = VoiceStyle(self.store, 'ghost', self.path, 'Ghost', 'Mira')
         source = '# Mira: heading\n\n> Mira: hey\nGhost: yep\nLan: historical note\n例子：正文'
-        ghost.save(source)
+        ghost.save(source, previous_text='')
         self.assertEqual(ghost.status(with_text=True)['text'],
                          '# Mira: heading\n\n> hey\nyep\nLan: historical note\n例子：正文')
 
     def test_save_keeps_the_replaced_version_and_refuses_an_oversized_text(self):
         self.path.write_text('old text\n', encoding='utf-8')
-        status = self.voice.save('Peter: new text')
+        status = self.voice.save('Peter: new text', previous_text='old text')
         self.assertEqual(self.path.read_text(encoding='utf-8'), 'new text\n')
         self.assertEqual(status['characters'], 8)
         kept = list((self.path.parent / 'versions').iterdir())
         self.assertEqual([item.read_text(encoding='utf-8') for item in kept], ['old text\n'])
         with self.assertRaises(UserError):
-            self.voice.save('x' * (MAX_CHARS + 1))
+            self.voice.save('x' * (MAX_CHARS + 1), previous_text='new text')
         self.assertEqual(self.path.read_text(encoding='utf-8'), 'new text\n')
 
 
@@ -128,7 +128,7 @@ class ChatTests(unittest.TestCase):
             (data / 'web_service.json').write_text(
                 json.dumps({'port': desktop_port, 'token': LOCAL_KEY, 'role_id': 'test'}), encoding='utf-8')
             with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', data, KEY, 'test')) as phone_port:
-                status, _, body = request(phone_port, '/api/voice-style', {'text': '> hi\nhey you'})
+                status, _, body = request(phone_port, '/api/voice-style', {'text': '> hi\nhey you', 'previous_text': 'Old sample'})
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(body)['voice_style']['text'], '> hi\nhey you')
             status, _, body = request(desktop_port, '/api/events', key=LOCAL_KEY)

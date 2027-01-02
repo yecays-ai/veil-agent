@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from veil import prompts
-from veil.core.agent_types import UserError, identity_text, now
+from veil.core.agent_types import UserError, check_text_conflict, identity_text, now
 from veil.paths import atomic_write_bytes
 from veil.prompts.store import MAX_BYTES as DIRECTIVE_BYTES
 
@@ -34,8 +34,8 @@ def list_versions(persona_path):
     return [item for _, item in sorted(found, key=lambda pair: pair[0], reverse=True)]
 
 
-def snapshot(persona_path, now=None):
-    """Save a versioned copy unless an identical copy exists. Never raises on I/O issues."""
+def snapshot(persona_path, now=None, *, required=False):
+    """Save a distinct version; required restoration must stop on failure."""
     persona_path = Path(persona_path)
     if not persona_path.exists():
         return None
@@ -60,7 +60,11 @@ def snapshot(persona_path, now=None):
                 return target
             except FileExistsError:
                 continue
+        if required:
+            raise OSError('无法保存当前人设版本。')
     except OSError as exc:
+        if required:
+            raise
         print(f'[persona] 人设版本没能保存（不影响启动）：{exc}', file=sys.stderr)
     return None
 
@@ -84,20 +88,6 @@ def _page_error(chat, operation, path, exc):
             handle.write(json.dumps(row, ensure_ascii=False) + '\n')
     except OSError:
         pass
-
-
-def _norm(text):
-    return str(text).replace('\r\n', '\n').replace('\r', '\n').strip()
-
-
-def _check_conflict(current, body, label, new_text=None):
-    if 'previous_text' not in body:
-        return
-    if not isinstance(body['previous_text'], str):
-        raise UserError('保存基准无效，请刷新页面后重试。')
-    cur = _norm(current)
-    if cur != _norm(body['previous_text']) and (new_text is None or cur != _norm(new_text)):
-        raise UserError(f'{label}已在别处更新，未覆盖。')
 
 
 def write_page_file(path, text):
@@ -319,7 +309,7 @@ def save_peter_page(chat, body):
             section = action.removeprefix('save_')
             target, current = _section_state(chat, section)
             text = body.get('text')
-            _check_conflict(current, body, _SECTION_LABELS[section], new_text=text if isinstance(text, str) else None)
+            check_text_conflict(current, body.get('previous_text'), _SECTION_LABELS[section], new_text=text if isinstance(text, str) else None)
             _write_section(chat, section, target, text)
             return peter_page(chat)
         if action == 'load_response_directive':
@@ -329,7 +319,7 @@ def save_peter_page(chat, body):
             if (set(body) != {'action', 'text', 'previous_text'} or not isinstance(body['previous_text'], str)
                     or not isinstance(text, str) or len(text.strip().encode()) > DIRECTIVE_BYTES):
                 raise UserError(f'回复指令必须为 {DIRECTIVE_BYTES} 字节以内的文字。')
-            _check_conflict(read_response_directive(chat, editing=True), body, '回复指令', new_text=text)
+            check_text_conflict(read_response_directive(chat, editing=True), body.get('previous_text'), '回复指令', new_text=text)
             path = response_directive_path(chat)
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_bytes(path, text.strip().encode('utf-8'), mode=None, sync_parent=False)
@@ -362,7 +352,7 @@ def save_peter_page(chat, body):
             source = folder / Path(version).name
             if source not in list_versions(target) or not source.resolve().is_relative_to(folder.resolve()):
                 raise UserError('这个历史版本不存在。')
-            _check_conflict(current, body, _SECTION_LABELS[section])
+            check_text_conflict(current, body.get('previous_text'), _SECTION_LABELS[section])
             _write_section(chat, section, target, source.read_text(encoding='utf-8-sig'))
             return peter_page(chat)
     raise UserError('未知的保存操作。')

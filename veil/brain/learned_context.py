@@ -11,13 +11,11 @@ from types import SimpleNamespace
 
 from veil import prompts
 from veil.brain.learned_evidence import (
-    ALL_SECTIONS,
     EVIDENCE_QUEUE_BUDGET_MS,
     SECTIONS,
     SOURCE_REF,
     LearnedEvidence,
     _EvidenceBudget,
-    _resolve_evidence_budget,
     current_chat_evidence,
 )
 from veil.brain.profile_maintenance import (
@@ -37,8 +35,8 @@ from veil.brain.storage.brain_migrate import profile_revisions
 from veil.brain.storage.primitives import json_fingerprint
 from veil.brain.storage.primitives import norm_text as _norm_text
 from veil.core.agent_types import UserError, identity_fields, preserve_identity_rows
+from veil.core.profile_config import resolve_evidence_budget, resolve_section_budgets
 
-SECTION_BUDGETS = {'facts': 3000, 'growth': 3000, 'relationship': 1500, 'ongoing': 900}
 RELATIONSHIP_STATUSES = ('confirmed', 'uncertain', 'outdated')
 RELATIONSHIP_SOURCES = ('user', 'evidence', 'character')
 EVIDENCE_STATES = ('valid', 'partial_stale', 'invalid', 'unavailable', 'rebutted', 'none')
@@ -51,30 +49,14 @@ def _now():
     return datetime.now().astimezone().isoformat(timespec='microseconds')
 
 
-def _resolve_section_budgets(settings, *, strict=False):
-    budgets = dict(SECTION_BUDGETS)
-    if not isinstance(settings, dict):
-        return budgets
-    raw = settings.get('section_budgets') if isinstance(settings.get('section_budgets'), dict) else {}
-    for sec in ALL_SECTIONS:
-        for val in (raw.get(sec), settings.get(f'{sec}_max_bytes')):
-            if val is None:
-                continue
-            if type(val) is int and val > 0:
-                budgets[sec] = val
-            elif strict:
-                raise ValueError('positive integer required')
-    return budgets
-
-
 class LearnedContext(ProfileMaintenance, LearnedEvidence):
     def __init__(self, data_root, character_id, settings, cfg=None):
         if not isinstance(settings, dict) or not isinstance(settings.get('file'), str):
             raise UserError('Learned Context 配置不完整。')
         self.root, self.cfg = Path(data_root) / character_id, cfg
         self.path = (self.root / settings['file']).with_suffix('.sqlite3')
-        self.section_budgets = _resolve_section_budgets(settings)
-        self.evidence_budget_ms = _resolve_evidence_budget(settings)
+        self.section_budgets = resolve_section_budgets(settings)
+        self.evidence_budget_ms = resolve_evidence_budget(settings)
         self.max_bytes = sum(self.section_budgets.values())
         self.error_path = self.root / 'peter-page-errors.jsonl'
         self._instance_lock = threading.RLock()

@@ -48,7 +48,7 @@ const kb = (n?: number) => (typeof n === "number" ? (n / 1024).toFixed(1) + " KB
 
 export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveContext | undefined>; readOnly: boolean }) {
   const [data, setData] = useState<LiveContext | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{ text: string; base: string } | null>(null);
   const { busy, error, run } = useAsyncTask(true);
   const voice = data?.voice_style, checkpoint = data?.work_checkpoint, inventory = data?.tool_inventory;
 
@@ -194,14 +194,14 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
                 <p className="my-2 text-xs text-ink-muted">{voice.samples ?? "?"} 段样例 · {voice.characters ?? "?"} / {voice.limit ?? "?"} 字</p>
                 <textarea
                   aria-label="说话方式正文"
-                  value={draft ?? voice.text ?? ""}
+                  value={draft?.text ?? voice.text ?? ""}
                   readOnly={readOnly}
                   className="w-full min-h-28 rounded-lg p-2 bg-transparent"
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => setDraft({ text: e.target.value, base: draft?.base ?? voice.text ?? "" })}
                 />
                 {!readOnly && draft !== null && (
                   <div className="flex gap-2">
-                    <MemoryButton type="button" disabled={busy} onClick={() => void saveVoice({ text: draft, previous_text: voice.text ?? "" })}>保存</MemoryButton>
+                    <MemoryButton type="button" disabled={busy} onClick={() => void saveVoice({ text: draft.text, previous_text: draft.base })}>保存</MemoryButton>
                     <MemoryButton type="button" disabled={busy} onClick={() => setDraft(null)}>取消</MemoryButton>
                   </div>
                 )}

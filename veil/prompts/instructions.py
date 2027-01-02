@@ -2,7 +2,7 @@
 from datetime import datetime
 
 from veil import prompts
-from veil.core.agent_types import UserError
+from veil.core.agent_types import UserError, check_text_conflict
 from veil.prompts import registry
 
 TOOL_ID_PREFIX = 'tool.'
@@ -50,14 +50,17 @@ def save_page(chat, body):
     entry_id, text, reset = body.get('id'), body.get('text'), body.get('action') == 'reset'
     if not isinstance(entry_id, str) or not entry_id:
         raise UserError('缺少条目编号。')
-    with prompts.scoped(chat) as store:
+    with prompts.scoped(chat) as store, store.lock:
+        previous = body.get('previous_text')
         if entry_id.startswith(TOOL_ID_PREFIX) and entry_id not in registry.BY_ID:
-            if chat is None or entry_id not in {row['id'] for row in _tool_rows(chat, store)}:
+            row = next((r for r in _tool_rows(chat, store) if r['id'] == entry_id), None) if chat else None
+            if row is None:
                 raise UserError('当前没有该工具。')
+            check_text_conflict(row['text'], previous, '工具说明', None if reset else text)
             name = entry_id[len(TOOL_ID_PREFIX):]
             store.reset_tool(name) if reset else store.save_tool(name, text)
-        elif reset:
-            store.reset(entry_id)
         else:
-            store.save(entry_id, text)
-    return {'page': page(chat)}
+            registry.get(entry_id)
+            check_text_conflict(store.text(entry_id), previous, '指令', None if reset else text)
+            store.reset(entry_id) if reset else store.save(entry_id, text)
+        return {'page': page(chat)}

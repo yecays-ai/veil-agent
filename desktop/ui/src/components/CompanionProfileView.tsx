@@ -115,10 +115,7 @@ export function LiveProfileView(props: LiveProfileProps & { member?: "user" | "c
       } catch (e) {
         if ((e as { status?: number }).status === 409 && edit !== "identity_reference") {
           const latest = await api<PersonaPage>("/api/character-page").catch(() => null);
-          if (latest) {
-            setPage(latest);
-            setBaseText(latest[edit]?.text || "");
-          }
+          if (latest) setPage(latest);
         }
         throw e;
       }

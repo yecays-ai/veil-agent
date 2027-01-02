@@ -3,8 +3,8 @@ import re
 import unicodedata
 from pathlib import Path
 
-from veil.brain.recall.brain_retrieval import ENGLISH_STOPWORDS, tokenize
 from veil.paths import atomic_write_bytes
+from veil.text_search import ENGLISH_STOPWORDS, tokenize
 
 LIMITS = {'characters': 1500, 'chunk': 700}
 CONTEXT_LOG_KEEP = 500
@@ -17,12 +17,22 @@ def normalize(text):
     return unicodedata.normalize('NFKC', text).lower()
 
 
+# Background anchors exclude generic conversational words; retain the old English recall behavior.
+_BACKGROUND_COMMON = ENGLISH_STOPWORDS | frozenset('any get got been lately better recently things thing today days feel feeling come mind show like some up yet properly managed happening holding follow unsure safe happy healthy calm fine'.split())
+
+
 def _terms(text):
-    """Reuse VEIL's jieba tokenizer + stopword lists instead of a parallel NLP stemmer."""
-    return {
-        tok for tok in tokenize(normalize(text), stopwords_enabled=True)
-        if tok not in ENGLISH_STOPWORDS and (len(tok) >= 3 if tok.isascii() else len(tok) >= 2)
-    }
+    words = {tok for tok in tokenize(normalize(text), stopwords_enabled=True)
+             if tok not in _BACKGROUND_COMMON and (len(tok) >= 3 if tok.isascii() else len(tok) >= 2)}
+    for word in tuple(words):
+        if word in ('slept', 'taught'):
+            words.add({'slept': 'sleep', 'taught': 'teach'}[word])
+        base = word[:-3] if len(word) > 5 and word.endswith('ing') else word[:-2] if len(word) > 4 and word.endswith('ed') else ''
+        if base and base.isascii() and base.isalpha():
+            words.update((base, base + 'e'))
+            if re.search(r'([bcdfghjklmnpqrtvwxyz])\1$', base):
+                words.add(base[:-1])
+    return words - _BACKGROUND_COMMON
 
 
 def parse_paragraph(raw):

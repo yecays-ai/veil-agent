@@ -4,12 +4,11 @@ import re
 from pathlib import Path
 
 from veil import prompts
-from veil.core.agent_types import UserError
+from veil.core.agent_types import UserError, check_text_conflict
 
 MAX_CHARS = 8000   # the file is sent on every request; a longer one is refused on save and cut on read
 SWITCH = 'voice-style.json'
 SPEAKERS = ('user', 'assistant')
-_UNSET = object()
 def voice_path(persona_path):
     persona_path = Path(persona_path)
     return persona_path.with_name(persona_path.stem + '.voice.md')
@@ -69,7 +68,7 @@ class VoiceStyle:
         except (OSError, UnicodeDecodeError):
             return ''
 
-    def save(self, text, *, previous_text=_UNSET, with_text=False):
+    def save(self, text, *, previous_text):
         if self.path is None:
             raise UserError('这个角色没有本机人设文件，无法保存说话样例。')
         if not isinstance(text, str):
@@ -79,10 +78,9 @@ class VoiceStyle:
             raise UserError(f'说话样例太长（{len(cleaned)} 字），最多 {MAX_CHARS} 字；它每次请求都会带上。')
         from veil.persona import persona_versions
         with persona_versions.PAGE_WRITE_LOCK:
-            if previous_text is not _UNSET:
-                persona_versions._check_conflict(self.text(), {'previous_text': previous_text}, '说话样例', new_text=cleaned)
+            check_text_conflict(self.text(), previous_text, '说话样例', new_text=cleaned)
             persona_versions.write_page_file(self.path, cleaned)
-            return self.status(with_text=with_text)
+            return self.status(with_text=True)
 
     def context(self):
         """System message placed after the persona, or None when off or empty."""

@@ -5,10 +5,13 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
-from veil.brain.learned_context import _resolve_section_budgets
-from veil.brain.relationship_base import settings as relationship_settings
 from veil.core.agent_types import CHAT_MODEL_SLOT, UserError
 from veil.core.model_settings import ModelSettings, SettingsError
+from veil.core.profile_config import (
+    relationship_settings,
+    resolve_evidence_budget,
+    resolve_section_budgets,
+)
 from veil.paths import lab_name_problem, path_key
 from veil.persona import persona_versions
 from veil.persona.background import background_path
@@ -97,6 +100,8 @@ def price(value):
 
 def toml_provider(raw):
     provider = dict(raw)
+    if 'kind' in provider:
+        raise ValueError('unsupported provider kind')
     for key in ('model', 'base_url', 'api_key_env'):
         if not isinstance(provider[key], str) or not provider[key].strip():
             raise ValueError(key)
@@ -134,7 +139,7 @@ def _startup_models(root, character_id, cfg):
         raise ValueError(f'provider {default_name!r} does not exist')
     builtins = {}
     for name, raw in {default_name: selected, **providers}.items():
-        if not isinstance(raw, dict) or raw.get('kind') == 'claude_agent':
+        if not isinstance(raw, dict):
             continue
         try:
             builtins[name] = toml_provider(raw)
@@ -185,8 +190,6 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
         lab = tools['lab']
         if lab is not False and (lab_name_problem(lab) or (isinstance(grant_file, str) and lab.casefold() == grant_file.casefold())):
             raise ValueError('lab must be a safe folder name distinct from the journal')
-    if (cfg.get('memory') or {}).get('mode', 'native') != 'native':
-        raise ValueError('memory mode must be "native"')
     windows_observation = {'enabled': _enabled_table(cfg['windows_observation'], 'windows_observation')} if 'windows_observation' in cfg else None
     screen_pop = {'enabled': _enabled_table(cfg['screen_pop'], 'screen_pop')} if 'screen_pop' in cfg else None
     windows_interaction = None
@@ -208,16 +211,22 @@ def _plain_filename(value, suffixes, error):
     return value
 
 
-def load_character(root, character_id):
+def character_document(root, character_id):
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', character_id):
         raise UserError('角色编号只能用小写英文、数字、下划线和短横线。')
     root = Path(root).resolve()
+    with (root / 'characters' / character_id / 'character.toml').open('rb') as handle:
+        cfg = tomllib.load(handle)
+    persona_path = (root / cfg['persona']).resolve()
+    if not persona_path.is_relative_to(root / 'persona'):
+        raise ValueError('persona must stay in persona directory')
+    return cfg, persona_path
+
+
+def load_character(root, character_id):
+    root = Path(root).resolve()
     try:
-        with (root / 'characters' / character_id / 'character.toml').open('rb') as handle:
-            cfg = tomllib.load(handle)
-        persona_path = (root / cfg['persona']).resolve()
-        if not persona_path.is_relative_to(root / 'persona'):
-            raise ValueError('persona must stay in persona directory')
+        cfg, persona_path = character_document(root, character_id)
         try:
             persona = persona_path.read_text(encoding='utf-8-sig').strip()
         except OSError as exc:
@@ -267,8 +276,6 @@ def load_character(root, character_id):
                 voice['model'] = voice['model'].strip()
 
         memory = dict(cfg.get('memory') or {})
-        memory.pop('mode', None)
-        memory.pop('ombre_port', None)
 
         profile = None
         if (raw_profile := cfg.get('profile')) is not None:
@@ -276,12 +283,10 @@ def load_character(root, character_id):
                 raise UserError('旧版 Markdown 档案（profile.learned = false）已停用，磁盘原文件已保留；请迁移到习得档案并移除 learned = false。')
             profile = {
                 'file': _plain_filename(raw_profile.get('file'), ('.md', '.json'), 'profile.file has an invalid name'),
-                'section_budgets': _resolve_section_budgets(raw_profile, strict=True),
+                'section_budgets': resolve_section_budgets(raw_profile),
             }
-            if (raw_budget := raw_profile.get('evidence_budget_ms')) is not None:
-                if type(raw_budget) is not int or not 100 <= raw_budget <= 10000:
-                    raise ValueError('profile.evidence_budget_ms must be an integer from 100 to 10000')
-                profile['evidence_budget_ms'] = raw_budget
+            if 'evidence_budget_ms' in raw_profile:
+                profile['evidence_budget_ms'] = resolve_evidence_budget(raw_profile)
             if isinstance(nested := raw_profile.get('relationship_base'), dict):
                 profile['relationship_base'] = relationship_settings(profile | {'relationship_base': nested})
 

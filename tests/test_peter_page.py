@@ -42,10 +42,10 @@ class PeterPageTests(unittest.TestCase):
                                                'text': 'Repair first, explain later.'})
         self.assertEqual(saved, {'ok': True})
         self.assertIn('Repair first', self.hub.chat.profile.read()['growth']['text'])
-        saved = persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': 'New persona'})
+        saved = persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': 'New persona', 'previous_text': 'Old persona'})
         self.assertEqual(saved['persona']['text'], 'New persona')
         self.assertEqual(self.hub.chat.cfg.persona, 'New persona')
-        saved = persona_versions.save_peter_page(self.hub.chat, {'action': 'save_user_persona', 'text': 'Lan is a painter.'})
+        saved = persona_versions.save_peter_page(self.hub.chat, {'action': 'save_user_persona', 'text': 'Lan is a painter.', 'previous_text': 'Lan is a designer.'})
         self.assertEqual(saved['user_persona']['text'], 'Lan is a painter.')
 
     def test_phone_profile_edit_is_visible_on_desktop_and_can_restore(self):
@@ -60,7 +60,7 @@ class PeterPageTests(unittest.TestCase):
                 status, _, raw = request(phone, path, {'action': 'load'})
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(raw)['persona']['text'], 'Old persona')
-                status, _, raw = request(phone, path, {'action': 'save_persona', 'text': 'Edited on phone'})
+                status, _, raw = request(phone, path, {'action': 'save_persona', 'text': 'Edited on phone', 'previous_text': 'Old persona'})
                 self.assertEqual(status, 200)
                 self.assertEqual(self.hub.chat.cfg.persona, 'Edited on phone')
                 self.assertEqual((self.root / 'persona' / 'test.md').read_text(
@@ -71,11 +71,11 @@ class PeterPageTests(unittest.TestCase):
                 self.assertEqual(page['persona']['text'], 'Edited on phone')
                 self.assertNotIn('learned', page)
                 self.assertEqual(request(phone, '/api/peter-page', {'action': 'load'})[0], 404)
-                status, _, raw = request(phone, path, {'action': 'save_user_persona', 'text': 'New user note'})
+                status, _, raw = request(phone, path, {'action': 'save_user_persona', 'text': 'New user note', 'previous_text': 'Lan is a designer.'})
                 self.assertEqual(status, 200)
                 original = json.loads(raw)['user_persona']['versions'][0]['name']
                 status, _, raw = request(desktop, path, {'action': 'restore', 'section': 'user_persona',
-                                                         'version': original}, key=phone_test.LOCAL_KEY)
+                                                         'version': original, 'previous_text': 'New user note'}, key=phone_test.LOCAL_KEY)
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(raw)['user_persona']['text'], 'Lan is a designer.')
                 versions = page['persona']['versions']
@@ -83,7 +83,7 @@ class PeterPageTests(unittest.TestCase):
                                if (self.root / 'persona' / 'versions' / row['name']).read_text(
                                    encoding='utf8').strip() == 'Old persona')
                 status, _, raw = request(phone, path, {
-                    'action': 'restore', 'section': 'persona', 'version': version,
+                    'action': 'restore', 'section': 'persona', 'version': version, 'previous_text': 'Edited on phone',
                 })
                 self.assertEqual(status, 200)
                 self.assertEqual(self.hub.chat.cfg.persona, 'Old persona')
@@ -206,7 +206,7 @@ class PeterPageTests(unittest.TestCase):
         with self.assertRaises(UserError):
             persona_versions.save_peter_page(self.hub.chat, {'action': 'save_learned', 'section': 'facts', 'text': 'x' * 5000})
         with self.assertRaises(UserError):
-            persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': '   '})
+            persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': '   ', 'previous_text': 'Old persona'})
 
     def test_phone_can_save_a_large_identity_reference(self):
         from PIL import Image
@@ -240,12 +240,20 @@ class PeterPageTests(unittest.TestCase):
             }, key=phone_test.LOCAL_KEY)
             self.assertEqual(status, 400)
             self.assertIn('过大', json.loads(body)['error'])
+            old = 'background ' * 10000
+            (self.root / 'persona/test.background.md').write_text(old, encoding='utf-8')
+            status, _, _ = request(desktop, '/api/character-page', {
+                'action': 'save_background', 'text': old + 'updated', 'previous_text': old,
+            }, key=phone_test.LOCAL_KEY)
+            self.assertEqual(status, 200)
         self.assertEqual(self.hub.chat.cfg.persona, 'Old persona')
 
     def test_stale_page_edits_and_restores_return_409_and_external_persona_edit_syncs(self):
         request = phone_test.MobileLanTest().request
         with phone_test.serve(create_local_server(self.hub, phone_test.LOCAL_KEY, 0)) as desktop:
             path = '/api/character-page'
+            # No legacy write path without a comparison baseline.
+            self.assertEqual(request(desktop, path, {'action': 'save_persona', 'text': 'NO_BASE'}, key=phone_test.LOCAL_KEY)[0], 400)
             # Stale persona edit returns 409 and preserves newer text.
             self.assertEqual(request(desktop, path, {'action': 'save_persona', 'text': 'NEW_PERSONA', 'previous_text': 'Old persona'}, key=phone_test.LOCAL_KEY)[0], 200)
             self.assertEqual(request(desktop, path, {'action': 'save_persona', 'text': 'STALE_PERSONA', 'previous_text': 'Old persona'}, key=phone_test.LOCAL_KEY)[0], 409)

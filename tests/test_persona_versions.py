@@ -1,5 +1,6 @@
-import shutil
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -49,27 +50,26 @@ class PersonaVersionsTests(unittest.TestCase):
         self.assertIsNone(persona_versions.snapshot(self.persona, at(1)))
 
 
-@unittest.skipUnless(shutil.which('powershell'), 'needs Windows PowerShell')
 class RestorePersonaTests(unittest.TestCase):
     def test_restore_picks_old_text_and_keeps_current(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'persona').mkdir()
-            shutil.copy(ROOT / 'scripts' / 'windows' / 'restore-persona.ps1', root)
-            persona = root / 'persona' / 'peter.md'
+            role = root / 'characters/iris'
+            role.mkdir(parents=True)
+            (role / 'character.toml').write_text('persona = "persona/iris.md"', encoding='utf-8')
+            persona = root / 'persona/iris.md'
             persona.write_bytes(b'Fictional one\n')
             persona_versions.snapshot(persona, at(1))
             persona.write_bytes(b'Fictional two\n')
             persona_versions.snapshot(persona, at(2))
             persona.write_bytes(b'Fictional three, unsaved\n')
-            result = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-                                     str(root / 'restore-persona.ps1'), '-Pick', '2'],
-                                    capture_output=True, timeout=60)
+            result = subprocess.run([sys.executable, '-m', 'scripts.windows.restore_persona', 'iris', '--pick', '2'],
+                                    cwd=root, env={**os.environ, 'PYTHONPATH': str(ROOT)}, capture_output=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(persona.read_bytes(), b'Fictional one\n')
-            texts = [item.read_bytes() for item in persona_versions.list_versions(persona)]
-            self.assertIn(b'Fictional three, unsaved\n', texts)
-            self.assertEqual(len(texts), 3)
+            self.assertEqual(len(persona_versions.list_versions(persona)), 3)
+            self.assertIn(b'Fictional three, unsaved\n', [item.read_bytes() for item in persona_versions.list_versions(persona)])
 
 
 if __name__ == '__main__':

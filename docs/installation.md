@@ -59,9 +59,11 @@ EMBED_API_KEY=你的硅基流动密钥      # 记忆向量召回用
 
 当前版本不保证旧程序能读取或运行新数据；历史冷备份保持原样，必要时使用对应历史提交在隔离环境离线处理。
 
-需要恢复已保存的人设时，双击 [restore-persona.cmd](../scripts/windows/restore-persona.cmd)。GitHub 与浏览器按 [现行接入说明](../HANDOFF.md#原生能力替换联调现行配置参考) 配置。
+需要恢复已保存的人设时，退出角色后双击 [restore-persona.cmd](../scripts/windows/restore-persona.cmd)（其他角色运行 `restore-persona.cmd <角色ID>`）。GitHub 与浏览器按 [现行接入说明](../HANDOFF.md#原生能力替换联调现行配置参考) 配置。
 
 ## 6. 模型与预算
+
+旧版升级（仅一次）：退出 VEIL、完成冷备份后，将 `persona/instructions/` 中的有效 `.md` 和 `.base.json` 原样移到 `data/peter/instructions/`（旧工具名改为当前工具名；如目标已存在不同内容，核对后再移，不覆盖）。如果 `.env` 已设置 `MINIMAX_VOICE_ID`，把它的实际值保存为 `data/peter/voice-id.txt` 的唯一一行，核对无误后删除 `.env` 的这一旧键，保留其余全部设置。已有角色的旧分区预算键如 `facts_max_bytes` 迁入 `[profile.section_budgets]` 的同名分区（`facts`）。新版本只读取新目录和角色音色文件，不读写旧入口；新建角色没有这些迁移步骤。
 
 默认角色配置在 `characters/peter/character.toml`，把 `provider = "deepseek"` 改成 `"gpt"` 会同时切换模型、接口、密钥名称与价格配置（GPT 需在 `.env` 填 `OPENAI_API_KEY`）。
 

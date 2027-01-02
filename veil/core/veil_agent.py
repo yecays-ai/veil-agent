@@ -659,18 +659,10 @@ def memory_available(cfg):
 
 
 def make_voice(root, cfg, store, budget):
-    from veil.chat.voice_output import (
-        VOICE_ID_FILE,
-        MiniMaxVoice,
-        load_voice_config,
-        migrate_voice_id,
-        read_voice_id,
-    )
-    path = store.root / cfg.id / VOICE_ID_FILE
-    if cfg.id == 'peter' and store.root.resolve() == (Path(root) / 'data').resolve():
-        migrate_voice_id(root, path)
+    from veil.chat.voice_output import VOICE_ID_FILE, MiniMaxVoice, load_voice_config
     if not cfg.voice or cfg.voice.get('provider') != 'minimax':
         return None
     model = cfg.voice.get('model')
-    config = load_voice_config(root, voice_id=read_voice_id(path), model=model)
-    return MiniMaxVoice(config, store, budget, cfg.id, root=root, model=model) if config else None
+    if load_voice_config(root, voice_path=store.root / cfg.id / VOICE_ID_FILE, model=model):
+        return MiniMaxVoice(root, store, budget, cfg.id, model=model)
+    return None

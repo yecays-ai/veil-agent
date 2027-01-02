@@ -15,12 +15,13 @@ _active_store = ContextVar('veil_prompt_store', default=None)
 
 
 def for_role(data_root, role_id, config_root=None):
-    """Per-role override store; only legacy peter performs one-time migration from persona/instructions."""
-    legacy = None
+    """Read only the role's own instruction directory."""
     if role_id == 'peter' and config_root is not None and Path(data_root).resolve() == (Path(config_root) / 'data').resolve():
         legacy = Path(config_root) / 'persona' / 'instructions'
-    return PromptStore(DEFAULTS, Path(data_root) / role_id / 'instructions',
-                       legacy_dir=legacy, source_prefix=f'data/{role_id}/instructions/')
+        if any(legacy.glob('*.md')) or (legacy / '.base.json').exists():
+            from veil.core.agent_types import UserError
+            raise UserError('请先按使用文档完成旧指令的一次性离线迁移。')
+    return PromptStore(DEFAULTS, Path(data_root) / role_id / 'instructions', source_prefix=f'data/{role_id}/instructions/')
 
 
 def set_default_store(prompt_store):

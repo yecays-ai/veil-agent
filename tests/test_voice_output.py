@@ -6,20 +6,18 @@ import urllib.error
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from veil.chat import bubbles
 from veil.chat import tool_schemas as chat_tools
 from veil.chat.voice_output import (
     MiniMaxVoice,
-    VoiceConfig,
     VoiceError,
     billed_characters,
     load_voice_config,
 )
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Character, Chat, Store, make_voice, self_facts
-from veil.paths import atomic_write_bytes
 
 
 class FakeResponse:
@@ -58,58 +56,44 @@ class VoiceOutputTests(unittest.TestCase):
                     'output_cny_per_million': Decimal('2')}
         self.cfg = Character('peter', 'Peter', 'fictional persona', 20, 50, provider, 'fake',
                              tools={'enabled': True, 'max_steps': 2, 'max_output_tokens': 50})
-        self.voice_cfg = VoiceConfig('secret', 'peter-voice', 'speech-2.8-hd', 'cn', Decimal('3.5'))
+        self.voice_path = self.store.root / 'peter' / 'voice-id.txt'
+        self.voice_path.parent.mkdir(parents=True)
+        self.voice_path.write_text('peter-voice', encoding='utf-8')
+        (self.root / '.env').write_text('MINIMAX_API_KEY=secret\nMINIMAX_MODEL=speech-2.8-hd\nMINIMAX_REGION=cn\n', encoding='utf-8')
 
     def test_incomplete_config_hides_voice_and_complete_config_uses_default_price(self):
         (self.root / '.env').write_text('MINIMAX_API_KEY=secret\nMINIMAX_VOICE_ID=id\n', encoding='utf-8')
-        self.assertIsNone(load_voice_config(self.root))
+        self.assertIsNone(load_voice_config(self.root, voice_path=self.voice_path))
+        self.voice_path.unlink()
         (self.root / '.env').write_text(
             'MINIMAX_API_KEY=secret\nMINIMAX_VOICE_ID=id\nMINIMAX_MODEL=speech-2.8-hd\n'
             'MINIMAX_REGION=global\n', encoding='utf-8')
-        self.assertIsNone(load_voice_config(self.root))  # never reads the old key as a voice ID
         self.cfg.voice = {'provider': 'minimax'}
-        self.assertIsNone(make_voice(self.root, self.cfg, Store(self.root / 'isolated-data'), self.budget))
-        self.assertIn('MINIMAX_VOICE_ID=id', (self.root / '.env').read_text(encoding='utf-8'))
         noel = Character('noel', 'Noel', 'fictional persona', 20, 50, self.cfg.provider, 'fake', voice={'provider': 'minimax'})
         self.assertIsNone(make_voice(self.root, noel, self.store, self.budget))
+        with self.assertRaises(UserError):
+            make_voice(self.root, self.cfg, self.store, self.budget)
+        path = self.store.root / 'peter' / 'voice-id.txt'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('id', encoding='utf-8')
         voice = make_voice(self.root, self.cfg, self.store, self.budget)
         self.assertIsInstance(voice, MiniMaxVoice)
-        self.assertEqual((voice.config.region, voice.config.cny_per_10k_chars), ('global', Decimal('3.5')))
-        path = self.store.root / 'peter' / 'voice-id.txt'
-        self.assertEqual(path.read_text(encoding='utf-8').strip(), 'id')
-        self.assertEqual((self.root / '.env').read_text(encoding='utf-8'),
-                         'MINIMAX_API_KEY=secret\nMINIMAX_MODEL=speech-2.8-hd\nMINIMAX_REGION=global\n')
-        self.assertEqual(make_voice(self.root, self.cfg, self.store, self.budget).config.voice_id, 'id')
+        config = load_voice_config(self.root, voice_path=path)
+        self.assertEqual((config.voice_id, config.region, config.cny_per_10k_chars), ('id', 'global', Decimal('3.5')))
+        # Removing the role setting cannot turn the global old key into a default again.
         path.unlink()
-        self.assertIsNone(make_voice(self.root, self.cfg, self.store, self.budget))
+        with self.assertRaises(UserError):
+            make_voice(self.root, self.cfg, self.store, self.budget)
         noel_path = self.store.root / 'noel' / 'voice-id.txt'
         noel_path.parent.mkdir(parents=True)
         noel_path.write_text('noel-voice', encoding='utf-8')
         noel_voice = make_voice(self.root, noel, self.store, self.budget)
         self.assertIsInstance(noel_voice, MiniMaxVoice)
-        self.assertEqual(noel_voice.config.voice_id, 'noel-voice')
         captured = {}
         payload = json.dumps({'base_resp': {'status_code': 0}, 'data': {'audio': b'ID3abc'.hex()}}).encode()
         noel_voice.opener = lambda req, timeout: (captured.update(json.loads(req.data)), FakeResponse(payload))[1]
         noel_voice.synthesize('hello')
         self.assertEqual(captured['voice_setting']['voice_id'], 'noel-voice')
-
-    def test_voice_migration_failure_preserves_both_files_and_blocks_start(self):
-        env = self.root / '.env'
-        original = 'MINIMAX_API_KEY=fake\nMINIMAX_VOICE_ID=old\nMINIMAX_MODEL=voice\nMINIMAX_REGION=global\n'
-        env.write_text(original, encoding='utf-8')
-        self.cfg.voice = {'provider': 'minimax'}
-        def fail_env(path, *args, **kwargs):
-            if path.resolve() == env.resolve():
-                raise OSError('fixture failure')
-            return atomic_write_bytes(path, *args, **kwargs)
-        with patch('veil.chat.voice_output.atomic_write_bytes', side_effect=fail_env):
-            with self.assertRaises(UserError):
-                make_voice(self.root, self.cfg, self.store, self.budget)
-        self.assertEqual(env.read_text(encoding='utf-8'), original)
-        self.assertEqual((self.store.root / 'peter' / 'voice-id.txt').read_text(encoding='utf-8').strip(), 'old')
-        self.assertEqual(make_voice(self.root, self.cfg, self.store, self.budget).config.voice_id, 'old')
-        self.assertNotIn('MINIMAX_VOICE_ID', env.read_text(encoding='utf-8'))
 
     def test_billing_counts_cjk_as_two_and_saves_relative_mp3_path(self):
         audio = b'ID3fictional-mp3'
@@ -124,7 +108,7 @@ class VoiceOutputTests(unittest.TestCase):
             captured['timeout'] = timeout
             return FakeResponse(payload)
 
-        voice = MiniMaxVoice(self.voice_cfg, self.store, self.budget, 'peter', opener=opener)
+        voice = MiniMaxVoice(self.root, self.store, self.budget, 'peter', opener=opener)
         media = voice.synthesize('你\U00020000A')
         self.assertEqual(billed_characters('你\U00020000A'), 5)
         self.assertEqual(self.budget.totals()[0], Decimal('0.00175'))
@@ -135,7 +119,7 @@ class VoiceOutputTests(unittest.TestCase):
         self.assertEqual((self.store.root / 'peter' / media['path']).read_bytes(), audio)
 
     def test_opener_exception_after_dispatch_leaves_no_pending_charge(self):
-        voice = MiniMaxVoice(self.voice_cfg, self.store, self.budget, 'peter',
+        voice = MiniMaxVoice(self.root, self.store, self.budget, 'peter',
                              opener=Mock(side_effect=RuntimeError('lost response')))
         with self.assertRaises(RuntimeError):
             voice.synthesize('hello')
@@ -143,7 +127,7 @@ class VoiceOutputTests(unittest.TestCase):
 
     def test_refused_voice_connection_releases_unsent_charge(self):
         opener = Mock(side_effect=urllib.error.URLError(ConnectionRefusedError('offline')))
-        voice = MiniMaxVoice(self.voice_cfg, self.store, self.budget, 'peter', opener=opener)
+        voice = MiniMaxVoice(self.root, self.store, self.budget, 'peter', opener=opener)
         with self.assertRaises(VoiceError) as failure:
             voice.synthesize('hello')
         self.assertFalse(failure.exception.outcome_unknown)
@@ -155,7 +139,7 @@ class VoiceOutputTests(unittest.TestCase):
 
         self.budget.daily = Decimal('0.00175')
         opener = Mock(return_value=FakeResponse(b'{"base_resp":{"status_code":0},"data":{"audio":"0000"}}'))
-        voice = MiniMaxVoice(self.voice_cfg, self.store, self.budget, 'peter', opener=opener)
+        voice = MiniMaxVoice(self.root, self.store, self.budget, 'peter', opener=opener)
         with self.assertRaises(VoiceError) as failure:
             voice.synthesize('hello')
         self.assertTrue(failure.exception.outcome_unknown)
@@ -167,7 +151,7 @@ class VoiceOutputTests(unittest.TestCase):
 
     def test_incomplete_response_becomes_unknown_outcome_voice_error(self):
         voice = MiniMaxVoice(
-            self.voice_cfg, self.store, self.budget, 'peter',
+            self.root, self.store, self.budget, 'peter',
             opener=lambda *_args, **_kwargs: IncompleteResponse(b''))
         with self.assertRaises(VoiceError) as caught:
             voice.synthesize('hello')
@@ -201,7 +185,7 @@ class VoiceOutputTests(unittest.TestCase):
     def test_wrong_key_is_not_retried_and_releases_the_voice_reservation(self):
         opener = Mock(side_effect=urllib.error.HTTPError(
             'https://api.minimaxi.com/v1/t2a_v2', 401, 'unauthorized', {}, None))
-        voice = MiniMaxVoice(self.voice_cfg, self.store, self.budget, 'peter', opener=opener)
+        voice = MiniMaxVoice(self.root, self.store, self.budget, 'peter', opener=opener)
         with self.assertRaisesRegex(VoiceError, '鉴权失败'):
             voice.synthesize('hello')
         opener.assert_called_once()

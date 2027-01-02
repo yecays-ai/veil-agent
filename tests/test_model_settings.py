@@ -44,7 +44,6 @@ from veil.core.veil_agent import (
 from veil.server.web_agent import start_server
 
 FAKE_API_CONFIG = ModelCase.fake
-RETIRED_CC = FAKE_API_CONFIG.replace('[providers.fake]', '[providers.claude_agent]\nkind = "claude_agent"')
 OFFICIAL_URLS = ('https://api.openai.com/v1', 'https://api.deepseek.com/v1')
 BROKEN_API = '\n[providers.broken]\nmodel = "broken-model"\n'
 
@@ -556,15 +555,7 @@ class ModelSettingsTests(ModelCase):
                     self.assertEqual(cfg.provider['cached_input_cny_per_million'], Decimal(1))
                     self.assertEqual(cfg.provider['max_input_tokens'], 32768)
 
-    def test_retired_provider_is_filtered_but_broken_default_is_rejected(self):
-        for selected, details in (('fake', FAKE_API_CONFIG + RETIRED_CC),
-                                  ('claude_agent', FAKE_API_CONFIG + RETIRED_CC),
-                                  ('claude_agent', RETIRED_CC + BROKEN_API + FAKE_API_CONFIG)):
-            with self.subTest(selected=selected, available=details):
-                self._write_character_provider(selected, details)
-                cfg = self.load()
-                self.assertEqual((cfg.provider_name, cfg.provider['model']), ('fake', 'fake-model'))
-                self.assertNotIn('builtin:claude_agent', {m['id'] for m in cfg.models.public()['models']})
+    def test_invalid_default_provider_is_rejected(self):
         self._write_character_provider('broken', BROKEN_API + FAKE_API_CONFIG)
         self.assertRaises(UserError, self.load)
 
@@ -573,11 +564,10 @@ class ModelSettingsTests(ModelCase):
         self.character.write_text(header + providers, encoding='utf-8')
 
     def test_saving_first_endpoint_and_model_works_without_a_chat_model(self):
-        self._write_character_provider('claude_agent')
+        self._write_character_provider('unconfigured')
         cfg = self.load()
         self.assertTrue(cfg.provider.get('missing'))
         self.assertIsNone(cfg.models.public()['use']['peter'])
-        self._write_character_provider('claude_agent', RETIRED_CC)
         hub = self.hub()
         cfg, model = hub.chat.cfg, hub.chat.model
         self.assertIsNone(cfg.models.public()['use']['peter'])

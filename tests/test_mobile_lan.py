@@ -838,7 +838,7 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, path, key=None)[0], 403)
             self.assertEqual(json.loads(self.request(port, path)[2])['persona']['text'],
                              'Existing desktop persona')
-            self.assertEqual(self.request(port, path, {'action': 'save_persona', 'text': 'Phone edit'})[0], 200)
+            self.assertEqual(self.request(port, path, {'action': 'save_persona', 'text': 'Phone edit', 'previous_text': 'Existing desktop persona'})[0], 200)
             self.assertEqual(json.loads(self.request(port, path)[2])['persona']['text'], 'Phone edit')
             count = len(calls)
             self.assertEqual(self.request(port, path, {'action': 'migrate_learned', 'apply': True})[0], 400)

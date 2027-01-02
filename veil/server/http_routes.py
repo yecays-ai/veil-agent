@@ -304,10 +304,12 @@ class ApiRoutes(ChatRoutes, WorkspaceRoutes):
             return http_response(500, {'error': identity_text(f'读取 {{character_name}} 页失败：{exc}', getattr(self.hub.chat, 'cfg', None))})
 
     def _post_peter_page(self, body):
-        # The page body is only allowed past the normal JSON bound for the optional identity image.
-        if not (isinstance(body, dict) and body.get('action') == 'save_identity_reference'):
-            if len(json.dumps(body, ensure_ascii=False).encode('utf-8')) > MAX_BODY:
-                return http_response(400, {'error': '保存内容过大；请缩短后再试。'})
+        # Keep the existing per-edit limit; a comparison base must not halve it.
+        if isinstance(body, dict) and body.get('action') != 'save_identity_reference':
+            previous = body.get('previous_text')
+            for part in ({k: v for k, v in body.items() if k != 'previous_text'}, previous):
+                if len(json.dumps(part, ensure_ascii=False).encode('utf-8')) > MAX_BODY:
+                    return http_response(400, {'error': '保存内容过大；请缩短后再试。'})
         try:
             return http_response(200, persona_versions.save_peter_page(self.hub.chat, body))
         except UserError as exc:

@@ -21,18 +21,12 @@ from veil.core.facts import visible_activity
 SECTIONS = ('facts', 'growth')
 ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
 SOURCE_RANK = {'user': 3, 'evidence': 2, 'character': 1}
-EVIDENCE_BUDGET_MS = 1200
 EVIDENCE_QUEUE_BUDGET_MS = 3000
 EVIDENCE_PAGE_ROWS = 200
 EVIDENCE_QUOTE_PAGES = 4
 EVIDENCE_SOURCE_PAGES = 4
 EVIDENCE_STAGE_PAGES = 5
 _NOT_READ = object()
-
-
-def _resolve_evidence_budget(settings, default_ms=EVIDENCE_BUDGET_MS):
-    raw = settings.get('evidence_budget_ms') if isinstance(settings, dict) else None
-    return raw if type(raw) is int and 100 <= raw <= 10000 else default_ms
 
 
 class _EvidenceBudget:
