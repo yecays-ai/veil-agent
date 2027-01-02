@@ -7,11 +7,13 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const wait=async(fn,label)=>{for(let i=0;i<160;i++){if(await fn())return;await delay(50)}throw Error(label)};
 (async()=>{
  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'veil-trial-test-'));app.setPath('userData',temp);await app.whenReady();
- const root=path.resolve(__dirname,'../ui/dist');
- protocol.handle('veiltrial',r=>{const f=path.resolve(root,'.'+decodeURIComponent(new URL(r.url).pathname));if(!f.startsWith(root+path.sep))return new Response('',{status:403});return net.fetch(pathToFileURL(f).href)});
+ const root=path.resolve(__dirname,'../ui/dist');const requestedWebps=new Set();
+ protocol.handle('veiltrial',r=>{const pathname=decodeURIComponent(new URL(r.url).pathname);if(pathname.endsWith('.webp'))requestedWebps.add(path.basename(pathname));const f=path.resolve(root,'.'+pathname);if(!f.startsWith(root+path.sep))return new Response('',{status:403});return net.fetch(pathToFileURL(f).href)});
  const win=new BrowserWindow({width:1280,height:850,show:false,webPreferences:{preload:path.join(__dirname,'react-chat-fixture.cjs'),contextIsolation:true,sandbox:true,backgroundThrottling:false}});
  win.webContents.on('preload-error',(_,f,e)=>console.error('preload',f,e));await win.loadURL('veiltrial://app/index.html?role=peter');const run=s=>win.webContents.executeJavaScript(s);
  await wait(()=>run("!!document.querySelector('.veil-floating-chat-header')&&document.querySelector('.veil-chat-pet img')?.naturalWidth===320"),'header or pet missing');
+ assert.equal(requestedWebps.size,1,'initial pet mount should load only its starting pose webp, got: '+[...requestedWebps].join(','));
+ assert.ok([...requestedWebps][0].startsWith('pet-sit-48fps-'),'unexpected initial pet pose: '+[...requestedWebps][0]);
  const verify=async(name)=>{await delay(700);
   const rect=await run("(()=>{const h=document.querySelector('.veil-chat-header-avatar'),p=document.querySelector('.veil-chat-pet-body'),s=document.querySelector('[data-chat-scroll]');return {avatar:h.getBoundingClientRect().toJSON(),pet:p.getBoundingClientRect().toJSON(),parent:p.parentElement.getBoundingClientRect().toJSON(),blur:getComputedStyle(h.parentElement.parentElement,'::before').backdropFilter,border:getComputedStyle(h).borderWidth,scroll:s.getBoundingClientRect().toJSON(),opacity:getComputedStyle(document.documentElement).getPropertyValue('--veil-chat-glass-opacity')}})()");
   console.log(name,JSON.stringify(rect));assert.equal(rect.border,'0px');assert.ok(rect.blur.includes('13.25px'));assert.ok(Number(rect.opacity)>0);

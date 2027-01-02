@@ -308,7 +308,9 @@ class LabPreview:
             entry = _safe_lab_file(self.lab, requested_path, page=True)
         except (OSError, ValueError, RuntimeError) as exc:
             return LabPreviewResult(f"Lab page rejected: {exc}"), "被拒绝", args["path"][:180]
-        stopped = should_stop or (lambda: False)
+        base_stopped = should_stop or (lambda: False)
+        timed_out = threading.Event()
+        stopped = lambda: timed_out.is_set() or base_stopped()
         result_queue = queue.Queue(maxsize=1)
 
         def worker():
@@ -322,6 +324,7 @@ class LabPreview:
         try:
             result, error = result_queue.get(timeout=self.timeout_seconds)
         except queue.Empty:
+            timed_out.set()
             return LabPreviewResult(
                 f"Lab preview timed out after {self.timeout_seconds} seconds; the chat can continue."), "超时", args["path"][:180]
         if error:

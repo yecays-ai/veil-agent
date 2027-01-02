@@ -110,7 +110,7 @@ export function WidgetCard({ kind, summary }: { kind: WidgetKind; summary: LiveP
     case "duo-stats":
       return <DuoStatsWidget summary={summary} />;
     case "todo":
-      return <TodoWidget revision={summary.lifeRevision} />;
+      return <TodoWidget revision={summary.lifeRevision} epoch={summary.viewEpoch} />;
     case "cassette":
     case "vinyl":
       return <RecordWidget vinyl={kind === "vinyl"} />;

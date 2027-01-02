@@ -77,6 +77,12 @@ class LabGameTests(unittest.TestCase):
         self.assertEqual((self.game / 'scores.jsonl').read_bytes(), b'')
         self.assertFalse(self.service.save(self.capability, self.score())['duplicate'])
 
+    def test_blank_lines_in_scores_log_do_not_block_saving_or_dedup(self):
+        log = self.game / 'scores.jsonl'
+        log.write_bytes(self.score('round_0001') + b'\n\n   \n')
+        self.assertTrue(self.service.save(self.capability, self.score('round_0001'))['duplicate'])
+        self.assertFalse(self.service.save(self.capability, self.score('round_0002'))['duplicate'])
+
     def test_invalid_scores_and_links_do_not_modify_other_files(self):
         other = self.game / 'notes.txt'
         other.write_text('keep', encoding='utf-8')

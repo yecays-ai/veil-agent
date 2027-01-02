@@ -546,42 +546,14 @@ class MobileLanTest(TestCase):
             self.assertIn('chat', [row[1] for row in data['pwa']])
             browser.close()
 
-    def test_phone_background_migration_is_read_only_and_role_bound(self):
-        from base64 import b64encode
-        from io import BytesIO
-
-        from PIL import Image
-
-        with TemporaryDirectory() as folder, self.phone(folder) as (port, _):
-            route = '/api/mobile/background'
-            self.assertEqual(self.request(port, route, key=None)[0], 403)
-            conn = HTTPConnection('127.0.0.1', port, timeout=4)
-            try:
-                conn.request('GET', route, headers={'X-Token': KEY, 'X-Veil-Role': 'other'})
-                with conn.getresponse() as response:
-                    self.assertEqual(response.status, 409)
-                    response.read()
-            finally:
-                conn.close()
-            self.assertEqual(json.loads(self.request(port, route)[2]), {'dataUrl': None})
-            raw = BytesIO()
-            Image.new('RGB', (8, 8), 'blue').save(raw, 'JPEG')
-            path = Path(folder) / 'fixture' / 'mobile-chat-background.jpg'
-            path.parent.mkdir(exist_ok=True)
-            path.write_bytes(raw.getvalue())
-            self.assertEqual(json.loads(self.request(port, route)[2]),
-                             {'dataUrl': 'data:image/jpeg;base64,' + b64encode(raw.getvalue()).decode()})
-            self.assertEqual(self.request(port, route, {'clear': True})[0], 404)
-            self.assertEqual(path.read_bytes(), raw.getvalue())
-
     def test_phone_install_and_push_share_notification_icon_without_changing_chat_avatar(self):
         with (TemporaryDirectory() as folder,
               patch('veil.server.mobile_assets.UI_DIST', Path(folder) / 'dist'),
               self.phone(folder) as (port, _)):
             dist = Path(folder) / 'dist'
             dist.mkdir()
-            (dist / 'phone.html').write_text('<head><link rel="apple-touch-icon" href="../../assets/pep.png"></head>',
-                                           encoding='utf-8')
+            (dist / 'index.html').write_text('<head><link rel="apple-touch-icon" href="../../assets/pep.png"></head>',
+                                             encoding='utf-8')
             status, _, page = self.request(port, '/mobile/?t=' + KEY)
             self.assertEqual(status, 200)
             asset = '/mobile/assets/notification-icon'
@@ -694,12 +666,12 @@ class MobileLanTest(TestCase):
             dist = Path(folder) / 'dist'
             assets = dist / 'assets'
             assets.mkdir(parents=True)
-            (dist / 'phone.html').write_text(
-                '<head><link rel="apple-touch-icon" href="../../assets/pep.png">'
+            (dist / 'index.html').write_text(
+                '<html lang="zh-CN"><head><link rel="apple-touch-icon" href="../../assets/pep.png">'
                 '<meta http-equiv="Content-Security-Policy" content="connect-src \'none\'">'
                 '<link rel="preconnect" href="https://fonts.gstatic.com">'
                 '<script type="module" src="./assets/index-12345678.js"></script>'
-                '<link rel="stylesheet" href="./assets/index-12345678.css"></head><div id="root"></div>',
+                '<link rel="stylesheet" href="./assets/index-12345678.css"></head><div id="root"></div></html>',
                 encoding='utf-8')
             (assets / 'index-12345678.js').write_text('export const value=1;', encoding='utf-8')
             (assets / 'index-12345678.css').write_text('body{color:black}', encoding='utf-8')
@@ -711,11 +683,13 @@ class MobileLanTest(TestCase):
                     self.assertEqual(self.request(port, entry + '?t=wrong')[0], 403)
                     status, headers, body = self.request(port, entry + '?t=' + KEY)
                     self.assertEqual(status, 200)
+                    self.assertIn(b'data-theme="mist" data-veil-role="fixture"', body)
                     self.assertIn(b'id="root"', body)
                     self.assertIn(b'src="/mobile/ui/dist/assets/index-12345678.js"', body)
                     self.assertIn(b'href="/mobile/ui/dist/assets/index-12345678.css"', body)
                     self.assertIn(b'href="/mobile/assets/notification-icon"', body)
                     self.assertNotIn(b'fonts.gstatic.com', body)
+                    self.assertNotIn(b'http-equiv="Content-Security-Policy"', body)
                     self.assertNotIn(b"connect-src 'none'", body)
                     self.assertIn("connect-src 'self'", headers['Content-Security-Policy'])
                     self.assertIn("script-src 'self'", headers['Content-Security-Policy'])

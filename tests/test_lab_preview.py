@@ -203,14 +203,26 @@ class LabPreviewToolTests(unittest.TestCase):
         self.assertEqual(preview.invoke({"path": "lab/game.html", "extra": True})[1], "被拒绝")
 
     def test_timeout_is_reported_without_blocking_the_caller(self):
-        def slow(*_args):
-            threading.Event().wait(0.2)
-            return {"loaded": True, "errors": [], "blocked": [], "resource_failures": [], "screenshot": b"x"}
+        seen_stopped = threading.Event()
+        released = threading.Event()
+
+        def slow(_lab, _entry, stopped):
+            try:
+                for _ in range(40):
+                    if stopped():
+                        seen_stopped.set()
+                        break
+                    threading.Event().wait(0.01)
+                return {"loaded": True, "errors": [], "blocked": [], "resource_failures": [], "screenshot": b"x"}
+            finally:
+                released.set()
 
         preview = LabPreview(self.root, platform_enabled=True, timeout_seconds=0.02, runner=slow)
         result, state, _ = preview.invoke({"path": "lab/game.html"})
         self.assertEqual(state, "超时")
         self.assertIn("timed out", result)
+        self.assertTrue(released.wait(1.0))
+        self.assertTrue(seen_stopped.is_set())
 
 
 class LabPreviewChatImageTests(unittest.TestCase):

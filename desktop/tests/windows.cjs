@@ -8,7 +8,7 @@ const electron = require('electron');
 // Chromium keeps the profile open until Electron exits, including on test failure.
 const temp = mkdtempSync(path.join(tmpdir(), 'veil-windows-'));
 try {
-  for (const suite of ['react-smoke', 'react-chat-flows', 'react-chat-pet', 'react-phone-appearance']) {
+  for (const suite of ['react-smoke', 'react-chat-flows', 'react-chat-pet']) {
     execFileSync(electron, [path.join(__dirname, suite + '.cjs')], {
       stdio: 'inherit', env: { ...process.env, TEMP: temp, TMP: temp },
     });

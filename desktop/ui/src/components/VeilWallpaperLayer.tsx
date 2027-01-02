@@ -64,16 +64,45 @@ export function saveAppearance(next: DesktopAppearance) {
 
 export function VeilWallpaperLayer({
   imageUrl,
-  opacity,
+  opacity = 1,
   blur,
+  scrim,
+  fit = "cover",
+  inset,
   readingPage = false,
 }: {
   imageUrl: string | null;
-  opacity: number;
+  opacity?: number;
   blur: number;
+  scrim?: number;
+  fit?: "cover" | "contain";
+  inset?: string;
   readingPage?: boolean;
 }) {
   if (!imageUrl) return null;
+  if (scrim !== undefined) {
+    return (
+      <>
+        <div
+          aria-hidden="true"
+          className="absolute z-0 bg-cover bg-center pointer-events-none"
+          style={{
+            inset: inset ?? "-24px",
+            backgroundSize: fit,
+            backgroundRepeat: "no-repeat",
+            backgroundImage: `url("${imageUrl}")`,
+            filter: `blur(${blur}px)`,
+            transform: "scale(1.04)",
+          }}
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 z-0 pointer-events-none"
+          style={{ background: "var(--veil-canvas-bg)", opacity: Math.max(0, Math.min(0.88, scrim / 100)) }}
+        />
+      </>
+    );
+  }
   const stops = readingPage ? [76, 68, 78] : [48, 32, 52];
   return (
     <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">

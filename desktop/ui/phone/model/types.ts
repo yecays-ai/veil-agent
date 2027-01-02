@@ -62,7 +62,6 @@ export interface DesktopState {
   dock: BuiltinAppId[];
   folders: Record<FolderId, DesktopFolder>;
   wallpaperFit?: "cover" | "contain";
-  legacyDecoration?: Record<string, unknown>;
   wallpaperBlur?: number; // 0..24 px
   wallpaperScrim?: number; // 0..85 %
 }
@@ -75,7 +74,8 @@ export interface LivePhoneSummary {
   balanceYuan: number | null;
   lastMessageText: string;
   quotes: string[];
-  lifeRevision: number;
+  lifeRevision?: number;
+  viewEpoch: number;
   footprintRevision?: string;
   activityStats?: ActivityStats;
   lastMessageTime: string;

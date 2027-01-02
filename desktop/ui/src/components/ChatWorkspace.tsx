@@ -40,7 +40,7 @@ export interface ChatWorkspaceProps {
   appearance: DesktopAppearance;
   onChangeAppearance: (next: DesktopAppearance) => void;
   chatWallpaperUrl: string | null;
-  onChangeChatWallpaper: (url: string | null) => void;
+  onChangeChatWallpaper: (url: string | null) => void | Promise<void>;
   intent: ChatIntent;
   onNavigate: (id: NavId) => void;
   onOpenLifeRecord: (life: LifeTarget) => void;
@@ -84,7 +84,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
 
   const composerPresence = () =>
     lock.current || delivery.stickerPending() || (!document.hidden && (tray.current ||
-      (mobile && document.documentElement.classList.contains("phone-keyboard-open")) ||
+      document.documentElement.classList.contains("phone-keyboard-open") ||
       (isEditingMobileDraft?.() ?? (document.hasFocus() && !!document.activeElement?.matches("[data-chat-draft]")))));
 
   function syncComposing(active = composerPresence(), reason?: "input" | "renew") {
@@ -359,7 +359,15 @@ export function ChatWorkspace(props: ChatWorkspaceProps) {
         {replying ? "当前回复结束后开启新对话，历史聊天会保留。" : "历史聊天会保留，只重置当前对话上下文。"}
       </ConfirmDialog>
       <ChatSettingsDrawer
-        {...props}
+        mobile={mobile}
+        appearance={props.appearance}
+        onChangeAppearance={props.onChangeAppearance}
+        chatWallpaperUrl={props.chatWallpaperUrl}
+        onChangeChatWallpaper={props.onChangeChatWallpaper}
+        characterStyle={props.characterStyle}
+        onCharacterStyle={props.onCharacterStyle}
+        phonePush={props.phonePush}
+        onPhonePush={props.onPhonePush}
         showInteraction={showInteraction}
         onToggleInteraction={(enabled) => setShowInteractionRaw(String(enabled))}
         showPet={showPet}

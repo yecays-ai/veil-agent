@@ -70,7 +70,7 @@ export type AppearanceProps = {
   appearance?: DesktopAppearance;
   onChangeAppearance?: (next: DesktopAppearance) => void;
   wallpaperUrl?: string | null;
-  onChangeWallpaper?: (dataUrl: string | null) => void;
+  onChangeWallpaper?: (dataUrl: string | null) => void | Promise<void>;
 };
 
 export function SettingsAppearanceTab(props: AppearanceProps & { configOverview: ConfigOverviewState }) {
