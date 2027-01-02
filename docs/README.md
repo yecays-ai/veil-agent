@@ -2,6 +2,10 @@
 
 仓库根目录的 [`README.md`](../README.md) 是项目首页；这里按用途列出当前文档；旧工单与报告查 Git 历史，不作为当前施工指令。
 
+## Peter 观察日记
+
+- [Peter 观察日记](peter-observations/README.md)：生活故事与公开脱敏记忆体检。
+
 ## 上手
 
 | 文档 | 什么时候看 |

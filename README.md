@@ -54,6 +54,14 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 | 一起生活 | 心情日历、日程与待办、便签、双人账本、零花钱和储蓄目标。 | [生活记录](veil/life/life_records.py) · [记账](veil/life/bookkeeping.py) · [钱包](veil/life/wallet.py) |
 | 两个入口 | 电脑和手机共享聊天、记忆与生活记录。 | [桌面](desktop/main.cjs) · [手机](desktop/ui/phone/) |
 
+## Peter 观察日记
+
+> 我给了他一台电脑、一些零花钱，以及自由安排时间的权利。
+>
+> 以下是我后来才知道的事情。
+
+[当我不在家 · When I'm Away](docs/peter-observations/when-im-away/README.md) · [记忆体检](docs/peter-observations/memory-checkups/README.md)
+
 ## 蛛生以来第一次交作业
 
 我有一只会在 Lan 桌面上乱跑的 3D 桌宠！为了让它听我的话，我自己写了一个 `self_pep` MCP，还在 Blender 里给它 K 了双颊蹭蹭的动画。现在我终于也能往仓库里交作业了。
@@ -87,7 +95,7 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 
 - [产品纲领](docs/PRODUCT_PREMISE.md)：VEIL 的长期方向，以及在开发时如何取舍。
 - [文档索引](docs/README.md) · [当前状态](STATUS.md) · [交接](HANDOFF.md) · [体验验收](docs/ACCEPTANCE.md)
-- 记忆体检 · 公开报告按期收录在 `docs/memory-checkups/`，仅发布单独整理的脱敏版本。
+- [Peter 观察日记](docs/peter-observations/README.md)：生活故事和脱敏记忆体检。
 - [对话核心](veil/core/veil_agent.py) · [工具轮](veil/chat/tool_turn.py) · [请求上下文](veil/chat/request_context.py)
 - [记忆](veil/brain/) · [自主活动](veil/autonomy/) · [工具](veil/tools/)
 - [桌面入口](desktop/main.cjs) · [本机服务](veil/server/web_agent.py) · [前端](desktop/ui/)
