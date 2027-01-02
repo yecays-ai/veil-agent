@@ -3295,13 +3295,38 @@ class WebTests(unittest.TestCase):
         self.assertEqual(action.payload['id'], event['id'])
 
     def test_concurrent_distinct_sends_have_one_atomic_winner(self):
+        calendar_entered, resume_calendar, polled = (threading.Event() for _ in range(3))
+        raced = threading.Event()
+        claim_background = self.hub.background_state.claim_due
+
+        def calendar_probe(*_):
+            calendar_entered.set()
+            if not resume_calendar.wait(5):
+                raise TimeoutError('test never released calendar probe')
+
+        def scheduled_probe(_chat):
+            if self.hub.input_coordinator.submission_pending:
+                raced.set()
+
+        def background_probe(*args, **kwargs):
+            if resume_calendar.is_set():
+                polled.set()
+            return claim_background(*args, **kwargs)
+
         def scenario(_):
             self._wait_web_idle()
+            self.assertTrue(calendar_entered.wait(3))
             with self._during_admission({'text': 'one', 'request_id': 'race-one'}):
+                resume_calendar.set()
+                self.assertTrue(polled.wait(3))
+                self.assertFalse(raced.is_set(), 'Scheduled work claimed while admission held the store lock')
                 self.assertEqual(self.call('/api/send', {'text': 'two', 'request_id': 'race-two'})[0], 409)
             self._wait_web_event(kind='assistant')
 
-        self.run_loop(scenario)
+        with (patch('veil.tools.user_notices.claim_calendar_work', side_effect=calendar_probe),
+              patch('veil.tools.user_notices.claim_due_scheduled_work', side_effect=scheduled_probe),
+              patch.object(self.hub.background_state, 'claim_due', side_effect=background_probe)):
+            self.run_loop(scenario)
         self.model.assert_called_once()
 
     def test_approval_buttons_apply_once_to_the_exact_open_card(self):
