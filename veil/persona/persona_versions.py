@@ -95,8 +95,8 @@ def write_page_file(path, text):
     if not isinstance(text, str):
         raise UserError('内容必须是文字。')
     path.parent.mkdir(parents=True, exist_ok=True)
-    snapshot(path)
     try:
+        snapshot(path, required=True)
         atomic_write_bytes(path, (text.rstrip() + ('\n' if text.strip() else '')).encode('utf-8'),
                            mode=None, sync_parent=False)
     except OSError as exc:

@@ -44,10 +44,13 @@ class PersonaVersionsTests(unittest.TestCase):
         self.assertEqual(first.read_text(encoding='utf-8'), 'Fictional persona one\n')
         self.assertEqual(second.read_text(encoding='utf-8'), 'Fictional persona two\n')
 
-    def test_unwritable_folder_does_not_raise(self):
+    def test_unwritable_folder_allows_startup_but_not_overwrite(self):
         self.write('Fictional persona one\n')
         (self.persona.parent / 'versions').write_text('a file, not a folder')
         self.assertIsNone(persona_versions.snapshot(self.persona, at(1)))
+        with self.assertRaises(persona_versions.UserError):
+            persona_versions.write_page_file(self.persona, 'Replacement')
+        self.assertEqual(self.persona.read_bytes(), b'Fictional persona one\n')
 
 
 class RestorePersonaTests(unittest.TestCase):

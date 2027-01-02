@@ -659,11 +659,14 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const views=['activity','context','peter','my-profile','me','memory','workspace-events','brain-health','brain-recall','brain-cognition','life','more','mcp','chat'];
   for(const view of views){
     const calls=viewCalls(view);
+    const expectedConflict=c=>view==='peter' && c.status===409 && c.method==='POST'
+      && c.path==='/api/character-page' && c.action==='save_persona';
+    assert.equal(calls.filter(expectedConflict).length,view==='peter'?2:0);
     const unexpected=calls.filter(c=>{
       const probe=blockedActivity.get(c.path);
       const expectedDenial=view==='activity' && c.status===403 && blockedActivity.has(c.path)
         && c.method===(probe?'POST':'GET') && c.action===probe?.action;
-      return c.status!==200 && !expectedDenial;
+      return c.status!==200 && !expectedDenial && !expectedConflict(c);
     });
     assert.deepEqual(unexpected,[],'unexpected API failure over entire detached lifetime: '+view);
     console.log(view+': '+[...new Set(calls.filter(c=>c.status===200).map(c=>c.path.split('?')[0]))].join(', '));
