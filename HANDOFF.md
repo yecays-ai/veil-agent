@@ -3,14 +3,11 @@
 ## 当前接手
 
 - 正式版本、未部署 PR 与剩余板块见 [STATUS.md](STATUS.md)；体验确认只看 [验收清单](docs/ACCEPTANCE.md)。不重复历史流水账。
-- 下一轮授权部署时一起核对 #811–#814 的本机配置与数据：#811 存量角色日历/目标编辑归属，#813 已废弃配置字段与 Dream 历史，#814 当前模型协议及计费类型。先冷备、隔离验证，仅迁移真实存在且需要的存量字段，不延长废弃兼容。
-- 更新后核对桌面包版本、托盘与桌面/后端高完整性、后端 ready、认证手机网关与角色原配置；健康重新配对和快捷指令真机上报另验，不承诺 Huawei 向 Apple Health 的同步。Garden 官方桥连接断开按[官方接入步骤](docs/examples/README.md#garden-通知唤醒可选)由用户检查并恢复。纯文档不部署。
-- 1 月 6 日七日记忆对照，1 月 8 日关注长期规模、指纹写放大、锁竞争和 Dream 扫描；不改正式记忆来做验收。#813 部署后的第一个完整夜晚，分别统计自动/手动整理、实际请求、成功响应、费用与读写结果。
 - 新功能先复用既有入口；不为历史冷备长期维护旧规则。真需恢复按[恢复说明](docs/backup-and-restore.md)在隔离副本处理。
 
 ## 原生能力替换联调（现行配置参考）
 
-- **Chrome Bridge**：[固定上游源码](https://github.com/ShalomObongo/chrome-bridge-mcp/tree/4a19963)。Node.js 20+ 在固定安装目录 `%LOCALAPPDATA%\VEIL\chrome-bridge` 执行 `npm ci --ignore-scripts`，应用 [本仓库前台补丁](docs/examples/chrome-bridge-foreground.patch)，执行 `node ./node_modules/typescript/bin/tsc -p tsconfig.json`。加载同目录下 `extension` 并设置端口 18787；扩展 ID 与配对 token 分别填写实例 `.env` 的 `CHROME_BRIDGE_EXTENSION_ID`、`CHROME_BRIDGE_TOKEN`，不提交凭据。更新时保留配对，重编译并重新加载扩展、重启桥，核对实际前台和截图。现有 Chrome 登录态沿用。明确的支付、发布、发送或其他敏感动作按授权；不能把批准当作已执行，Stop 不撤销已发出动作。未经实际核对和用户授权不登记商家扫码交接配置。
+- **Chrome Bridge**：[固定上游源码](https://github.com/ShalomObongo/chrome-bridge-mcp/tree/4a19963)。Node.js 20+ 在固定安装目录 `%LOCALAPPDATA%\VEIL\chrome-bridge` 执行 `npm ci --ignore-scripts`，应用 [本仓库前台补丁](docs/examples/chrome-bridge-foreground.patch)，执行 `node ./node_modules/typescript/bin/tsc -p tsconfig.json`。加载同目录下 `extension` 并设置端口 18787；扩展 ID 与配对 token 分别填写实例 `.env` 的 `CHROME_BRIDGE_EXTENSION_ID`、`CHROME_BRIDGE_TOKEN`；在扩展设置中填写同一个配对 token，不提交凭据。更新时保留配对，重编译并重新加载扩展、重启桥，核对实际前台和截图。现有 Chrome 登录态沿用。明确的支付、发布、发送或其他敏感动作按授权；不能把批准当作已执行，Stop 不撤销已发出动作。未经实际核对和用户授权不登记商家扫码交接配置。
 - **官方 GitHub MCP**：v1.14.0 stdio，可执行文件在 PATH、`.deps/github-mcp-server/` 或 Go bin。实例 `.env` 使用 `GITHUB_PERSONAL_ACCESS_TOKEN`、`GH_TOKEN` 或 `GITHUB_TOKEN`；仅向登记的官方服务注入。按实际工具目录及已授权分组使用；自建服务独立授权。角色关闭 web 时不启动受管网页/GitHub 服务，先决条件不齐不自动启用。
 - **桌面控制**：部署后须核对桌面包与后端高完整性（普通权限进程可能无法操作高完整性窗口）。普通窗口发现、启动、观察与点击共用系统入口；敏感动作当次确认，普通操作不再按软件或控件名单授权。回执需核实际可见结果。
 - **小红书、Lab**：沿用 Chrome Bridge 登录态；Lan 当前暂停自动浏览，不另开旧侧车。Lab 继续使用现有文件、预览和已授权宿主执行工具。

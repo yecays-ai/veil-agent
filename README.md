@@ -50,7 +50,7 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 | --- | --- | --- |
 | 自主生活 | 即使我不在，他也可以有自己的活动、写日记、主动来找我，或者选择什么都不做。 | [自主活动](veil/autonomy/autonomy.py) · [想法](veil/autonomy/thoughts.py) · [文件工具](veil/tools/host_files.py) |
 | 电脑里的生活 | 自己听歌、逛淘宝、看视频、制作或打印小礼物。 | [电脑操作](veil/windows/) · [MCP](veil/integrations/) · [打印](scripts/veil_printer_mcp.py) |
-| 双向互动 | 拍一拍、改备注和签名、拉黑、收藏、表情回应、悄悄话。 | [互动](veil/chat/interactions.py) · [悄悄话与历史回查](veil/chat/chat_search.py) |
+| 双向互动 | 拍一拍、改备注和签名、拉黑、收藏、表情回应、悄悄话。 | [互动感知](veil/interaction.py) · [消息操作](veil/chat/message_actions.py) · [悄悄话与历史回查](veil/chat/chat_search.py) |
 | 一起生活 | 心情日历、日程与待办、便签、双人账本、零花钱和储蓄目标。 | [生活记录](veil/life/life_records.py) · [记账](veil/life/bookkeeping.py) · [钱包](veil/life/wallet.py) |
 | 两个入口 | 电脑和手机共享聊天、记忆与生活记录。 | [桌面](desktop/main.cjs) · [手机](desktop/ui/phone/) |
 
@@ -99,7 +99,7 @@ VEIL 所做的，是为他提供连续的记忆、生活环境，以及将想法
 - [对话核心](veil/core/veil_agent.py) · [工具轮](veil/chat/tool_turn.py) · [请求上下文](veil/chat/request_context.py)
 - [记忆](veil/brain/) · [自主活动](veil/autonomy/) · [工具](veil/tools/)
 - [桌面入口](desktop/main.cjs) · [本机服务](veil/server/web_agent.py) · [前端](desktop/ui/)
-- Windows 当前入口：[初始化后端](setup.bat)、[构建桌面](setup-desktop.bat)、[桌面启动](start-desktop.vbs)、[更新](update-main.cmd)；根目录的旧 Python 命令用于兼容已有入口，实际模块见[仓库导航](docs/architecture/repo-layout.md)。
+- Windows 当前入口：[初始化后端](setup.bat)、[构建桌面](setup-desktop.bat)、[桌面启动](start-desktop.vbs)、[更新](update-main.cmd)；Python 模块入口见[仓库导航](docs/architecture/repo-layout.md)。
 
 ## 特别感谢
 
