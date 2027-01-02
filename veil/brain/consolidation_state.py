@@ -6,7 +6,6 @@ from veil.brain.storage.primitives import event_clock_time as _parse_dt  # noqa:
 from veil.brain.storage.primitives import load_json_dict
 
 EXPERIENCE_DEFAULTS = {'enabled': False, 'day_end': '23:30', 'recent_days': 3, 'recent_chars': 1500}
-_RETIRED_SETTINGS = {'min_chars', 'floor_chars', 'idle_minutes', 'day_end_idle_minutes', 'daily_budget_cny'}
 
 
 def load_experience_settings(raw):
@@ -14,7 +13,7 @@ def load_experience_settings(raw):
     settings = dict(EXPERIENCE_DEFAULTS)
     if raw is None:
         return settings
-    if not isinstance(raw, dict) or set(raw) - set(EXPERIENCE_DEFAULTS) - _RETIRED_SETTINGS:
+    if not isinstance(raw, dict) or set(raw) - set(EXPERIENCE_DEFAULTS):
         raise ValueError('memory.experience has unknown keys')
     for key in raw.keys() & settings.keys():
         value = raw[key]

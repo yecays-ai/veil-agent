@@ -105,7 +105,6 @@ const dreamResult: Record<string, string> = {
   completed: "本次整理已完成",
   no_pending_progress: "已自主结束，本晚不再自动整理",
   empty_response: "模型未返回整理结果，材料已保留",
-  incomplete_read: "长记忆尚未读完，仍在待整理列表中",
   output_truncated: "整理输出被截断",
   reasoning_exhausted: "推理用完了可用输出额度",
   settings_changed: "设置已变化，将使用新配置",

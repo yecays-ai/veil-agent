@@ -75,8 +75,8 @@ def consolidation_status(hub, *, runs_limit=12):
     return _with_consolidator(hub, lambda c: c.status(runs_limit=runs_limit), reading=True)
 
 
-def consolidation_history(hub):
-    return _with_consolidator(hub, lambda c: c.history(), reading=True)
+def consolidation_history(hub, *, before=''):
+    return _with_consolidator(hub, lambda c: c.history(before=before), reading=True)
 
 
 def set_consolidation_settings(hub, values, *, expected_revision=None):

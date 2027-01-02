@@ -210,6 +210,12 @@ class P4P5BrainRoutesTest(TestCase):
         consolidation = self.hub.chat.consolidation = Mock()
         consolidation.history.return_value = {'available': True, 'recent_runs': []}
         self.assertTrue(self.get('/api/peter-page?view=cognition')['consolidation']['available'])
+        consolidation.history.assert_called_once_with(before='')
+        consolidation.history.reset_mock()
+        profile.read_version_history.reset_mock()
+        self.assertTrue(self.get('/api/character-page?view=dream-history&before=cons-old')['available'])
+        consolidation.history.assert_called_once_with(before='cons-old')
+        profile.read_version_history.assert_not_called()
         consolidation.status.assert_not_called()
         profile.read_version_history.side_effect = OSError('fixture history unavailable')
         with self.assertLogs('veil.server.local_http', level='WARNING'):

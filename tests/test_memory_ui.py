@@ -402,6 +402,15 @@ window.veilDesktop = new Proxy({
         hub.chat = fixtures.Chat(fixture.cfg, fixture.store, fixture.budget, None, memory=fixture.memory,
                                  tools=fixture.tools, memory_tools=fixture.native, notices=notices)
         hub.chat.experience = worker
+        for i in range(14):
+            fixture.store.append(hub.chat.consolidation.log_file, {
+                'run_id': f'dream-fixture-{i}', 'status': 'completed', 'model': 'fixture-model',
+                'finished_at': f'2026-12-29T02:{i:02}:00+08:00',
+                'note': f'Fictional Dream note {i:02}', 'prompt_tokens': 1234,
+                'inputs': {'new_memory_ids': ['fixture-memory'], 'autonomy_ids': [],
+                           **({'chat_ids': []} if i == 13 else {})},
+                **({'model_responses': 2} if i == 13 else {}),
+            })
         self.addCleanup(hub.chat.mcp_services.close)
         desk = start_server(hub, 'fixture-token', 0)
         self.addCleanup(desk.server_close)
@@ -453,6 +462,23 @@ window.veilDesktop = new Proxy({
         expect(phone.get_by_role('tab', name='共同经历', selected=True)).to_be_visible()
         phone.get_by_role('tab', name='记忆档案').click()
         expect(phone).to_have_url(home + '&view=memory')
+        phone.get_by_role('tab', name='习得认知').click()
+        dream_desktop, _, dream_errors = self.open_page('', request=rpc, view='brain-cognition', detached=True)
+        for client in (phone, dream_desktop):
+            history = client.locator('article').filter(has=client.get_by_role('heading', name='认知整理历史'))
+            expect(history.locator('details')).to_have_count(12)
+            latest = history.locator('details').first
+            latest.locator('summary').click()
+            expect(latest.get_by_text('已读 1 条记忆 · 0 次活动 · 0 条聊天', exact=True)).to_be_visible()
+            expect(latest.get_by_text('fixture-model · 2 次模型响应', exact=True)).to_be_visible()
+            history.get_by_role('button', name='查看更多').click()
+            expect(history.locator('details')).to_have_count(14)
+            history.locator('details').last.locator('summary').click()
+            expect(history.get_by_text('Fictional Dream note 00', exact=True)).to_be_visible()
+            expect(history.locator('details').last.get_by_text('材料数量 1 条记忆 · 0 次活动', exact=True)).to_be_visible()
+            expect(history.get_by_text('输入 1,234', exact=False).last).to_be_visible()
+            expect(history.get_by_role('button', name='查看更多')).to_have_count(0)
+        self.assertFalse(dream_errors, dream_errors)
         phone.goto(home + '&view=brain-home')
         association = phone.get_by_role('switch', name='联想候选')
         expect(association).to_be_checked()
