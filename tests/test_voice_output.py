@@ -6,7 +6,7 @@ import urllib.error
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.chat import bubbles
 from veil.chat import tool_schemas as chat_tools
@@ -17,7 +17,9 @@ from veil.chat.voice_output import (
     billed_characters,
     load_voice_config,
 )
+from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Character, Chat, Store, make_voice, self_facts
+from veil.paths import atomic_write_bytes
 
 
 class FakeResponse:
@@ -64,14 +66,25 @@ class VoiceOutputTests(unittest.TestCase):
         (self.root / '.env').write_text(
             'MINIMAX_API_KEY=secret\nMINIMAX_VOICE_ID=id\nMINIMAX_MODEL=speech-2.8-hd\n'
             'MINIMAX_REGION=global\n', encoding='utf-8')
-        config = load_voice_config(self.root)
-        self.assertEqual((config.region, config.cny_per_10k_chars), ('global', Decimal('3.5')))
-        self.assertIsNone(make_voice(self.root, self.cfg, self.store, self.budget))
+        self.assertIsNone(load_voice_config(self.root))  # never reads the old key as a voice ID
         self.cfg.voice = {'provider': 'minimax'}
-        self.assertIsInstance(make_voice(self.root, self.cfg, self.store, self.budget), MiniMaxVoice)
+        self.assertIsNone(make_voice(self.root, self.cfg, Store(self.root / 'isolated-data'), self.budget))
+        self.assertIn('MINIMAX_VOICE_ID=id', (self.root / '.env').read_text(encoding='utf-8'))
         noel = Character('noel', 'Noel', 'fictional persona', 20, 50, self.cfg.provider, 'fake', voice={'provider': 'minimax'})
         self.assertIsNone(make_voice(self.root, noel, self.store, self.budget))
-        noel.voice = {'provider': 'minimax', 'voice_id': 'noel-voice'}
+        voice = make_voice(self.root, self.cfg, self.store, self.budget)
+        self.assertIsInstance(voice, MiniMaxVoice)
+        self.assertEqual((voice.config.region, voice.config.cny_per_10k_chars), ('global', Decimal('3.5')))
+        path = self.store.root / 'peter' / 'voice-id.txt'
+        self.assertEqual(path.read_text(encoding='utf-8').strip(), 'id')
+        self.assertEqual((self.root / '.env').read_text(encoding='utf-8'),
+                         'MINIMAX_API_KEY=secret\nMINIMAX_MODEL=speech-2.8-hd\nMINIMAX_REGION=global\n')
+        self.assertEqual(make_voice(self.root, self.cfg, self.store, self.budget).config.voice_id, 'id')
+        path.unlink()
+        self.assertIsNone(make_voice(self.root, self.cfg, self.store, self.budget))
+        noel_path = self.store.root / 'noel' / 'voice-id.txt'
+        noel_path.parent.mkdir(parents=True)
+        noel_path.write_text('noel-voice', encoding='utf-8')
         noel_voice = make_voice(self.root, noel, self.store, self.budget)
         self.assertIsInstance(noel_voice, MiniMaxVoice)
         self.assertEqual(noel_voice.config.voice_id, 'noel-voice')
@@ -80,6 +93,23 @@ class VoiceOutputTests(unittest.TestCase):
         noel_voice.opener = lambda req, timeout: (captured.update(json.loads(req.data)), FakeResponse(payload))[1]
         noel_voice.synthesize('hello')
         self.assertEqual(captured['voice_setting']['voice_id'], 'noel-voice')
+
+    def test_voice_migration_failure_preserves_both_files_and_blocks_start(self):
+        env = self.root / '.env'
+        original = 'MINIMAX_API_KEY=fake\nMINIMAX_VOICE_ID=old\nMINIMAX_MODEL=voice\nMINIMAX_REGION=global\n'
+        env.write_text(original, encoding='utf-8')
+        self.cfg.voice = {'provider': 'minimax'}
+        def fail_env(path, *args, **kwargs):
+            if path.resolve() == env.resolve():
+                raise OSError('fixture failure')
+            return atomic_write_bytes(path, *args, **kwargs)
+        with patch('veil.chat.voice_output.atomic_write_bytes', side_effect=fail_env):
+            with self.assertRaises(UserError):
+                make_voice(self.root, self.cfg, self.store, self.budget)
+        self.assertEqual(env.read_text(encoding='utf-8'), original)
+        self.assertEqual((self.store.root / 'peter' / 'voice-id.txt').read_text(encoding='utf-8').strip(), 'old')
+        self.assertEqual(make_voice(self.root, self.cfg, self.store, self.budget).config.voice_id, 'old')
+        self.assertNotIn('MINIMAX_VOICE_ID', env.read_text(encoding='utf-8'))
 
     def test_billing_counts_cjk_as_two_and_saves_relative_mp3_path(self):
         audio = b'ID3fictional-mp3'

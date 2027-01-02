@@ -103,9 +103,8 @@ class Chat:
         from veil.tools.user_notices import UserNotices
 
         prompts.validate()
-        from veil.core.runtime_env import config_root
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
-        self.prompts = prompts.for_role(store.root, cfg.id, config_root(cfg))
+        self.prompts = prompts.for_role(store.root, cfg.id, getattr(cfg, 'root', None))
         self.turn, self.bg, self.model_router = TurnState(), None, ModelRouter(store, cfg.id, models=cfg.models)
         self.path, self.session_path = f'{cfg.id}/chat.jsonl', store.root / cfg.id / 'chat-session.json'
         self.outbox = AutonomyOutbox(self)
@@ -660,9 +659,18 @@ def memory_available(cfg):
 
 
 def make_voice(root, cfg, store, budget):
-    from veil.chat.voice_output import MiniMaxVoice, load_voice_config
+    from veil.chat.voice_output import (
+        VOICE_ID_FILE,
+        MiniMaxVoice,
+        load_voice_config,
+        migrate_voice_id,
+        read_voice_id,
+    )
+    path = store.root / cfg.id / VOICE_ID_FILE
+    if cfg.id == 'peter' and store.root.resolve() == (Path(root) / 'data').resolve():
+        migrate_voice_id(root, path)
     if not cfg.voice or cfg.voice.get('provider') != 'minimax':
         return None
-    voice_id, model, allow_env = cfg.voice.get('voice_id'), cfg.voice.get('model'), cfg.id == 'peter'
-    config = load_voice_config(root, voice_id=voice_id, model=model, allow_env_voice_id=allow_env)
-    return MiniMaxVoice(config, store, budget, cfg.id, root=root, voice_id=voice_id, model=model, allow_env_voice_id=allow_env) if config else None
+    model = cfg.voice.get('model')
+    config = load_voice_config(root, voice_id=read_voice_id(path), model=model)
+    return MiniMaxVoice(config, store, budget, cfg.id, root=root, model=model) if config else None

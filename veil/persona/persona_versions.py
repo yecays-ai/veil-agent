@@ -9,7 +9,7 @@ from pathlib import Path
 
 from veil import prompts
 from veil.core.agent_types import UserError, identity_text, now
-from veil.paths import atomic_write_bytes, file_identity
+from veil.paths import atomic_write_bytes
 from veil.prompts.store import MAX_BYTES as DIRECTIVE_BYTES
 
 VERSION_DIR = 'versions'
@@ -114,31 +114,22 @@ def write_page_file(path, text):
 
 
 def sync_persona(cfg, *, force=False):
-    """Keep cfg.persona aligned with the authoritative persona file when it changes on disk."""
+    """Read the authoritative file; only in-memory fixtures have no file."""
     raw_path = getattr(cfg, 'persona_path', None)
-    current = getattr(cfg, 'persona', None) or ''
     if not raw_path:
         if force:
             raise UserError('这个角色没有本机人设文件。')
-        return current
+        return getattr(cfg, 'persona', None) or ''
     path = Path(raw_path)
     try:
-        ident = file_identity(path.stat())
-    except OSError as exc:
-        if force:
-            raise UserError(f'读不到人设：{exc}') from exc
-        return current
-    if not force and getattr(cfg, '_persona_file_id', None) == ident:
-        return current
-    try:
         text = path.read_text(encoding='utf-8-sig').strip()
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise UserError(f'读不到人设：{exc}') from exc
     if not text:
-        raise UserError('人设文件为空，没有保存。' if force else '人设文件为空，请填写后重试。')
+        raise UserError('人设文件为空，请填写后重试。')
     if force:
         snapshot(path)
-    cfg.persona, cfg._persona_file_id = text, ident
+    cfg.persona = text
     return text
 
 

@@ -1,5 +1,6 @@
 """Voice transport for MiniMax playback and SenseVoice transcription."""
 import http.client
+import io
 import json
 import logging
 import re
@@ -14,12 +15,14 @@ from decimal import Decimal
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, getproxies, urlopen
 
+from veil.core.agent_types import UserError
 from veil.core.runtime_env import env_file
 from veil.core.url_requests import NoRedirect, url_request_not_sent
 from veil.paths import atomic_write_bytes
 
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 MAX_RESPONSE_BYTES = MAX_AUDIO_BYTES * 2 + 64 * 1024
+VOICE_ID_FILE = 'voice-id.txt'
 REGION_HOSTS = {'cn': 'https://api.minimaxi.com', 'global': 'https://api.minimax.io'}
 CJK = re.compile(r'[\u3400-\u9fff\U00020000-\U000323af]')
 logger = logging.getLogger(__name__)
@@ -43,14 +46,12 @@ class VoiceError(Exception):
         self.user_message, self.outcome_unknown = user_message, outcome_unknown
 
 
-def load_voice_config(root, *, voice_id=None, model=None, allow_env_voice_id=True):
+def load_voice_config(root, *, voice_id=None, model=None):
     from dotenv import dotenv_values
     values = dotenv_values(env_file(root), interpolate=False, encoding='utf-8-sig')
     api_key = str(values.get('MINIMAX_API_KEY') or '').strip()
     region = str(values.get('MINIMAX_REGION') or '').strip().lower()
-    chosen_voice = (str(voice_id).strip() if isinstance(voice_id, str) else '') or (
-        str(values.get('MINIMAX_VOICE_ID') or '').strip() if allow_env_voice_id else ''
-    )
+    chosen_voice = str(voice_id or '').strip()
     chosen_model = (str(model).strip() if isinstance(model, str) else '') or str(values.get('MINIMAX_MODEL') or '').strip()
     if not all((api_key, chosen_voice, chosen_model)) or region not in REGION_HOSTS:
         return None
@@ -61,6 +62,45 @@ def load_voice_config(root, *, voice_id=None, model=None, allow_env_voice_id=Tru
     except Exception:
         return None
     return VoiceConfig(api_key, chosen_voice, chosen_model, region, rate)
+
+
+def read_voice_id(path):
+    try:
+        return path.read_text(encoding='utf-8-sig').strip()
+    except FileNotFoundError:
+        return ''
+
+
+def migrate_voice_id(root, path):
+    """Retire the old Peter-only key after the local role file is verified."""
+    from dotenv.parser import parse_stream
+
+    env = env_file(root)
+    try:
+        stat = env.stat()
+        original = env.read_bytes()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise UserError('无法读取旧音色配置，未启动。') from exc
+    try:
+        raw = original.decode('utf-8-sig')
+        bindings = list(parse_stream(io.StringIO(raw)))
+        key = 'MINIMAX_VOICE_ID'
+        old_values = [b.value for b in bindings if b.key == key]
+        if not old_values:
+            return
+        old = str(old_values[-1] or '').strip()
+        if old:
+            if not path.exists():
+                atomic_write_bytes(path, (old + '\n').encode('utf-8'), replace=False)
+            if read_voice_id(path) != old:
+                raise UserError('Peter 的新旧音色不同，请核对角色音色文件后再迁移。')
+        cleaned = ''.join(b.original.string for b in bindings if b.key != key)
+        bom = b'\xef\xbb\xbf' if original.startswith(b'\xef\xbb\xbf') else b''
+        atomic_write_bytes(env, bom + cleaned.encode('utf-8'), expected=stat)
+    except (OSError, UnicodeError) as exc:
+        raise UserError('Peter 的旧音色迁移未完成，未启动；请检查本地文件。') from exc
 
 
 def billed_characters(text):
@@ -84,9 +124,9 @@ def _read_bounded(response):
 
 class MiniMaxVoice:
     def __init__(self, config, store, budget, character, *, opener=DEFAULT_OPEN, root=None,
-                 voice_id=None, model=None, allow_env_voice_id=True):
+                 model=None):
         self.root, self.config, self.store, self.budget, self.character, self.opener = root, config, store, budget, character, opener
-        self.voice_id, self.model, self.allow_env_voice_id = voice_id, model, allow_env_voice_id
+        self.model = model
         self.media_root = store.root / character / 'media'
 
     def _request(self, text, cfg):
@@ -125,9 +165,8 @@ class MiniMaxVoice:
 
     def synthesize(self, text):
         chars = billed_characters(text)
-        cfg = (load_voice_config(self.root, voice_id=self.voice_id, model=self.model,
-                                 allow_env_voice_id=self.allow_env_voice_id)
-               if self.root is not None else self.config)
+        cfg = (load_voice_config(self.root, voice_id=read_voice_id(self.store.root / self.character / VOICE_ID_FILE),
+                                 model=self.model) if self.root is not None else self.config)
         if cfg is None:
             raise VoiceError('MiniMax 配置不完整，未发送。')
         amount = Decimal(chars) * cfg.cny_per_10k_chars / Decimal(10_000)

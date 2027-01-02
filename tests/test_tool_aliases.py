@@ -20,8 +20,12 @@ class ToolNameTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'tool.beg_lan.md').write_text('Owner instructions', encoding='utf-8')
-            text = PromptStore(prompts.DEFAULTS, root)
+            legacy = root / 'legacy'
+            legacy.mkdir()
+            (legacy / 'tool.beg_lan.md').write_text('Owner instructions', encoding='utf-8')
+            text = PromptStore(prompts.DEFAULTS, root / 'current', legacy_dir=legacy)
+            self.assertFalse((legacy / 'tool.beg_lan.md').exists())
+            self.assertTrue((root / 'current' / 'tool.request_approval.md').is_file())
             self.assertEqual(text.tool_overrides()['request_approval'], 'Owner instructions')
             text.save_tool('request_approval', 'Updated instructions')
             self.assertEqual(text.tool_overrides()['request_approval'], 'Updated instructions')

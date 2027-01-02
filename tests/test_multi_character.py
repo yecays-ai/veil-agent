@@ -33,6 +33,7 @@ class MultiCharacterTests(unittest.TestCase):
 
     def test_ghost_first_request_and_renamed_config(self):
         for cfg in (self.cfg, replace(self.cfg, name='Echo', user_name='Mira', persona='You are Echo.')):
+            Path(cfg.persona_path).write_text(cfg.persona, encoding='utf-8')
             model = Mock(return_value=('Fictional reply.', 100, 10, 0))
             chat = Chat(cfg, self.store, Budget(self.store), model, output=lambda _: None)
             chat.send('An offline greeting.')
@@ -151,7 +152,8 @@ class MultiCharacterTests(unittest.TestCase):
         fixture = (self.root / 'characters/ghost/character.toml').read_text(encoding='utf-8')
         (nova_dir / 'character.toml').write_text(fixture.replace('Ghost', 'Nova').replace('ghost', 'nova').replace('"Lan"', '"Robin"'), encoding='utf-8')
         (self.root / 'persona/nova.md').write_text('You are Nova, a fictional companion.', encoding='utf-8')
-        cfgs = (replace(self.cfg, name='Echo', user_name='Mira', persona='You are Echo.'), load_character(self.root, 'nova'))
+        (self.root / 'persona/ghost.md').write_text('You are Echo.', encoding='utf-8')
+        cfgs = (replace(self.cfg, name='Echo', user_name='Mira'), load_character(self.root, 'nova'))
         hubs = []
         for cfg in cfgs:
             with self.subTest(role=cfg.id):

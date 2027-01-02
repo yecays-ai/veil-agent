@@ -269,3 +269,6 @@ class PeterPageTests(unittest.TestCase):
             dream_msgs = self.hub.chat.consolidation._build_messages(
                 {'last_success_at': '', 'counts': {}, 'new_memories': [], 'autonomy_items': []}, 8000, 0.4, [], self.hub.chat.cfg.provider)
             self.assertEqual(dream_msgs[0]['content'], 'DREAM_EXTERNAL_EDIT')
+            (self.root / 'persona' / 'test.md').unlink()
+            with self.assertRaises(UserError):
+                persona_versions.sync_persona(self.hub.chat.cfg)

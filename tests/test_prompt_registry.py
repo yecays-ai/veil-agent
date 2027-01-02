@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
 
 from tests.chat_fixture import write_character
@@ -70,6 +70,27 @@ class PromptStoreTests(unittest.TestCase):
             (defaults / 'chat.stay_silent.md').write_text('Default B', encoding='utf-8')
             self.assertTrue(s2.status('chat.stay_silent', s2.baseline())['default_changed'])
 
+    def test_failed_migration_cannot_start_or_resurrect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy = root / 'persona' / 'instructions' / 'voice.frame.md'
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text('OLD', encoding='utf-8')
+            target = root / 'data' / 'peter' / 'instructions' / legacy.name
+            isolated = prompts.for_role(root / 'isolated-data', 'peter', root)
+            self.assertEqual(isolated.text('voice.frame'), isolated.default('voice.frame'))
+            self.assertTrue(legacy.exists())
+            with patch.object(Path, 'rename', side_effect=OSError('move unavailable')):
+                with self.assertRaises(UserError):
+                    prompts.for_role(root / 'data', 'peter', root)
+            self.assertEqual(legacy.read_text(encoding='utf-8'), 'OLD')
+            self.assertFalse(target.exists())
+            current = prompts.for_role(root / 'data', 'peter', root)
+            current.reset('voice.frame')
+            self.assertFalse(legacy.exists())
+            self.assertEqual(prompts.for_role(root / 'data', 'peter', root).text('voice.frame'),
+                             current.default('voice.frame'))
+
     def test_role_isolation_tool_descriptions_and_safe_templates(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -99,7 +120,7 @@ class PromptStoreTests(unittest.TestCase):
                 self.addCleanup(c.mcp_services.close)
             self.assertEqual(prompts.text('voice.frame', chats['peter']), 'LEGACY_PETER')
             self.assertFalse(legacy_file.exists())
-            self.assertTrue(legacy_file.with_name('voice.frame.md.migrated').exists())
+            self.assertEqual(chats['peter'].prompts.override_path('voice.frame').read_text(encoding='utf-8'), 'LEGACY_PETER')
             instructions.save_page(chats['peter'], {'id': 'voice.frame', 'text': 'NEW_PETER'})
             chats['peter'].prompts.override_path('voice.frame').unlink()
             default_frame = chats['peter'].prompts.default('voice.frame')

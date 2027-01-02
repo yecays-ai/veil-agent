@@ -931,7 +931,6 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
     stable, changing = _runtime_facts(chat, request, stamp, system_event, interactions)
     persona_text = sync_persona(chat.cfg)
     request.cfg.persona = persona_text
-    request.cfg._persona_file_id = getattr(chat.cfg, '_persona_file_id', None)
     ongoing = _identity_context(request, stable, chat.profile, chat.user_persona, chat.voice_style)
     request.read_tools, request.experience_entries = reading_tools(tool_schema), []
     request.experience_message = request.experience_original = (

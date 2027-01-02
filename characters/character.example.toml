@@ -7,7 +7,7 @@ max_output_tokens = 8192
 
 # [voice]
 # provider = "minimax"
-# voice_id = "your-character-voice-id"
+# Put the voice ID in data/<role>/voice-id.txt (one line).
 
 [providers.deepseek]
 model = "deepseek-flash"

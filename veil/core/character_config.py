@@ -9,7 +9,7 @@ from veil.brain.learned_context import _resolve_section_budgets
 from veil.brain.relationship_base import settings as relationship_settings
 from veil.core.agent_types import CHAT_MODEL_SLOT, UserError
 from veil.core.model_settings import ModelSettings, SettingsError
-from veil.paths import file_identity, lab_name_problem, path_key
+from veil.paths import lab_name_problem, path_key
 from veil.persona import persona_versions
 from veil.persona.background import background_path
 from veil.persona.voice_style import voice_path
@@ -45,7 +45,6 @@ class Character:
     root: str = None
     user_name: str = '用户'
     model_revision: int = None
-    _persona_file_id: tuple = None
 
 
 def positive_int(value):
@@ -260,11 +259,12 @@ def load_character(root, character_id):
         if voice is not None:
             if voice.get('provider') != 'minimax':
                 raise ValueError('unsupported voice provider')
-            for key in ('voice_id', 'model'):
-                if key in voice:
-                    if not isinstance(voice[key], str) or not voice[key].strip():
-                        raise ValueError(f'voice.{key} must be a non-empty string')
-                    voice[key] = voice[key].strip()
+            if 'voice_id' in voice:
+                raise UserError('角色音色 ID 请保存到 data/<角色>/voice-id.txt，而不是 character.toml。')
+            if 'model' in voice:
+                if not isinstance(voice['model'], str) or not voice['model'].strip():
+                    raise ValueError('voice.model must be a non-empty string')
+                voice['model'] = voice['model'].strip()
 
         memory = dict(cfg.get('memory') or {})
         memory.pop('mode', None)
@@ -311,7 +311,6 @@ def load_character(root, character_id):
             persona_path=str(persona_path), background=str(bg_path), voice_style=str(vs_path),
             models=models, model_revision=models.revision, context={'work_checkpoint': keep_checkpoint},
             user_persona=user_persona, root=str(root), user_name=str(cfg.get('user_name') or '用户'),
-            _persona_file_id=file_identity(persona_path.stat()),
         )
     except UserError:
         raise
