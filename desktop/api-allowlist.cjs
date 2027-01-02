@@ -42,7 +42,7 @@ const WRITE = new Map([
 
 function allowedDetachedRequest(view, { pathname, searchParams }, body) {
   if (!view || view === 'chat') return true;
-  if (pathname === '/api/character-page' || pathname === '/api/peter-page') {
+  if (pathname === '/api/character-page') {
     if (!body && searchParams.has('view')) return BRAIN.includes(view);
     return PROFILE.includes(view) || BRAIN.includes(view);
   }

@@ -45,7 +45,7 @@ def _normalized_input(text):
 
 
 def _translate(text, chat, cfg):
-    messages = [{'role': 'user', 'content': prompts.text('chat.bubble_translation') + '\n\n' + _normalized_input(text)}]
+    messages = [{'role': 'user', 'content': prompts.text('chat.bubble_translation', chat) + '\n\n' + _normalized_input(text)}]
     output, _, _, _, finish = chat.budget.request_model(
         cfg, chat.model, messages, category='translation', accounting='translation', role='translation',
         detail=True, thinking='prefer_disabled', request_timeout=_REQUEST_TIMEOUT)

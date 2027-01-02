@@ -2,32 +2,12 @@
 import re
 
 from veil import prompts
+from veil.core.profile_config import RELATIONSHIP_MAX_CHARS, relationship_settings
 
-# Allow 1500 bytes of saved text plus uncertainty markers and separators.
-DEFAULT_MAX_CHARS = 1700
-
-DEFAULTS = {'enabled': True, 'max_chars': DEFAULT_MAX_CHARS}
 DROP_LIST_LIMIT = 40
 
 _UNCERTAIN_PREFIX = '(not confirmed yet) '
 _NOTE_MARKER = re.compile(r'^(?:[-*+•]\s+|\d{1,3}[.)]\s+)')
-
-
-def settings(profile_cfg):
-    """`[profile] relationship_base` with defaults; a bad value falls back, never raises."""
-    raw = (profile_cfg or {}).get('relationship_base')
-    raw = raw if isinstance(raw, dict) else {}
-    result = dict(DEFAULTS)
-    if raw.get('enabled') is False:
-        result['enabled'] = False
-    budgets = (profile_cfg or {}).get('section_budgets')
-    stored = budgets.get('relationship') if isinstance(budgets, dict) else None
-    stored = stored if type(stored) is int and stored > 0 else 1500
-    result['max_chars'] = max(DEFAULT_MAX_CHARS, stored + 200)
-    max_chars = raw.get('max_chars')
-    if type(max_chars) is int and 80 <= max_chars <= 4000:
-        result['max_chars'] = max_chars
-    return result
 
 
 def _normal(text):
@@ -64,7 +44,7 @@ def matching_note_lines(lines, targets, *, key=None):
     return matched
 
 
-def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
+def select(items, *, notes='', max_chars=RELATIONSHIP_MAX_CHARS):
     notes_lines = [part.splitlines() for part in paragraphs(notes)]
     kept = []
     seen_text = set()
@@ -109,7 +89,7 @@ def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS):
 
 def build(projection, profile_cfg=None):
     """Render this request's relationship base from the same snapshot as the other sections."""
-    options = settings(profile_cfg)
+    options = relationship_settings(profile_cfg)
     items, notes = projection['relationship_items'], projection['notes']
     if not options['enabled']:
         return {'items': [], 'reason': 'disabled'}

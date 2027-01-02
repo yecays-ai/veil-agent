@@ -68,7 +68,6 @@ persistent_append_file = "growth-journal.md"
 lab = "lab"
 lab_max_write_bytes = 200000
 enabled = true
-folder = "data/peter/workspace"
 max_steps = 0 # Auto: finish by progress, budget, or stop.
 # Peter opens these groups through expand_capability; tool_groups.py defines always-offered tools.
 # Public web tools open together through the web group.
@@ -104,7 +103,6 @@ daily_budget_cny = "1"
 [profile]
 # The file stem identifies the SQLite profile and its revision history.
 file = "learned-context.json"
-learned = true
 # Ticket 422: the small stable relationship base carried into every normal request. It is built from
 # the relationship items (confirmed / uncertain / outdated) in the same file, whole items only, and it
 # is never dropped silently: a part that no longer fits is recorded as degraded. To change these

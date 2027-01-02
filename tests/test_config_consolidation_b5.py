@@ -25,7 +25,6 @@ from veil.core.veil_agent import Chat, Store, make_model
 from veil.server.web_agent import Hub
 
 CHAR_TOML = """
-id = "probe"
 name = "Probe"
 persona = "persona/probe.md"
 provider = "alpha"
@@ -52,7 +51,6 @@ cached_input_cny_per_million = "0.5"
 output_cny_per_million = "2"
 
 [autonomy]
-enabled = true
 interval_minutes = 60
 daily_budget_cny = "2"
 daily_max_runs = 4
@@ -370,6 +368,24 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                     self.assertEqual(cs2['settings'], cs['settings'])
                 finally:
                     clients2.close()
+
+    def test_neutral_starter_templates_load_cleanly_with_safe_defaults(self):
+        repo = Path(__file__).resolve().parents[1]
+        example_persona = (repo / 'persona' / 'peter.example.md').read_text(encoding='utf-8')
+        self.assertNotIn('Peter', example_persona)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'characters' / 'nova').mkdir(parents=True)
+            (root / 'persona').mkdir()
+            (root / 'characters' / 'nova' / 'character.toml').write_text(
+                (repo / 'characters' / 'character.example.toml').read_text(encoding='utf-8'), encoding='utf-8')
+            (root / 'persona' / 'companion.md').write_text(example_persona, encoding='utf-8')
+            cfg = load_character(root, 'nova')
+            self.assertEqual((cfg.name, cfg.user_name), ('Companion', 'User'))
+            self.assertFalse(cfg.tools.get('host_execution', False))
+            self.assertFalse((cfg.tools.get('desktop_file_read') or {}).get('enabled', False))
+            for attr in ('web', 'windows_observation', 'windows_interaction', 'screen_pop', 'glance'):
+                self.assertFalse((getattr(cfg, attr) or {}).get('enabled', False), attr)
 
 
 if __name__ == '__main__':

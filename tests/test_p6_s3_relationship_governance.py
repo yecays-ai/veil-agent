@@ -7,11 +7,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.test_learned_context import add_note, replace_note
-from veil.brain.learned_context import SECTION_BUDGETS, LearnedContext
+from veil.brain.learned_context import LearnedContext
 from veil.brain.relationship_base import build as build_relationship_base
 from veil.brain.relationship_base import select as select_relationship_base
 from veil.brain.storage.veil_brain import SCHEMA as BRAIN_SCHEMA
 from veil.core.agent_types import UserError
+from veil.core.profile_config import SECTION_BUDGETS
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
 
@@ -118,7 +119,8 @@ class ProfileBudgetTests(ProfileFixture):
     def test_load_character_ignores_legacy_max_bytes_cap(self):
         cfg = _load_profile(self.root, 'max_bytes = 0\nevidence_budget_ms = 2500\n')
         self.assertEqual(cfg.profile['section_budgets'], SECTION_BUDGETS)
-        self.assertEqual(cfg.profile['max_bytes'], 8400)
+        self.assertNotIn('learned', cfg.profile)
+        self.assertNotIn('max_bytes', cfg.profile)
         self.assertEqual(cfg.profile['evidence_budget_ms'], 2500)
 
 class CapacityAndPresentationBudgetTests(ProfileFixture):

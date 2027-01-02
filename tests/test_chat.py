@@ -386,7 +386,9 @@ class ChatTests(unittest.TestCase):
         with patch.object(prompts, 'text', side_effect=lambda key: 'off' if key == 'memory.heart' else base_text(key)):
             chat.send('Read a saved idea.')
         first, last = captured
-        self.assertTrue(any(idea in str(message.get('content', '')) for message in first))
+        idea_msgs = [str(m.get('content', '')) for m in first if idea in str(m.get('content', ''))]
+        self.assertTrue(idea_msgs)
+        self.assertFalse(any(m.startswith('Where I left off emotionally:') for m in idea_msgs))
         self.assertTrue(any(message['role'] == 'tool' and idea in message['content'] for message in last))
         from veil.system import request_snapshots
         record = request_snapshots.recent(self.store.root, cfg.id)[0]
@@ -754,31 +756,31 @@ class ChatTests(unittest.TestCase):
             self.assertNotIn('An update written before the clear.', str(self.model.call_args))
 
     def test_editable_instruction_matches_actual_next_request_and_preserves_old_snapshot(self):
-        from veil import prompts
-        from veil.prompts.store import PromptStore
         from veil.system import request_snapshots
-        with patch.object(prompts, '_store', PromptStore(prompts.DEFAULTS, self.root / 'instructions')):
-            self.chat.send('before edit')
-            first = request_snapshots.recent(self.store.root, 'test')[0]['request_id']
-            old = request_snapshots.for_request(self.store.root, 'test', first)['steps'][-1]
-            prompts.store().save('system.facts', 'Fictional edited system instruction.')
-            self.chat.send('after edit')
-            latest = request_snapshots.recent(self.store.root, 'test')[0]['request_id']
-            record = request_snapshots.for_request(self.store.root, 'test', latest)['steps'][-1]
-            actual = self.model.call_args.args[0]
-            self.assertEqual([block['text'] for block in record['blocks']],
-                             [request_snapshots._text(message.get('content')) for message in actual])
-            block = next(block for block in record['blocks'] if block['label'] == 'system.facts')
-            self.assertIn('Fictional edited system instruction.', block['text'])
-            self.assertEqual(block['source'], 'persona/instructions/system.facts.md')
-            self.assertEqual(block['instruction_id'], 'system.facts')
-            self.assertTrue(block['overridden'])
-            self.assertEqual(record['blocks'][0]['label'], 'identity.persona')
-            self.assertEqual(record['blocks'][0]['source'], 'persona/test.md')
-            self.assertEqual(record['blocks'][-1]['role'], 'user')
-            self.assertIn('history', [part['label'] for part in record['blocks']])
-            self.assertGreaterEqual(record['cache_prefix'], 1)
-            self.assertEqual(request_snapshots.for_request(self.store.root, 'test', first)['steps'][-1], old)
+        self.chat.send('before edit')
+        first = request_snapshots.recent(self.store.root, 'test')[0]['request_id']
+        old = request_snapshots.for_request(self.store.root, 'test', first)['steps'][-1]
+        self.chat.prompts.save(
+            'system.facts',
+            'Fictional edited system instruction. {name} ({provider}/{model}, {rounds}). {memory}{tools}{voice}',
+        )
+        self.chat.send('after edit')
+        latest = request_snapshots.recent(self.store.root, 'test')[0]['request_id']
+        record = request_snapshots.for_request(self.store.root, 'test', latest)['steps'][-1]
+        actual = self.model.call_args.args[0]
+        self.assertEqual([block['text'] for block in record['blocks']],
+                         [request_snapshots._text(message.get('content')) for message in actual])
+        block = next(block for block in record['blocks'] if block['label'] == 'system.facts')
+        self.assertIn('Fictional edited system instruction.', block['text'])
+        self.assertEqual(block['source'], 'data/test/instructions/system.facts.md')
+        self.assertEqual(block['instruction_id'], 'system.facts')
+        self.assertTrue(block['overridden'])
+        self.assertEqual(record['blocks'][0]['label'], 'identity.persona')
+        self.assertEqual(record['blocks'][0]['source'], 'persona/test.md')
+        self.assertEqual(record['blocks'][-1]['role'], 'user')
+        self.assertIn('history', [part['label'] for part in record['blocks']])
+        self.assertGreaterEqual(record['cache_prefix'], 1)
+        self.assertEqual(request_snapshots.for_request(self.store.root, 'test', first)['steps'][-1], old)
 
     def test_tool_loop_snapshots_keep_real_recall_and_show_what_was_sent(self):
         from veil.system import request_snapshots

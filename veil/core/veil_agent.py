@@ -104,6 +104,7 @@ class Chat:
 
         prompts.validate()
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
+        self.prompts = prompts.for_role(store.root, cfg.id, getattr(cfg, 'root', None))
         self.turn, self.bg, self.model_router = TurnState(), None, ModelRouter(store, cfg.id, models=cfg.models)
         self.path, self.session_path = f'{cfg.id}/chat.jsonl', store.root / cfg.id / 'chat-session.json'
         self.outbox = AutonomyOutbox(self)
@@ -156,8 +157,7 @@ class Chat:
                 if getattr(self.memory, 'recovered_chat_changes', False):
                     message_actions._recheck_evidence(self, (), True)
         if getattr(cfg, 'user_persona', None) and getattr(cfg, 'persona_path', None):
-            from veil.persona.user_persona import UserPersona
-            self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona, cfg=cfg)
+            self.user_persona = persona_versions.UserPersona(Path(cfg.persona_path).parent, cfg.user_persona, cfg=cfg)
         self.pending_replacements = set()
         if getattr(memory, 'event_memory', None):
             self.pending_replacements.update(mid for row in store.read_incremental(self.path)
@@ -234,16 +234,7 @@ class Chat:
         sink(LifeNotice(text, after['id'], undo_id, day=after.get('occurrence_day')))
 
     def reload_persona(self):
-        if not (path := getattr(self.cfg, 'persona_path', None)):
-            raise UserError('这个角色没有本机人设文件。')
-        try:
-            text = Path(path).read_text(encoding='utf-8-sig').strip()
-        except OSError as exc:
-            raise UserError(f'读不到人设：{exc}') from exc
-        if not text:
-            raise UserError('人设文件为空，没有保存。')
-        persona_versions.snapshot(Path(path))
-        self.cfg.persona = text
+        persona_versions.sync_persona(self.cfg, force=True)
 
     def _capture_work_checkpoint(self):
         if self.turn.autonomy or (self.bg and self.bg.is_glance) or not (self.cfg.context or {}).get('work_checkpoint', True):
@@ -485,6 +476,7 @@ class Chat:
                 stack.enter_context(omit(hidden))
             visible_text = character_chat_batch_text(text, kwargs.get('user_events'), kwargs.get('message_id'))
             stack.enter_context(self.host_turn.scope(self, visible_text, autonomy, kwargs))
+            stack.enter_context(prompts.scoped(self))
             reply = ''
             try:
                 reply = self._send(text, visible_text, autonomy=autonomy, **kwargs)
@@ -667,7 +659,10 @@ def memory_available(cfg):
 
 
 def make_voice(root, cfg, store, budget):
-    from veil.chat.voice_output import MiniMaxVoice, load_voice_config
+    from veil.chat.voice_output import VOICE_ID_FILE, MiniMaxVoice, load_voice_config
     if not cfg.voice or cfg.voice.get('provider') != 'minimax':
         return None
-    return MiniMaxVoice(config, store, budget, cfg.id, root=root) if (config := load_voice_config(root)) else None
+    model = cfg.voice.get('model')
+    if load_voice_config(root, voice_path=store.root / cfg.id / VOICE_ID_FILE, model=model):
+        return MiniMaxVoice(root, store, budget, cfg.id, model=model)
+    return None

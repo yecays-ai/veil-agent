@@ -34,7 +34,6 @@ __all__ = [
     'stale_chat_drafts', 'verified_versions', 'visible_chat',
 ]
 BACKFILL = timedelta(days=3)
-CONTEXT_HEADING = prompts.text('memory.experience.heading')
 
 
 def readable_chat_text(row, mid):
@@ -269,7 +268,7 @@ class ExperienceMemory:
             lines.reverse()
             if entries is not None:
                 entries.extend(lines)
-            return {'role': 'system', 'content': '\n'.join((CONTEXT_HEADING, *(item['line'] for item in lines)))} if lines else None
+            return {'role': 'system', 'content': '\n'.join((prompts.text('memory.experience.heading'), *(item['line'] for item in lines)))} if lines else None
         except Exception as exc:
             logging.getLogger(__name__).warning('Experience context unavailable (%s)', type(exc).__name__)
             return None

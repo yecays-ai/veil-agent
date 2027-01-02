@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from veil import prompts
-from veil.core.agent_types import UserError
+from veil.core.agent_types import UserError, check_text_conflict
 
 MAX_CHARS = 8000   # the file is sent on every request; a longer one is refused on save and cut on read
 SWITCH = 'voice-style.json'
@@ -68,7 +68,7 @@ class VoiceStyle:
         except (OSError, UnicodeDecodeError):
             return ''
 
-    def save(self, text):
+    def save(self, text, *, previous_text):
         if self.path is None:
             raise UserError('这个角色没有本机人设文件，无法保存说话样例。')
         if not isinstance(text, str):
@@ -77,8 +77,10 @@ class VoiceStyle:
         if len(cleaned) > MAX_CHARS:
             raise UserError(f'说话样例太长（{len(cleaned)} 字），最多 {MAX_CHARS} 字；它每次请求都会带上。')
         from veil.persona import persona_versions
-        persona_versions.write_page_file(self.path, cleaned)
-        return self.status()
+        with persona_versions.PAGE_WRITE_LOCK:
+            check_text_conflict(self.text(), previous_text, '说话样例', new_text=cleaned)
+            persona_versions.write_page_file(self.path, cleaned)
+            return self.status(with_text=True)
 
     def context(self):
         """System message placed after the persona, or None when off or empty."""

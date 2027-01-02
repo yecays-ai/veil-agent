@@ -82,6 +82,18 @@ class UserError(Exception):
     """An expected, user-safe Agent error."""
 
 
+def _norm_edit_text(text):
+    return str(text).replace('\r\n', '\n').replace('\r', '\n').strip()
+
+
+def check_text_conflict(current, previous_text, label, new_text=None):
+    if not isinstance(previous_text, str):
+        raise UserError('保存基准无效，请刷新页面后重试。')
+    cur = _norm_edit_text(current)
+    if cur != _norm_edit_text(previous_text) and (new_text is None or cur != _norm_edit_text(new_text)):
+        raise UserError(f'{label}已在别处更新，未覆盖。')
+
+
 class ToolRejected(UserError):
     """A tool refused an action without performing it; the model can correct the call."""
 

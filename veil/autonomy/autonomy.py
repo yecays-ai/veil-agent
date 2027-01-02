@@ -741,6 +741,7 @@ class AutonomyController:
             suspended = tasks.pause_guard(self.chat, {} if garden else tasks.read_all())
 
             bg = delivery.enter_context(self.wake_turn(started_at, suspended))
+            delivery.enter_context(prompts.scoped(self.chat))
             bg.wake_reason = wake_reason
             active = {'started_at': started_at}
             if garden:

@@ -47,13 +47,6 @@ class CacheOrderTests(unittest.TestCase):
         self.assertEqual(second[-1]['role'], 'user')
         self.assertEqual(timeline_payload(second[-1]['content']), 'two')
 
-    def test_peter_config_keeps_80_rounds(self):
-        import tomllib
-        from pathlib import Path
-        cfg = tomllib.loads((Path(__file__).resolve().parents[1] / 'characters/peter/character.toml')
-                            .read_text(encoding='utf-8'))
-        self.assertEqual(cfg['history_rounds'], 80)
-
     def test_cache_display_reports_todays_hit_rate(self):
         self.assertIn('暂无', self.budget.cost_lines()[1])
         self.chat.send('one')

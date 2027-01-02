@@ -1,7 +1,9 @@
 """Ticket 355: the local "how I talk" file reaches every model the same way, and Lan can switch and edit it."""
 import json
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from tests.chat_fixture import write_character
@@ -38,19 +40,19 @@ class FileTests(unittest.TestCase):
     def test_save_and_read_use_the_current_pair_without_stripping_other_names(self):
         ghost = VoiceStyle(self.store, 'ghost', self.path, 'Ghost', 'Mira')
         source = '# Mira: heading\n\n> Mira: hey\nGhost: yep\nLan: historical note\n例子：正文'
-        ghost.save(source)
+        ghost.save(source, previous_text='')
         self.assertEqual(ghost.status(with_text=True)['text'],
                          '# Mira: heading\n\n> hey\nyep\nLan: historical note\n例子：正文')
 
     def test_save_keeps_the_replaced_version_and_refuses_an_oversized_text(self):
         self.path.write_text('old text\n', encoding='utf-8')
-        status = self.voice.save('Peter: new text')
+        status = self.voice.save('Peter: new text', previous_text='old text')
         self.assertEqual(self.path.read_text(encoding='utf-8'), 'new text\n')
         self.assertEqual(status['characters'], 8)
         kept = list((self.path.parent / 'versions').iterdir())
         self.assertEqual([item.read_text(encoding='utf-8') for item in kept], ['old text\n'])
         with self.assertRaises(UserError):
-            self.voice.save('x' * (MAX_CHARS + 1))
+            self.voice.save('x' * (MAX_CHARS + 1), previous_text='new text')
         self.assertEqual(self.path.read_text(encoding='utf-8'), 'new text\n')
 
 
@@ -126,7 +128,7 @@ class ChatTests(unittest.TestCase):
             (data / 'web_service.json').write_text(
                 json.dumps({'port': desktop_port, 'token': LOCAL_KEY, 'role_id': 'test'}), encoding='utf-8')
             with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', data, KEY, 'test')) as phone_port:
-                status, _, body = request(phone_port, '/api/voice-style', {'text': '> hi\nhey you'})
+                status, _, body = request(phone_port, '/api/voice-style', {'text': '> hi\nhey you', 'previous_text': 'Old sample'})
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(body)['voice_style']['text'], '> hi\nhey you')
             status, _, body = request(desktop_port, '/api/events', key=LOCAL_KEY)
@@ -134,6 +136,32 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(json.loads(body)['live_context']['voice_style']['text'], '> hi\nhey you')
         self.chat.send('hello')
         self.assertIn('> hi\nhey you', self.seen[-1][1]['content'])
+
+    def test_concurrent_voice_style_saves_return_one_200_and_one_409(self):
+        from test_mobile_lan import LOCAL_KEY, MobileLanTest, serve
+
+        from veil.core.budget import ActivityState
+        from veil.server.web_agent import Hub, create_local_server
+
+        data = self.root / 'data'
+        self.chat.voice_style.path.write_text('Old sample\n', encoding='utf-8')
+        hub = Hub('Test', ActivityState(data / 'test' / 'resident-state.json'))
+        hub.chat = self.chat
+        request = MobileLanTest().request
+        with serve(create_local_server(hub, LOCAL_KEY, 0)) as port:
+            status_bad, _, _ = request(port, '/api/voice-style', {'text': 'Bad', 'previous_text': None}, key=LOCAL_KEY)
+            self.assertEqual(status_bad, 400)
+            barrier = threading.Barrier(2)
+            def post(new_text):
+                barrier.wait(timeout=5)
+                status, _, _ = request(port, '/api/voice-style',
+                                       {'text': new_text, 'previous_text': 'Old sample'}, key=LOCAL_KEY)
+                return status, new_text
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = [f.result(timeout=5) for f in (pool.submit(post, '> hi\nfirst'), pool.submit(post, '> hi\nsecond'))]
+            self.assertEqual(sorted(status for status, _ in results), [200, 409])
+            winner = next(text for status, text in results if status == 200)
+            self.assertEqual(self.chat.voice_style.text(), winner)
 
 
 if __name__ == '__main__':

@@ -202,14 +202,14 @@ class P4P5BrainRoutesTest(TestCase):
             'after': {'facts': {'text': 'New fixture'}},
         }])
         with patch('veil.persona.persona_versions.peter_page', side_effect=AssertionError('not a persona read')):
-            view = self.get('/api/peter-page?view=cognition')
+            view = self.get('/api/character-page?view=cognition')
         profile.read_version_history.assert_called_once_with()
         self.assertEqual(len(view['versions']), 1)
         self.assertIn('+New fixture', view['versions'][0]['diff'])
         self.assertFalse(view['consolidation']['available'])
         consolidation = self.hub.chat.consolidation = Mock()
         consolidation.history.return_value = {'available': True, 'recent_runs': []}
-        self.assertTrue(self.get('/api/peter-page?view=cognition')['consolidation']['available'])
+        self.assertTrue(self.get('/api/character-page?view=cognition')['consolidation']['available'])
         consolidation.history.assert_called_once_with(before='')
         consolidation.history.reset_mock()
         profile.read_version_history.reset_mock()
@@ -219,7 +219,7 @@ class P4P5BrainRoutesTest(TestCase):
         consolidation.status.assert_not_called()
         profile.read_version_history.side_effect = OSError('fixture history unavailable')
         with self.assertLogs('veil.server.local_http', level='WARNING'):
-            degraded = self.get('/api/peter-page?view=cognition')
+            degraded = self.get('/api/character-page?view=cognition')
         self.assertEqual(view['learned'], degraded['learned'])
         self.assertEqual([], degraded['versions'])
 

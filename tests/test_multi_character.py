@@ -33,6 +33,7 @@ class MultiCharacterTests(unittest.TestCase):
 
     def test_ghost_first_request_and_renamed_config(self):
         for cfg in (self.cfg, replace(self.cfg, name='Echo', user_name='Mira', persona='You are Echo.')):
+            Path(cfg.persona_path).write_text(cfg.persona, encoding='utf-8')
             model = Mock(return_value=('Fictional reply.', 100, 10, 0))
             chat = Chat(cfg, self.store, Budget(self.store), model, output=lambda _: None)
             chat.send('An offline greeting.')
@@ -151,7 +152,8 @@ class MultiCharacterTests(unittest.TestCase):
         fixture = (self.root / 'characters/ghost/character.toml').read_text(encoding='utf-8')
         (nova_dir / 'character.toml').write_text(fixture.replace('Ghost', 'Nova').replace('ghost', 'nova').replace('"Lan"', '"Robin"'), encoding='utf-8')
         (self.root / 'persona/nova.md').write_text('You are Nova, a fictional companion.', encoding='utf-8')
-        cfgs = (replace(self.cfg, name='Echo', user_name='Mira', persona='You are Echo.'), load_character(self.root, 'nova'))
+        (self.root / 'persona/ghost.md').write_text('You are Echo.', encoding='utf-8')
+        cfgs = (replace(self.cfg, name='Echo', user_name='Mira'), load_character(self.root, 'nova'))
         hubs = []
         for cfg in cfgs:
             with self.subTest(role=cfg.id):
@@ -193,3 +195,28 @@ class MultiCharacterTests(unittest.TestCase):
                 self.assertIn(f'{cfg.id}-recall', response.text)
                 self.assertNotIn(f'{other.id}-recall', response.text)
                 self.assertIn('retrieval', response.text)
+
+    def test_same_role_file_collision_and_retired_markdown_profile_rejected(self):
+        from veil.core.agent_types import UserError
+
+        base_toml = (self.root / 'characters/ghost/character.toml').read_text(encoding='utf-8')
+        # P0: same role persona and user_persona pointing to the same file must be rejected.
+        (self.root / 'characters/ghost/character.toml').write_text(
+            base_toml + '\n[user_persona]\nfile = "ghost.md"\n', encoding='utf-8')
+        with self.assertRaisesRegex(UserError, '路径冲突'):
+            load_character(self.root, 'ghost')
+        # P1: retired profile.learned = false must be rejected without touching existing .md file.
+        legacy_md = self.root / 'data/ghost/legacy.md'
+        legacy_md.parent.mkdir(parents=True, exist_ok=True)
+        legacy_md.write_text('Keep untouched', encoding='utf-8')
+        (self.root / 'characters/ghost/character.toml').write_text(
+            base_toml + '\n[profile]\nfile = "legacy.md"\nlearned = false\n', encoding='utf-8')
+        with self.assertRaisesRegex(UserError, 'learned = false'):
+            load_character(self.root, 'ghost')
+        self.assertEqual(legacy_md.read_text(encoding='utf-8'), 'Keep untouched')
+        # Intentional cross-role sharing of persona file remains allowed.
+        (self.root / 'characters/ghost/character.toml').write_text(base_toml, encoding='utf-8')
+        (self.root / 'characters/twin').mkdir()
+        (self.root / 'characters/twin/character.toml').write_text(
+            base_toml.replace('"Ghost"', '"Twin"'), encoding='utf-8')
+        self.assertEqual(load_character(self.root, 'twin').persona, load_character(self.root, 'ghost').persona)

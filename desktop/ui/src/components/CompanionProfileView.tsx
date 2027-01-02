@@ -65,6 +65,7 @@ export function LiveProfileView(props: LiveProfileProps & { member?: "user" | "c
   const [loadError, setLoadError] = useState("");
   const [edit, setEdit] = useState<EditKind | null>(null);
   const [draft, setDraft] = useState("");
+  const [baseText, setBaseText] = useState("");
   const task = useAsyncTask(true);
 
   useEffect(() => {
@@ -93,6 +94,7 @@ export function LiveProfileView(props: LiveProfileProps & { member?: "user" | "c
 
   const begin = (kind: EditKind, value: string) => {
     setDraft(value);
+    setBaseText(value);
     task.setError("");
     setEdit(kind);
   };
@@ -103,12 +105,20 @@ export function LiveProfileView(props: LiveProfileProps & { member?: "user" | "c
   function save() {
     if (!edit) return;
     return task.run(async () => {
-      await changePage(
-        edit === "identity_reference"
-          ? { action: "save_identity_reference", description: draft }
-          : { action: `save_${edit}`, text: draft },
-      );
-      setEdit(null);
+      try {
+        await changePage(
+          edit === "identity_reference"
+            ? { action: "save_identity_reference", description: draft }
+            : { action: `save_${edit}`, text: draft, previous_text: baseText },
+        );
+        setEdit(null);
+      } catch (e) {
+        if ((e as { status?: number }).status === 409 && edit !== "identity_reference") {
+          const latest = await api<PersonaPage>("/api/character-page").catch(() => null);
+          if (latest) setPage(latest);
+        }
+        throw e;
+      }
     });
   }
 
@@ -205,7 +215,12 @@ export function LiveProfileView(props: LiveProfileProps & { member?: "user" | "c
                 disabled={task.busy}
                 onClick={() => {
                   if (window.confirm("恢复这个版本？当前内容会先保存。")) {
-                    void updatePage({ action: "restore", section, version: version.name });
+                    void updatePage({
+                      action: "restore",
+                      section,
+                      version: version.name,
+                      previous_text: page?.[section]?.text || "",
+                    });
                   }
                 }}
               >

@@ -1,10 +1,9 @@
-import json
-from urllib.parse import parse_qs, urlparse
-
 """The configuration view is role-bound and never changes settings."""
+import json
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlparse
 
 from veil.server.local_http import LocalRequestHandler
 
@@ -18,12 +17,19 @@ class ConfigOverviewRouteTests(TestCase):
             'endpoints': [{'key_hint': 'fixture-secret-hint'}],
         }
         self.models.chosen.return_value = ('builtin:chat', 'Chat', {'model': 'fixture-chat'})
-        hub = SimpleNamespace(chat=SimpleNamespace(cfg=SimpleNamespace(id='fixture', models=self.models,
-                                                                       provider={'model': 'fixture-chat'})))
+        self.memory = Mock(retrieval_settings={'stopwords_enabled': True, 'candidate_k': 20}, store=None)
+        self.memory.association_status.return_value = {
+            'available': True, 'recall_enabled': False, 'enabled': True,
+            'effective_mode': 'disabled', 'persistence_path': 'fixture/recall-association.json',
+        }
+        hub = SimpleNamespace(chat=SimpleNamespace(
+            cfg=SimpleNamespace(id='fixture', models=self.models, provider={'model': 'fixture-chat'},
+                                memory={'enabled': True, 'recall': {'enabled': False}}),
+            memory=self.memory,
+        ))
         self.request = LocalRequestHandler.__new__(LocalRequestHandler)
         self.request.server = SimpleNamespace(hub=hub, token='fixture-token', gateway_token=None, server_address=('127.0.0.1', 65000))
         self.request.headers = {'Host': '127.0.0.1:65000', 'X-Token': 'fixture-token'}
-
         self.request.path = '/api/config/overview'
 
     def test_get_returns_scoped_safe_projection(self):
@@ -32,11 +38,13 @@ class ConfigOverviewRouteTests(TestCase):
         self.assertEqual(200, status)
         self.assertEqual({'role_id': 'fixture'}, view['scope'])
         self.assertNotIn('fixture-secret-hint', str(view))
-        chat = next(entry for entry in view['entries'] if entry['key'] == 'models.peter')
-        self.assertEqual('builtin:chat', chat['effective']['value'])
-        dream = next(entry for entry in view['entries'] if entry['key'] == 'models.dream')
-        self.assertEqual('follow-chat', dream['configured']['value'])
-        self.assertEqual('builtin:chat', dream['effective']['value'])
+        by_key = {e['key']: e for e in view['entries']}
+        self.assertEqual('builtin:chat', by_key['models.peter']['effective']['value'])
+        self.assertEqual(('follow-chat', 'builtin:chat'),
+                         (by_key['models.dream']['configured']['value'], by_key['models.dream']['effective']['value']))
+        # Association overview reflects association_status(): saved True, effective False when recall disabled.
+        assoc = by_key['memory.recall.association_enabled']
+        self.assertEqual((assoc['configured']['value'], assoc['effective']['value']), (True, False))
 
     def test_unknown_role_selection_does_not_echo_unvalidated_text(self):
         self.models.public.return_value['use']['glance'] = 'fixture-private-value'

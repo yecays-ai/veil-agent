@@ -27,6 +27,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   let busy=false;
   const cognition={learned:{sections:{facts:{text:'Fictional retained fact'},growth:{text:'Fictional retained growth'}},relationship:{updated_at:'r1',items:[{id:'fixture-rel',text:'Fictional uncertain relationship',status:'uncertain',locked:false},{id:'fixture-old-rel',text:'Fictional old relationship',status:'outdated'}]},ongoing:{updated_at:'o1',items:[{id:'fixture-done',text:'Fictional completed item',status:'completed',sources:[]}]}},versions:[],consolidation:{available:true}};
   let voiceStyle={available:true,enabled:false,text:'Fictional speaking style',characters:25,limit:400,samples:1};
+  const voiceWrites=[],profileWrites=[]; let personaPage={persona:{text:'Fictional persona'},background:{text:'Fictional background'},user_persona:{text:'Fictional user'}};
   let checkpoint={id:'fixture-checkpoint',status:'open',goal:'Fictional current task',next_step:'Fictional next step',confirmed:[{tool:'fixture-tool',state:'done'}]};
   const liveContext=()=>({turns:[{kind:'chat',history_rounds:12,actual_input_tokens:1234,tools:[{tool:'fixture-tool'}]}],tool_inventory:{rows:[{name:'fixture-tool',bytes:100}],always_on_bytes:100,recent_call_total:1},voice_style:voiceStyle,work_checkpoint:checkpoint});
   let modelView={use:{peter:'fixture',autonomy:'follow-chat',delegate:'',glance:'follow-chat',image_gen:''},endpoints:[{id:'relay',name:'Fixture Relay',base_url:'https://relay.invalid/v1',key_set:true}],models:[{id:'fixture',model:'fixture-model',label:'Fixture',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'fixture-alt',model:'fixture-alt-model',label:'Fixture Alt',endpoint:'relay',endpoint_name:'Fixture Relay',key_set:true},{id:'builtin-fixture',model:'builtin-fixture-model',label:'Builtin Fixture',builtin:true,endpoint_name:'Builtin',key_set:true}],authorized_models:[],request_options:{peter:{reasoning_effort:'high'}},presets:{}};
@@ -94,7 +95,7 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
       if(u.searchParams.get('retry')==='1')mcpView={...mcpView,revision:9,services:mcpView.services.map(x=>x.id==='galatea_garden'?{...x,tools:['fixture-garden-refreshed']}:x)};
       data=mcpView;
     }
-    else if(u.pathname==='/api/voice-style') {let raw='';for await(const chunk of req)raw+=chunk;voiceStyle={...voiceStyle,...JSON.parse(raw)};data={voice_style:voiceStyle};}
+    else if(u.pathname==='/api/voice-style') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);if(body.text!==undefined){voiceWrites.push(body);if(body.previous_text!==voiceStyle.text){res.statusCode=409;return res.end(JSON.stringify({error:'别处更新，未覆盖'}));}}voiceStyle={...voiceStyle,...body};data={voice_style:voiceStyle};}
     else if(u.pathname==='/api/work-checkpoint') {let raw='';for await(const chunk of req)raw+=chunk;assert.deepEqual(JSON.parse(raw),{action:'close',id:checkpoint.id});checkpoint={...checkpoint,status:'closed'};data={work_checkpoint:checkpoint};}
     else if(u.pathname==='/api/pending-approvals') {
       if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);approvalWrites.push(body);pendingApprovals=pendingApprovals.filter(x=>x.id!==body.id);}
@@ -103,12 +104,12 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
     else if(u.pathname==='/api/activity') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);activityWrites.push(body);activityEnabled=body.enabled;data={ok:true};}
     else if(u.pathname==='/api/stickers') data={packs:[]};
     else if(u.pathname==='/api/character-page') {
-      if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw); if(body.action==='load_response_directive'){data={text:'',max_bytes:40000};}else{ const group=body.action.includes('ongoing')?'ongoing':'relationship';const block=cognition.learned[group];assert.equal(body.expected_updated_at,block.updated_at);
+      if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw); if(body.action==='load_response_directive'){data={text:'',max_bytes:40000};}else if(body.action==='save_persona'){profileWrites.push(body);if(body.previous_text!==personaPage.persona.text){res.statusCode=409;return res.end(JSON.stringify({error:'别处更新，未覆盖'}));}personaPage={...personaPage,persona:{text:body.text}};data=personaPage;}else{ const group=body.action.includes('ongoing')?'ongoing':'relationship';const block=cognition.learned[group];assert.equal(body.expected_updated_at,block.updated_at);
         if(body.action==='save_'+group)block.items=body.items;
         if(body.action==='lock_relationship')block.items.find(x=>x.id===body.id).locked=body.locked;
         if(body.action==='restore_relationship')block.items.push({id:'restored-fixture',text:'Fictional restored relationship',status:'confirmed'});
         block.updated_at+='x';data=cognition;}
-      }else data=u.searchParams.get('view')==='cognition'?cognition:{persona:{text:'Fictional persona'},background:{text:'Fictional background'},user_persona:{text:'Fictional user'}};
+      }else data=u.searchParams.get('view')==='cognition'?cognition:personaPage;
     }
     else if(u.pathname==='/api/message/action') {let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);if(body.action!=='relationship_state')relationshipWrites.push(body);
       if(['remark','signature','pat_text'].includes(body.action))relationship.user[body.action]=body.value;
@@ -336,6 +337,12 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   await run(`document.querySelector('input[aria-label="说话方式"]').click()`);
   await wait(async()=>voiceStyle.enabled && await run('[...document.querySelectorAll("button")].some(b=>b.textContent==="结束断点"&&!b.disabled)'),
     'voice style save did not finish before checkpoint close');
+  await run(`(()=>{const e=document.querySelector('[aria-label="说话方式正文"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,'stale voice draft');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  voiceStyle={...voiceStyle,text:'New voice from other device'};
+  const voiceButton=label=>run(`[...document.querySelector('[aria-label="说话方式正文"]').closest('section').querySelectorAll('button')].find(b=>b.textContent===${JSON.stringify(label)}&&!b.disabled).click()`);
+  for(let i=1;i<=2;i++){await voiceButton('保存');await wait(async()=>voiceWrites.length===i&&await run(`document.body.textContent.includes("别处更新，未覆盖") && [...document.querySelector('[aria-label="说话方式正文"]').closest('section').querySelectorAll('button')].some(b=>b.textContent==="保存"&&!b.disabled)`), 'voice conflict must reject every stale save');}
+  assert.ok(voiceWrites.every(b=>b.previous_text==='Fictional speaking style'));assert.equal(voiceStyle.text,'New voice from other device');
+  assert.equal(await run(`document.querySelector('[aria-label="说话方式正文"]').value`),'stale voice draft');await voiceButton('取消');
   await run('window.confirm=()=>true;[...document.querySelectorAll("button")].find(e=>e.textContent==="结束断点").click()');
   await wait(()=>checkpoint.status==='closed','checkpoint close did not use the real endpoint');
   // Diagnostics tab: time filter and trace across tab switches
@@ -378,11 +385,11 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   assert.equal(await run('document.querySelector("textarea")?.value'),'未保存草稿A','instruction draft lost after stale refresh guard');
   await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="保存").click()');
   await wait(()=>instructionWrites.length===1,'instruction save not sent');
-  assert.deepEqual(instructionWrites[0],{id:'inst-a',text:'未保存草稿A'});
+  assert.deepEqual(instructionWrites[0],{id:'inst-a',text:'未保存草稿A',previous_text:'原文A'});
   await run('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("指令B")).click()');
   await run('window.confirm=()=>true;[...document.querySelectorAll("button")].find(b=>b.textContent.includes("恢复默认")).click()');
   await wait(()=>instructionWrites.length===2,'instruction reset not sent');
-  assert.deepEqual(instructionWrites[1],{id:'inst-b',action:'reset'});
+  assert.deepEqual(instructionWrites[1],{id:'inst-b',action:'reset',previous_text:'原文B'});
   await run(`document.querySelector('button[aria-label="聊天"]').click()`);
   await wait(()=>run(`!!document.querySelector('button[aria-label="聊天设置"]')`),'chat settings missing');
   await run(`document.querySelector('button[aria-label="聊天设置"]').click()`);
@@ -498,6 +505,14 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   assert.equal(await context.call(`!!document.querySelector('input[aria-label="说话方式"]')`),false);
   await closeView('context',context);
   const profile=await openView('peter','/api/character-page','Fictional persona');
+  await profile.call(`([...document.querySelectorAll('h2')].find(h=>h.textContent==='个性').closest('section').querySelector('button')).click()`);
+  await profile.call(`(()=>{const e=document.querySelector('[aria-label="个性"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,'stale persona draft');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  personaPage={...personaPage,persona:{text:'New persona from other device'}};
+  const personaButton=label=>profile.call(`[...document.querySelector('[aria-label="个性"]').closest('section').querySelectorAll('button')].find(b=>b.textContent===${JSON.stringify(label)}&&!b.disabled).click()`);
+  for(let i=1;i<=2;i++){await personaButton('保存');await wait(async()=>profileWrites.length===i&&await profile.call(`document.body.textContent.includes("别处更新，未覆盖") && [...document.querySelector('[aria-label="个性"]').closest('section').querySelectorAll('button')].some(b=>b.textContent==="保存"&&!b.disabled)`), 'persona conflict must reject every stale save');}
+  assert.ok(profileWrites.every(b=>b.previous_text==='Fictional persona'));assert.equal(personaPage.persona.text,'New persona from other device');
+  assert.equal(await profile.call(`document.querySelector('[aria-label="个性"]').value`),'stale persona draft');await personaButton('取消');personaPage={...personaPage,persona:{text:'Fictional persona'}};
+
   await profile.call(`(async()=>{ const c=document.createElement('canvas'); c.width=c.height=8; const ctx=c.getContext('2d'); ctx.fillStyle='#167da6';ctx.fillRect(0,0,8,8); const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png')); const f=new File([blob],'synthetic-avatar.png',{type:'image/png'});const dt=new DataTransfer();dt.items.add(f);const input=document.querySelector('input[aria-label="更换头像"]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true})); })()`);
   await wait(()=>profile.call('!!document.querySelector("dialog[open] .primary-button") && !document.querySelector("dialog[open] .primary-button").disabled'),'shared avatar crop was not ready');
   await profile.call('document.querySelector("dialog[open] .primary-button").click()');
@@ -644,11 +659,14 @@ const failsafe = setTimeout(()=>app.exit(1),90000);
   const views=['activity','context','peter','my-profile','me','memory','workspace-events','brain-health','brain-recall','brain-cognition','life','more','mcp','chat'];
   for(const view of views){
     const calls=viewCalls(view);
+    const expectedConflict=c=>view==='peter' && c.status===409 && c.method==='POST'
+      && c.path==='/api/character-page' && c.action==='save_persona';
+    assert.equal(calls.filter(expectedConflict).length,view==='peter'?2:0);
     const unexpected=calls.filter(c=>{
       const probe=blockedActivity.get(c.path);
       const expectedDenial=view==='activity' && c.status===403 && blockedActivity.has(c.path)
         && c.method===(probe?'POST':'GET') && c.action===probe?.action;
-      return c.status!==200 && !expectedDenial;
+      return c.status!==200 && !expectedDenial && !expectedConflict(c);
     });
     assert.deepEqual(unexpected,[],'unexpected API failure over entire detached lifetime: '+view);
     console.log(view+': '+[...new Set(calls.filter(c=>c.status===200).map(c=>c.path.split('?')[0]))].join(', '));

@@ -14,12 +14,14 @@ from decimal import Decimal
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, getproxies, urlopen
 
+from veil.core.agent_types import UserError
 from veil.core.runtime_env import env_file
 from veil.core.url_requests import NoRedirect, url_request_not_sent
 from veil.paths import atomic_write_bytes
 
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 MAX_RESPONSE_BYTES = MAX_AUDIO_BYTES * 2 + 64 * 1024
+VOICE_ID_FILE = 'voice-id.txt'
 REGION_HOSTS = {'cn': 'https://api.minimaxi.com', 'global': 'https://api.minimax.io'}
 CJK = re.compile(r'[\u3400-\u9fff\U00020000-\U000323af]')
 logger = logging.getLogger(__name__)
@@ -43,11 +45,19 @@ class VoiceError(Exception):
         self.user_message, self.outcome_unknown = user_message, outcome_unknown
 
 
-def load_voice_config(root):
+def load_voice_config(root, *, voice_path, model=None):
     from dotenv import dotenv_values
     values = dotenv_values(env_file(root), interpolate=False, encoding='utf-8-sig')
-    req = {k: str(values.get(k) or '').strip() for k in ('MINIMAX_API_KEY', 'MINIMAX_VOICE_ID', 'MINIMAX_MODEL', 'MINIMAX_REGION')}
-    if not all(req.values()) or req['MINIMAX_REGION'].lower() not in REGION_HOSTS:
+    api_key = str(values.get('MINIMAX_API_KEY') or '').strip()
+    region = str(values.get('MINIMAX_REGION') or '').strip().lower()
+    try:
+        chosen_voice = voice_path.read_text(encoding='utf-8-sig').strip()
+    except FileNotFoundError:
+        if voice_path.parent.name == 'peter' and values.get('MINIMAX_VOICE_ID'):
+            raise UserError('请先按使用文档完成 Peter 旧音色的一次性离线迁移。') from None
+        chosen_voice = ''
+    chosen_model = (str(model).strip() if isinstance(model, str) else '') or str(values.get('MINIMAX_MODEL') or '').strip()
+    if not all((api_key, chosen_voice, chosen_model)) or region not in REGION_HOSTS:
         return None
     try:
         rate = Decimal(str(values.get('MINIMAX_CNY_PER_10K_CHARS') or '3.5').strip())
@@ -55,7 +65,7 @@ def load_voice_config(root):
             return None
     except Exception:
         return None
-    return VoiceConfig(req['MINIMAX_API_KEY'], req['MINIMAX_VOICE_ID'], req['MINIMAX_MODEL'], req['MINIMAX_REGION'].lower(), rate)
+    return VoiceConfig(api_key, chosen_voice, chosen_model, region, rate)
 
 
 def billed_characters(text):
@@ -78,8 +88,9 @@ def _read_bounded(response):
 
 
 class MiniMaxVoice:
-    def __init__(self, config, store, budget, character, *, opener=DEFAULT_OPEN, root=None):
-        self.root, self.config, self.store, self.budget, self.character, self.opener = root, config, store, budget, character, opener
+    def __init__(self, root, store, budget, character, *, opener=DEFAULT_OPEN, model=None):
+        self.root, self.store, self.budget, self.character, self.opener = root, store, budget, character, opener
+        self.model = model
         self.media_root = store.root / character / 'media'
 
     def _request(self, text, cfg):
@@ -118,7 +129,7 @@ class MiniMaxVoice:
 
     def synthesize(self, text):
         chars = billed_characters(text)
-        cfg = load_voice_config(self.root) if self.root is not None else self.config
+        cfg = load_voice_config(self.root, voice_path=self.media_root.parent / VOICE_ID_FILE, model=self.model)
         if cfg is None:
             raise VoiceError('MiniMax 配置不完整，未发送。')
         amount = Decimal(chars) * cfg.cny_per_10k_chars / Decimal(10_000)

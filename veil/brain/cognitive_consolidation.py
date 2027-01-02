@@ -255,10 +255,11 @@ class CognitiveConsolidator:
         return list(groups.values())
 
     def _build_messages(self, materials, limit, calibration, tools, provider):
+        from veil.persona.persona_versions import sync_persona
         head = []
-        if persona := getattr(self.cfg, 'persona', None):
+        if persona := sync_persona(self.cfg):
             head.append({'role': 'system', 'content': persona})
-        head.append({'role': 'system', 'content': identity_text(prompts.text(PROMPT_ID), self.cfg)})
+        head.append({'role': 'system', 'content': identity_text(prompts.text(PROMPT_ID, self.chat), self.cfg)})
         previous = next((r['note'] for r in self.recent_runs() if r.get('status') == 'completed' and r.get('note')), '')
         payload = {'as_of': self._now(), 'last_success_at': materials['last_success_at'],
                    'last_review': previous, **materials['counts']}
@@ -460,7 +461,8 @@ class CognitiveConsolidator:
                 except Exception as exc:
                     logging.getLogger(__name__).warning('Dream relationship reverify skipped (%s)', type(exc).__name__)
 
-            outcome = self._run_model(materials, values, is_stopped, run_id)
+            with prompts.scoped(self.chat):
+                outcome = self._run_model(materials, values, is_stopped, run_id)
             duration_ms = int((time.monotonic() - start_mono) * 1000)
             return self._record_outcome(run_id, started_at, trigger, materials, outcome, duration_ms)
         finally:

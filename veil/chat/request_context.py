@@ -62,7 +62,7 @@ from veil.life.life_state import (
     time_separator,
 )
 from veil.persona.background import background_context, message_text
-from veil.persona.persona_versions import read_response_directive
+from veil.persona.persona_versions import read_response_directive, sync_persona
 from veil.prompts import fill
 from veil.tools.job_control import retained_output_hint
 from veil.tools.tool_activity import (
@@ -73,6 +73,7 @@ from veil.tools.tool_activity import (
 
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
 PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
+PRIVATE_THOUGHTS_PREFIX = 'Private thoughts (unshared ideas noted earlier; optional to revisit):'
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 OMITTED_SUCCESS = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
@@ -309,7 +310,8 @@ def project_reply_times(history, hist_events, labels):
 
 
 def is_private_heart(message):
-    return message.get('role') == 'system' and isinstance(c := message.get('content'), str) and c.startswith(PRIVATE_HEART_PREFIX)
+    return (message.get('role') == 'system' and isinstance(c := message.get('content'), str)
+            and c.startswith((PRIVATE_HEART_PREFIX, PRIVATE_THOUGHTS_PREFIX)))
 
 
 def first_exchange_end(messages, start, stop, role='user'):
@@ -516,7 +518,8 @@ class TurnContext:
                                  else 'Private ideas omitted for this request’s context limit.')}
             if self.heart_time:
                 payload.update(time=self.heart_time, text=self.turn.projected_heart)
-            heart['content'] = PRIVATE_HEART_PREFIX + ' ' + json.dumps(payload, ensure_ascii=False)
+            prefix = PRIVATE_HEART_PREFIX if self.heart_time else PRIVATE_THOUGHTS_PREFIX
+            heart['content'] = prefix + ' ' + json.dumps(payload, ensure_ascii=False)
         if heart in messages and over_limit():
             messages.remove(heart)
             self.heart_message = self.turn.projected_heart = None
@@ -871,7 +874,8 @@ def _private_context(chat, request):
         if ideas:
             payload['ideas'] = ideas
         request.heart_projection = 'recent' if note else 'ideas'
-        content = PRIVATE_HEART_PREFIX + ' ' + json.dumps(payload, ensure_ascii=False)
+        prefix = PRIVATE_HEART_PREFIX if note else PRIVATE_THOUGHTS_PREFIX
+        content = prefix + ' ' + json.dumps(payload, ensure_ascii=False)
         request.heart_message = {'role': 'system', 'content': content}
     return heart_prompt if turn.heart_enabled else ''
 
@@ -925,6 +929,8 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
     tool_rows = chat.recent_tools
     interactions = interaction.read_interactions(chat)
     stable, changing = _runtime_facts(chat, request, stamp, system_event, interactions)
+    persona_text = sync_persona(chat.cfg)
+    request.cfg.persona = persona_text
     ongoing = _identity_context(request, stable, chat.profile, chat.user_persona, chat.voice_style)
     request.read_tools, request.experience_entries = reading_tools(tool_schema), []
     request.experience_message = request.experience_original = (

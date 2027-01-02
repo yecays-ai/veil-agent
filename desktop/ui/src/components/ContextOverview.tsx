@@ -48,7 +48,7 @@ const kb = (n?: number) => (typeof n === "number" ? (n / 1024).toFixed(1) + " KB
 
 export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveContext | undefined>; readOnly: boolean }) {
   const [data, setData] = useState<LiveContext | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{ text: string; base: string } | null>(null);
   const { busy, error, run } = useAsyncTask(true);
   const voice = data?.voice_style, checkpoint = data?.work_checkpoint, inventory = data?.tool_inventory;
 
@@ -58,11 +58,19 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
       if (!value) throw Error("当前上下文暂不可读");
       setData(value);
     });
-  const saveVoice = (body: { enabled?: boolean; text?: string }) =>
+  const saveVoice = (body: { enabled?: boolean; text?: string; previous_text?: string }) =>
     run(async () => {
-      const result = await api<{ voice_style: Voice }>("/api/voice-style", body);
-      setData((old) => old && { ...old, voice_style: result.voice_style });
-      if (body.text !== undefined) setDraft(null);
+      try {
+        const result = await api<{ voice_style: Voice }>("/api/voice-style", body);
+        setData((old) => old && { ...old, voice_style: result.voice_style });
+        if (body.text !== undefined) setDraft(null);
+      } catch (e) {
+        if ((e as { status?: number }).status === 409) {
+          const latest = await read().catch(() => undefined);
+          if (latest) setData(latest);
+        }
+        throw e;
+      }
     });
   const closeCheckpoint = () =>
     run(async () => {
@@ -186,14 +194,14 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
                 <p className="my-2 text-xs text-ink-muted">{voice.samples ?? "?"} 段样例 · {voice.characters ?? "?"} / {voice.limit ?? "?"} 字</p>
                 <textarea
                   aria-label="说话方式正文"
-                  value={draft ?? voice.text ?? ""}
+                  value={draft?.text ?? voice.text ?? ""}
                   readOnly={readOnly}
                   className="w-full min-h-28 rounded-lg p-2 bg-transparent"
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => setDraft({ text: e.target.value, base: draft?.base ?? voice.text ?? "" })}
                 />
                 {!readOnly && draft !== null && (
                   <div className="flex gap-2">
-                    <MemoryButton type="button" disabled={busy} onClick={() => void saveVoice({ text: draft })}>保存</MemoryButton>
+                    <MemoryButton type="button" disabled={busy} onClick={() => void saveVoice({ text: draft.text, previous_text: draft.base })}>保存</MemoryButton>
                     <MemoryButton type="button" disabled={busy} onClick={() => setDraft(null)}>取消</MemoryButton>
                   </div>
                 )}
