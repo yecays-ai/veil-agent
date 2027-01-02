@@ -4,6 +4,10 @@ import type { BuiltinAppId } from "../model/types";
 export const POLAROID_CROP = { shape: "portrait", title: "调整拍立得", useOriginal: true } as const;
 export type Slot = "wallpaper" | "polaroid" | `icon:${BuiltinAppId}`;
 let database: Promise<IDBDatabase> | undefined;
+const photoChannel = (() => {
+  try { return typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("veil-appearance-images") : null; }
+  catch { return null; }
+})();
 function openAssets() {
   if (!database) {
     database = new Promise<IDBDatabase>((resolve, reject) => {
@@ -22,7 +26,7 @@ function openAssets() {
 
 export async function readAsset<T = string | null>(id: string) {
   const db = await openAssets();
-  return new Promise<{ value?: T; blob?: Blob } | undefined>((resolve, reject) => {
+  return new Promise<{ value?: T } | undefined>((resolve, reject) => {
     const req = db.transaction("assets").objectStore("assets").get(id);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -57,23 +61,56 @@ export function imageSource(value: unknown): string | null {
   return null;
 }
 
-export function usePhonePhoto(slot: Slot) {
-  const [photo, setPhoto] = useState<string | null>(null);
-  const eventName = "veil:photo:" + slot;
+function notifyAsset(id: string, value: string | null) {
+  window.dispatchEvent(new CustomEvent("veil:asset:" + id, { detail: value }));
+  photoChannel?.postMessage({ id, value });
+}
+
+function readFallback(fallbackKey?: string): string | null {
+  if (!fallbackKey) return null;
+  try { return localStorage.getItem(fallbackKey) || null; } catch { return null; }
+}
+
+export function useStoredPhoto(id: string, fallbackKey?: string) {
+  const [photo, setPhoto] = useState<string | null>(() => readFallback(fallbackKey));
   useEffect(() => {
     let loading = true;
-    setPhoto(null);
-    void readPhoto(slot).then(value => { if (loading) setPhoto(value); }).catch(() => {});
+    setPhoto(readFallback(fallbackKey));
+    void readAsset(id).then(row => {
+      if (!loading) return;
+      setPhoto(row !== undefined ? row.value ?? null : readFallback(fallbackKey));
+    }).catch(() => {});
+    const eventName = "veil:asset:" + id;
     const changed = (event: Event) => {
       loading = false;
       setPhoto((event as CustomEvent<string | null>).detail);
     };
+    const onMessage = (event: MessageEvent<{ id?: string; value?: string | null }>) => {
+      if (event.data?.id !== id) return;
+      loading = false;
+      setPhoto(event.data.value ?? null);
+    };
     window.addEventListener(eventName, changed);
-    return () => { loading = false; window.removeEventListener(eventName, changed); };
-  }, [slot, eventName]);
+    photoChannel?.addEventListener("message", onMessage);
+    return () => {
+      loading = false;
+      window.removeEventListener(eventName, changed);
+      photoChannel?.removeEventListener("message", onMessage);
+    };
+  }, [id, fallbackKey]);
 
-  const save = (value: string | null) => savePhotos({ [slot]: value });
+  const save = async (value: string | null) => {
+    await writeAssets({ [id]: value });
+    if (fallbackKey) {
+      try { localStorage.removeItem(fallbackKey); } catch {}
+    }
+    notifyAsset(id, value);
+  };
   return [photo, save] as const;
+}
+
+export function usePhonePhoto(slot: Slot) {
+  return useStoredPhoto("phone:" + slot);
 }
 
 export async function readPresetList<T>() {
@@ -84,7 +121,7 @@ export async function savePresetList<T>(presets: T) {
   return writeAssets({ "phone:theme-presets": presets });
 }
 
-export async function writeAssets(values: Record<string, unknown>, onlyMissing = false) {
+export async function writeAssets(values: Record<string, unknown>) {
   try {
     const db = await openAssets();
     await new Promise<void>((resolve, reject) => {
@@ -92,13 +129,7 @@ export async function writeAssets(values: Record<string, unknown>, onlyMissing =
       tx.oncomplete = () => resolve();
       tx.onabort = tx.onerror = () => reject(tx.error);
       const store = tx.objectStore("assets");
-      for (const [id, value] of Object.entries(values)) {
-        if (!onlyMissing) store.put({ id, value });
-        else {
-          const req = store.get(id);
-          req.onsuccess = () => { if (!req.result) store.put({ id, value }); };
-        }
-      }
+      for (const [id, value] of Object.entries(values)) store.put({ id, value });
     });
   } catch {
     throw Error("图片未保存，请检查浏览器的可用存储空间后重试。");
@@ -108,6 +139,6 @@ export async function writeAssets(values: Record<string, unknown>, onlyMissing =
 export async function savePhotos(photos: Partial<Record<Slot, string | null>>) {
   await writeAssets(Object.fromEntries(Object.entries(photos).map(([slot, value]) => ["phone:" + slot, value])));
   for (const [slot, value] of Object.entries(photos)) {
-    window.dispatchEvent(new CustomEvent("veil:photo:" + slot, { detail: value }));
+    notifyAsset("phone:" + slot, value ?? null);
   }
 }

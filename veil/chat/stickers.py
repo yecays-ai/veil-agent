@@ -456,15 +456,26 @@ class StickerLibrary:
     def rename_sticker(self, sticker_id, name, *, by=None):
         if not (name := clean_name(name)):
             raise StickerError('Give the sticker a name.')
-        with self._edit() as data:
+        with self.lock:
+            data = self._load()
             pack, sticker = self._find_by_id(data, sticker_id)
             if not sticker:
                 raise StickerError('That sticker does not exist.')
             self._check_owner(pack, by, sticker)
-            name = self._unique_name(data, pack, name, current=sticker)
-            if sticker['name'] != name:
-                self._archive(data, pack, [sticker])
+            current_name = sticker['name']
+            if current_name == name:
+                raise StickerError(f'Sticker is already named "{current_name}".')
+            taken = {s['name'].casefold() for s in pack['stickers'] if s is not sticker}
+            history_taken = self._history_names(data, pack['name'], current_file=sticker['file'])
+            wanted = name.casefold()
+            if wanted in taken:
+                raise StickerError(f'Name "{name}" is already used in pack {pack["name"]}; kept "{current_name}".')
+            if wanted in history_taken:
+                raise StickerError(
+                    f'Name "{name}" belongs to an archived or deleted sticker in pack {pack["name"]}; kept "{current_name}".')
+            self._archive(data, pack, [sticker])
             sticker['name'] = name
+            self._save(data)
             return name
 
     def delete_sticker(self, sticker_id, *, by=None):

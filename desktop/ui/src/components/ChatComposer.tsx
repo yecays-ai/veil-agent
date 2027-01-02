@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { ChatPet } from "./ChatPet";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { AudioRecorder, useAudioRecorder } from "./vendor/audio-recorder";
 import "./voice-recorder-theme.css";
 import { ChevronDown, Plus, Sparkles, Square, X } from "lucide-react";
@@ -9,6 +8,8 @@ import { prepareChatFile } from "./LiveMedia";
 import { ComposerDrawer, type DrawerProps, type TrayTab } from "./ComposerDrawer";
 import type { useChatDraft } from "../useChatDelivery";
 import { errorMessage, VEIL_ACCENT_STYLE } from "./uiPrimitives";
+
+const ChatPet = lazy(() => import("./ChatPet").then((m) => ({ default: m.ChatPet })));
 
 interface ChatComposerProps extends DrawerProps {
   draft: ReturnType<typeof useChatDraft>;
@@ -208,8 +209,10 @@ export function ChatComposer(props: ChatComposerProps) {
     el.style.height = `${Math.max(compactMobile ? 24 : 44, Math.min(el.scrollHeight, compactMobile ? 104 : 152))}px`;
   }, [text, compactMobile, voiceActive]);
 
+  const trayChangeRef = useRef(onTrayOpenChange);
+  trayChangeRef.current = onTrayOpenChange;
   const setTrayState = (nextOpen: boolean, nextTab: TrayTab = "main") => {
-    onTrayOpenChange(nextOpen);
+    trayChangeRef.current(nextOpen);
     setTrayOpen(nextOpen);
     if (nextOpen) setTrayTab(nextTab);
     if (nextOpen && compactMobile) textareaRef.current?.blur();
@@ -228,7 +231,7 @@ export function ChatComposer(props: ChatComposerProps) {
     };
     document.addEventListener("pointerdown", handleOutside);
     return () => document.removeEventListener("pointerdown", handleOutside);
-  }, [depthMenuOpen, trayOpen, onTrayOpenChange]);
+  }, [depthMenuOpen, trayOpen]);
 
   const canSend = (!!text.trim() || files.length > 0) && !disabled && !voiceActive && !preparingFiles;
   const submit = () => { if (canSend) send(); };
@@ -488,7 +491,7 @@ export function ChatComposer(props: ChatComposerProps) {
       <div className={compactMobile ? `px-3 pt-1 ${keyboardVisible ? "pb-1" : "pb-2"}` : "max-w-[820px] mx-auto"}>
         {compactMobile && noticesAndPreviews}
         <div className="relative">
-        {props.showPet && <ChatPet name={peterName} />}
+        {props.showPet && <Suspense fallback={null}><ChatPet name={peterName} /></Suspense>}
         <div
           className={
             compactMobile

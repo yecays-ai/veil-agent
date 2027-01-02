@@ -3,10 +3,10 @@ import { Check, Sparkles } from "lucide-react";
 import { api } from "../../src/liveChat";
 import { followupLabel, selectLifeRows, today, todoCanToggle, todoDone, todoToggleBody, useLifeCalendar, type Row } from "../../src/components/lifeRecordsModel";
 
-export function TodoWidget({ revision }: { revision: number }) {
+export function TodoWidget({ revision, epoch }: { revision?: number; epoch: number }) {
   const [todoBusy, setTodoBusy] = useState(false);
   const { data, day, clock, reload, loadError: todoError, setLoadError: setTodoError } =
-    useLifeCalendar({ revision });
+    useLifeCalendar({ revision, epoch });
   const checks = data?.daily_checks?.days[day];
   const todos = useMemo(() => data
     ? selectLifeRows(data.records, day, day, "all", checks).filter(row => row.kind === "note")

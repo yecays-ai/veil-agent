@@ -63,7 +63,7 @@ class StickerTests(unittest.TestCase):
         pack = self.library.add_pack('p')
         for whole in (False, True):
             item = self.library.add_bytes('p', 'cat', PNG)
-            self.library.rename_sticker(item['id'], 'dog')
+            self.library.rename_sticker(item['id'], 'bird' if whole else 'dog')
             method, key = ('delete_pack', pack['id']) if whole else ('delete_sticker', item['id'])
             with patch.object(self.library, '_save', side_effect=OSError), self.assertRaises(OSError):
                 getattr(self.library, method)(key)
@@ -306,7 +306,10 @@ class StickerToolTests(unittest.TestCase):
         self.assertIn('Saved', invoke(pack='own', add='dot', svg=SVG)[0])
         original = self.library.find('own', 'dot')
         self.library.add_bytes('own', 'taken', PNG, by='peter')
-        self.assertIn('own/taken 2', invoke(pack='own', rename='dot', name='taken')[0])
+        msg, state = invoke(pack='own', rename='dot', name='taken')
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('dot', msg)
+        self.assertIn('own/taken 2', invoke(pack='own', rename='dot', name='taken 2')[0])
         self.assertIn('Renamed', invoke(pack='own', rename_pack='work')[0])
         self.assertIn('Renamed', invoke(pack='work', rename_pack='own')[0])
         self.assertIn('Renamed', invoke(pack='own', rename_pack='work')[0])
@@ -342,6 +345,44 @@ class StickerToolTests(unittest.TestCase):
             'pack': 'mixed', 'rename': 'mine', 'name': 'mine2'}, author='peter')[0])
         self.assertIsNotNone(self.library.find('mixed', 'foreign'))
         self.assertFalse(stickers.sticker_write_requested({'pack': 'mixed', 'look': 'foreign'}))
+
+    def test_rename_to_archived_or_deleted_name_fails_without_overwriting_history(self):
+        def invoke(**args):
+            return run_tool(self.library, args, author='peter')
+
+        first = self.library.add_bytes('own', 'A', PNG, by='peter', create_pack=True)
+        second = self.library.add_bytes('own', 'A', GIF, by='peter')
+        self.assertEqual(second['name'], 'A 2')
+        self.assertEqual(invoke(pack='own', delete='A')[1], '成功')
+
+        rev_before = self.library.revision
+        msg, state = invoke(pack='own', rename='A 2', name='A')
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('A 2', msg)
+        self.assertEqual(self.library.revision, rev_before)
+        self.assertEqual(self.library.find('own', 'A 2')['id'], second['id'])
+        self.assertIsNone(self.library.find('own', 'A'))
+        look_msg, look_state = invoke(pack='own', look='A')
+        self.assertEqual(look_state, '成功')
+        self.assertIn('archived', look_msg)
+        self.assertEqual(self.library.snapshot()['history'][stickers.marker('own', 'A')], first['file'])
+
+        # Renaming to an unused name succeeds and old archived picture remains intact.
+        ok_msg, ok_state = invoke(pack='own', rename='A 2', name='B')
+        self.assertEqual(ok_state, '成功')
+        self.assertIn('own/B', ok_msg)
+        self.assertEqual(self.library.snapshot()['history'][stickers.marker('own', 'A')], first['file'])
+        self.assertEqual(self.library.snapshot()['history'][stickers.marker('own', 'A 2')], second['file'])
+        self.assertEqual(self.library.read_file(first['file'])[0], PNG)
+        self.assertEqual(self.library.read_file(second['file'])[0], GIF)
+
+        # User permanent delete also reserves the old name so old chat bubbles never show a new sticker.
+        user_old = self.library.add_bytes('own', 'gone', PNG, by='user')
+        user_other = self.library.add_bytes('own', 'stay', GIF, by='user')
+        self.library.delete_sticker(user_old['id'], by=None)
+        with self.assertRaisesRegex(StickerError, 'stay'):
+            self.library.rename_sticker(user_other['id'], 'gone', by=None)
+        self.assertEqual(self.library.find('own', 'stay')['id'], user_other['id'])
 
     def test_bad_arguments_are_refused(self):
         for args in ({'offset': -1}, {'pack': 'x', 'add': 'y'}, {'pack': 'x', 'svg': SVG}, {'pack': 'x', 'bogus': 1}):

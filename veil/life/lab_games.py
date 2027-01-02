@@ -137,6 +137,8 @@ class LabGames:
                 with score_file.open('rb') as source:
                     existing = source.read(MAX_SCORE_FILE + 1)
                 for line in existing.splitlines():
+                    if not line.strip():
+                        continue
                     previous = json.loads(line)
                     if not isinstance(previous, dict):
                         raise ValueError('The existing score file is invalid.')

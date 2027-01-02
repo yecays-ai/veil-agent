@@ -5,12 +5,15 @@ import { chatCovered } from "../mobileTransport";
 
 export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | null>, messages: ChatMessage[]) {
   const viewed = useRef(new Set<string>());
+  const syncNodes = useRef(() => {});
+  const hasMessages = messages.length > 0;
 
   useEffect(() => {
     const el = scrollContainerRef.current;
-    if (!el) return;
+    if (!el || !hasMessages) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const queued = new Set<string>();
+    const observed = new WeakMap<Element, string>();
     let active = true;
     async function report(ids: string[]) {
       const body = { action: "read", message_ids: ids };
@@ -44,24 +47,38 @@ export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | n
         viewed.current.add(id);
         queued.add(id);
         observer.unobserve(target);
+        observed.delete(target);
       }
       if (queued.size && !timer) timer = setTimeout(flush, 80);
     }, { root: el });
+    const observeNew = () => {
+      el.querySelectorAll<HTMLElement>("[data-read-message]").forEach((node) => {
+        const id = node.dataset.readMessage;
+        if (!id || viewed.current.has(id) || observed.get(node) === id) return;
+        observed.set(node, id);
+        observer.observe(node);
+      });
+    };
     const refresh = () => {
-      el.querySelectorAll("[data-read-message]").forEach((node) => {
+      el.querySelectorAll<HTMLElement>("[data-read-message]").forEach((node) => {
+        const id = node.dataset.readMessage;
+        if (!id || viewed.current.has(id)) return;
+        observed.set(node, id);
         observer.unobserve(node);
         observer.observe(node);
       });
     };
+    syncNodes.current = observeNew;
     const overlays = new MutationObserver(() => {
       if (!chatCovered()) refresh();
     });
     overlays.observe(document.body, { childList: true });
-    refresh();
+    observeNew();
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       active = false;
+      syncNodes.current = () => {};
       overlays.disconnect();
       observer.disconnect();
       clearTimeout(timer);
@@ -69,5 +86,9 @@ export function useReadReceipts(scrollContainerRef: RefObject<HTMLDivElement | n
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [messages, scrollContainerRef]);
+  }, [scrollContainerRef, hasMessages]);
+
+  useEffect(() => {
+    syncNodes.current();
+  }, [messages]);
 }

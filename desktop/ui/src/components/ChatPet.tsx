@@ -15,8 +15,12 @@ const ambient: PetAction[] = ["walk", "run", "look", "side", "lean", "doze", "id
 export function ChatPet({ name }: { name: string }) {
   const railRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const rail = railRef.current!, pet = rail.querySelector("button")!, image = pet.querySelector("img")!;
-    const scroll = rail.closest("main")!.querySelector<HTMLElement>("[data-chat-scroll]")!;
+    const railNode = railRef.current;
+    const petNode = railNode?.querySelector("button");
+    const imageNode = petNode?.querySelector("img");
+    const scrollNode = railNode?.closest("main")?.querySelector<HTMLElement>("[data-chat-scroll]");
+    if (!railNode || !petNode || !imageNode || !scrollNode) return;
+    const rail = railNode, pet = petNode, image = imageNode, scroll = scrollNode;
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     const fingers = new Map<number, PointerEvent>();
     let timer = 0, request = 0, lastTap = -Infinity, dragging = false;

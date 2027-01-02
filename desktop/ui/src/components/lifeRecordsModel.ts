@@ -34,8 +34,7 @@ export function useLifeCalendar({ revision, epoch, scope = "" }: Pick<Props, "re
   useEffect(() => {
     const switched = view.current.epoch !== epoch || view.current.scope !== scope;
     view.current = { epoch, scope };
-    // Home revisions are local refresh signals, not server life_revision values.
-    if (widget || switched || !data || data.life_revision !== revision) void reload();
+    if (switched || !data || (revision !== undefined && data.life_revision !== revision)) void reload();
   }, [revision, epoch, scope]);
 
   useEffect(() => {

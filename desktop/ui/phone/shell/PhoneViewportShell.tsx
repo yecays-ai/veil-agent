@@ -1,6 +1,5 @@
-import { PHONE_THEMES } from "../../src/components/VeilWallpaperLayer";
-import type { CSSProperties, ReactNode } from "react";
-import { legacyThemeColors } from "../model/presets";
+import { PHONE_THEMES, VeilWallpaperLayer } from "../../src/components/VeilWallpaperLayer";
+import type { ReactNode } from "react";
 import type { LayoutPresetId, ThemeId } from "../model/types";
 
 export interface PhoneWallpaper {
@@ -12,7 +11,6 @@ export interface PhoneWallpaper {
 
 interface PhoneViewportShellProps {
   wallpaper: PhoneWallpaper;
-  legacyDecoration?: Record<string, unknown>;
   children: ReactNode;
 }
 
@@ -40,30 +38,16 @@ export function PhonePresetButtons({ preset, onSelect, suffix = "" }: { preset: 
   );
 }
 
-export function PhoneWallpaperBackdrop(props: PhoneWallpaper & { inset?: string }) {
-  const { wallpaperFit = "cover", inset = "-24px" } = props;
-  if (!props.wallpaperUrl) return null;
-  return (
-    <>
-      <div
-        aria-hidden="true"
-        className="absolute z-0 bg-cover bg-center pointer-events-none"
-        style={{ inset, backgroundSize: wallpaperFit, backgroundRepeat: "no-repeat", backgroundImage: `url("${props.wallpaperUrl}")`, filter: `blur(${props.wallpaperBlur}px)`, transform: "scale(1.04)" }}
-      />
-      <div
-        aria-hidden="true"
-        className="absolute inset-0 z-0 pointer-events-none"
-        style={{ background: "var(--veil-canvas-bg)", opacity: Math.max(0, Math.min(0.88, props.wallpaperScrim / 100)) }}
-      />
-    </>
-  );
-}
-
-export function PhoneViewportShell({ wallpaper, legacyDecoration, children }: PhoneViewportShellProps) {
+export function PhoneViewportShell({ wallpaper, children }: PhoneViewportShellProps) {
   return (
     <div className="stage-root">
-      <div className="phone-screen" style={legacyThemeColors(legacyDecoration) as CSSProperties} data-phone-screen data-has-wallpaper={wallpaper.wallpaperUrl ? "true" : undefined}>
-        <PhoneWallpaperBackdrop {...wallpaper} />
+      <div className="phone-screen" data-phone-screen data-has-wallpaper={wallpaper.wallpaperUrl ? "true" : undefined}>
+        <VeilWallpaperLayer
+          imageUrl={wallpaper.wallpaperUrl}
+          blur={wallpaper.wallpaperBlur}
+          scrim={wallpaper.wallpaperScrim}
+          fit={wallpaper.wallpaperFit}
+        />
         {children}
       </div>
     </div>

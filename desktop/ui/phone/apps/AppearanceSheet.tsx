@@ -8,7 +8,8 @@ import { captureTheme, exportThemeFile, importThemeFile, loadNamedPresets, saveP
 import { APP_REGISTRY } from "../model/apps";
 import { ImageFilePicker, useImageCrop } from "../../src/components/ImagePicker";
 import { RangeSliders, useAsyncTask } from "../../src/components/uiPrimitives";
-import { PhonePresetButtons, PhoneThemeButtons, PhoneWallpaperBackdrop, type PhoneWallpaper } from "../shell/PhoneViewportShell";
+import { VeilWallpaperLayer } from "../../src/components/VeilWallpaperLayer";
+import { PhonePresetButtons, PhoneThemeButtons, type PhoneWallpaper } from "../shell/PhoneViewportShell";
 
 interface AppearanceSheetProps {
   theme: ThemeId;
@@ -115,7 +116,13 @@ export function AppearanceSheet(props: AppearanceSheetProps) {
             className="relative h-[92px] rounded-2xl overflow-hidden flex items-center justify-center"
             style={{ border: "1px solid var(--veil-border)", background: "var(--veil-wallpaper)" }}
           >
-            <PhoneWallpaperBackdrop {...props.wallpaper} inset="-16px" />
+            <VeilWallpaperLayer
+              imageUrl={wallpaperUrl}
+              blur={wallpaperBlur}
+              scrim={wallpaperScrim}
+              fit={props.wallpaper.wallpaperFit}
+              inset="-16px"
+            />
             <span className="relative z-2 text-[12.5px] font-semibold px-2.5 py-1 rounded-full" style={{ background: "var(--veil-glass-strong)", color: "var(--veil-ink)" }}>
               文字预览
             </span>
@@ -244,7 +251,6 @@ function NamedThemePresets({ state, onApply }: { state: DesktopState; onApply: (
         }} /></label>
     </div>
     {!ready && !busy && <button className="preview-pill" type="button" onClick={load}>重新读取预设</button>}
-    {state.legacyDecoration && <p className="text-xs">旧版颜色已兼容；原字体、Dock 图片与圆角等装饰保留在主题文件中，预览沿用当前桌面风格。</p>}
     {error && <p role="alert" className="text-xs">{error}</p>}
     {notice && <p role="status" className="text-xs">{notice}</p>}
   </div>;

@@ -22,9 +22,7 @@ class MobileAssets:
         if url.path in ('/mobile', '/mobile/'):
             if denied := self._denial((query.get('t') or [''])[0]):
                 return denied
-            view = (query.get('view') or [''])[0]
-            home = view in ('', 'appearance') and not query.get('from_push')
-            path = UI_DIST / ('phone.html' if home else 'index.html')
+            path = UI_DIST / 'index.html'
             if not path.is_file():
                 return http_response(503, b'Phone UI not built. Run setup-desktop.bat.', 'text/plain; charset=utf-8')
             icon = '/mobile/assets/notification-icon'
@@ -32,10 +30,11 @@ class MobileAssets:
                 icon += f'?v={self._mobile_icon_path().stat().st_mtime_ns}'
             except FileNotFoundError:
                 pass
-            page = path.read_text(encoding='utf-8').replace('<html', f'<html data-veil-role="{self.server.character}"', 1)
+            page = path.read_text(encoding='utf-8').replace('<html', f'<html data-theme="mist" data-veil-role="{self.server.character}"', 1)
             page = re.sub(r'<link[^>]*rel="preconnect"[^>]*>', '', page)
+            page = re.sub(r'<meta[^>]*http-equiv="Content-Security-Policy"[^>]*>', '', page)
             page = re.sub(r'(rel="apple-touch-icon" href=")[^"]+', lambda m: m[1] + icon, page)
-            page = page.replace('./assets/', '/mobile/ui/dist/assets/').replace("connect-src 'none'", "connect-src 'self'")
+            page = page.replace('./assets/', '/mobile/ui/dist/assets/')
             csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'"
             return http_response(200, page.encode('utf-8'), 'text/html; charset=utf-8', {'Content-Security-Policy': csp})
         name = url.path.removeprefix('/mobile/')
@@ -65,20 +64,6 @@ class MobileAssets:
 
     def _mobile_icon_path(self):
         return self.server.data_dir / self.server.character / 'mobile-notification-icon.jpg'
-
-    # Read-only upgrade bridge. Retire after deployed phones have migrated this old file.
-    def _get_mobile_background(self):
-        path = self.server.data_dir / self.server.character / 'mobile-chat-background.jpg'
-        try:
-            with path.open('rb') as source:
-                raw = source.read(MAX_MOBILE_IMAGE_BYTES + 1)
-            if len(raw) > MAX_MOBILE_IMAGE_BYTES or (raw and not raw.startswith(b'\xff\xd8\xff')):
-                raise ValueError('invalid legacy background')
-        except FileNotFoundError:
-            raw = None
-        except (OSError, ValueError):
-            return http_response(500, {'error': 'background unavailable'})
-        return http_response(200, {'dataUrl': 'data:image/jpeg;base64,' + base64.b64encode(raw).decode() if raw else None})
 
     def _post_mobile_icon(self, body):
         from PIL import Image

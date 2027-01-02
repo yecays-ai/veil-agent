@@ -11,6 +11,7 @@ import { AutonomousActivityView } from "./components/AutonomousActivityView";
 import { usePendingApprovals } from "./components/PendingApprovals";
 import { ChatWorkspace, type ChatIntent, type ChatIntentPayload } from "./components/ChatWorkspace";
 import { useChatDraft } from "./useChatDelivery";
+import { useStoredPhoto } from "../phone/lib/image-upload";
 import { VeilWallpaperLayer, APPEARANCE_KEY, THEME_OPTIONS, loadAppearance, saveAppearance, type DesktopAppearance } from "./components/VeilWallpaperLayer";
 import { errorMessage, useStoredString } from "./components/uiPrimitives";
 import {
@@ -31,11 +32,7 @@ const McpToolsView = lazy(() => import("./components/McpToolsView").then((m) => 
 const LiveProfileView = lazy(() => import("./components/CompanionProfileView").then((m) => ({ default: m.LiveProfileView })));
 const LiveLifeRecordsView = lazy(() => import("./components/LifeRecordsView").then((m) => ({ default: m.LiveLifeRecordsView })));
 const PhoneActivity = lazy(() => import("./components/PhoneActivity"));
-const PhoneHomeShell = lazy(async () => {
-  const { migratePhoneAppearance } = await import("../phone/model/presets");
-  await migratePhoneAppearance(initialTheme());
-  return { default: (await import("../phone/PhoneHomeShell")).PhoneHomeShell };
-});
+const PhoneHomeShell = lazy(() => import("../phone/PhoneHomeShell").then((m) => ({ default: m.PhoneHomeShell })));
 
 const phone = location.pathname.startsWith("/mobile") ? installMobileTransport() : null;
 const params = new URLSearchParams(location.search);
@@ -209,8 +206,8 @@ function useNavigation() {
 function useAppearance() {
   const [theme, setTheme] = useState<ThemeId>(initialTheme);
   const [appearance, setAppearance] = useState<DesktopAppearance>(loadAppearance);
-  const [wallpaperUrl, updateWallpaper] = useStoredString("veil.desktop.wallpaper");
-  const [chatWallpaperUrl, updateChatWallpaper] = useStoredString("veil.desktop.chat-wallpaper");
+  const [wallpaperUrl, updateWallpaper] = useStoredPhoto("desktop:wallpaper", "veil.desktop.wallpaper");
+  const [chatWallpaperUrl, updateChatWallpaper] = useStoredPhoto("desktop:chat-wallpaper", "veil.desktop.chat-wallpaper");
   const [avatar, setAvatar] = useState<string | null>(null);
   const updateAppearance = (next: DesktopAppearance) => {
     setAppearance(next);
@@ -240,12 +237,6 @@ function useAppearance() {
     };
     void bridge.getVisualTheme?.().then(applyTheme);
     void bridge.getAvatar().then(setAvatar).catch(() => {});
-    // The current key (including an explicit empty value) also records successful migration.
-    if (phone && localStorage.getItem("veil.desktop.wallpaper") === null)
-      void bridge.request("/api/mobile/background").then(response => {
-        if (response.ok && (response.data.dataUrl === null || typeof response.data.dataUrl === "string") &&
-            localStorage.getItem("veil.desktop.wallpaper") === null) updateWallpaper(response.data.dataUrl);
-      }).catch(() => {});
     const appearanceChanged = (event: StorageEvent) => { if (event.key === APPEARANCE_KEY) setAppearance(loadAppearance()); };
     window.addEventListener("storage", appearanceChanged);
     const offTheme = bridge.onThemeChanged?.(applyTheme);
@@ -566,7 +557,8 @@ export default function App() {
       balanceYuan: timeline.balance,
       lastMessageText: previewChatText(lastChat?.content?.trim() || ""),
       quotes: favoriteMessages.filter(m => m.sender === "peter" && m.content && !m.media && (!m.kind || m.kind === "text")).map(m => m.content),
-      lifeRevision: timeline.lifeRevision,
+      lifeRevision: timeline.snapshot?.life_revision,
+      viewEpoch: timeline.viewEpoch,
       footprintRevision: timeline.snapshot?.footprint_revision,
       activityStats: timeline.snapshot?.activity_stats,
       lastMessageTime: lastChat?.timestamp || "",

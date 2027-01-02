@@ -8,7 +8,6 @@ import { api, changesQuote, isSubmission, projectEvents, type Snapshot, type Tim
 export type TimelineSignals = { canonical?: (id: string) => void; error?: (e: unknown) => void; archive?: (events: TimelineEvent[]) => void };
 
 export function useLiveTimeline(chatScope: boolean, signals: { current: TimelineSignals }, togetherScope = chatScope) {
-  const [lifeRevision, setLifeRevision] = useState(0);
   const [relationship, setRelationship] = useState<Relationship | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [archiveRevision, setArchiveRevision] = useState(0);
@@ -33,7 +32,7 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     started = useRef(0), petAction = useRef(0);
   useEffect(() => {
     let stickerVersion: string | undefined;
-    let lifeVersion: number | undefined, ledgerVersion: number | undefined;
+    let ledgerVersion: number | undefined;
     let togetherDirty = true, today = new Date().toDateString(),
       nextWallet = 0;
     let stopped = false,
@@ -100,7 +99,6 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           started.current = data.started_at;
           setMessages((old) => old.filter((m) => m.pending && !m.timelineId));
           signals.current.archive?.([]);
-          setLifeRevision((v) => v + 1);
           setArchiveRevision((v) => v + 1);
           setFavoritesRevision((v) => v + 1);
           setViewEpoch((v) => v + 1);
@@ -118,10 +116,6 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
             stickerVersion = undefined; // Retry on the next full poll.
             signals.current.error?.(error);
           });
-        }
-        if (data.life_revision !== lifeVersion) {
-          lifeVersion = data.life_revision;
-          setLifeRevision((v) => v + 1);
         }
         if (data.ledger_revision !== ledgerVersion) {
           ledgerVersion = data.ledger_revision;
@@ -155,7 +149,6 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
           if (today !== day) {
             today = day;
             togetherDirty = true;
-            setLifeRevision((v) => v + 1);
             setViewEpoch((v) => v + 1);
           }
           if (togetherScope && togetherDirty) {
@@ -215,7 +208,6 @@ export function useLiveTimeline(chatScope: boolean, signals: { current: Timeline
     flushReplies,
     archiveRevision,
     favoritesRevision,
-    lifeRevision,
     viewEpoch,
     relationship,
     setRelationship,

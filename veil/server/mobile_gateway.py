@@ -199,11 +199,6 @@ class MobileGateway(MobileAssets, HTTPTransport):
                         return http_response(400, {'error': '网页通知订阅格式不正确。'})
                 return await anyio.to_thread.run_sync(handler._mobile_push, body)
 
-            if not post and raw_path == '/api/mobile/background':
-                if denied := handler._denial(handler.headers.get('X-Token')):
-                    return denied
-                return await anyio.to_thread.run_sync(handler._get_mobile_background)
-
             if post and raw_path == '/api/mobile/notification-icon':
                 if denied := handler._denial(handler.headers.get('X-Token')):
                     return denied

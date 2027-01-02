@@ -62,7 +62,6 @@ export function PhoneHomeShell(props: PhoneHomeShellProps) {
     setState((prev) => ({
       ...createPreset(preset, theme),
       wallpaperFit: prev.wallpaperFit,
-      legacyDecoration: prev.legacyDecoration,
       wallpaperBlur: prev.wallpaperBlur ?? 6,
       wallpaperScrim: prev.wallpaperScrim ?? 38,
     }));
@@ -98,7 +97,7 @@ export function PhoneHomeShell(props: PhoneHomeShellProps) {
   const openFolder = openFolderId ? state.folders[openFolderId] ?? null : null;
 
   return (
-    <PhoneViewportShell wallpaper={wallpaper} legacyDecoration={state.legacyDecoration}>
+    <PhoneViewportShell wallpaper={wallpaper}>
       {layoutError && <p role="alert">{layoutError}</p>}
       <DesktopWorkspace
         state={state}

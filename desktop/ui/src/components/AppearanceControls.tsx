@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { ImageFilePicker, useImageCrop } from "./ImagePicker";
-import { RangeSliders, Segments, VEIL_PANEL, VEIL_PANEL_STYLE } from "./uiPrimitives";
+import { errorMessage, RangeSliders, Segments, VEIL_PANEL, VEIL_PANEL_STYLE } from "./uiPrimitives";
 import type { DesktopAppearance } from "./VeilWallpaperLayer";
 
 const cardStyle = { backgroundColor: "var(--veil-surface)", border: "1px solid var(--veil-border)" };
@@ -77,9 +78,10 @@ export function AppearanceControls({
   appearance: DesktopAppearance;
   onChangeAppearance: (next: DesktopAppearance) => void;
   wallpaperUrl: string | null;
-  onChangeWallpaper?: (url: string | null) => void;
+  onChangeWallpaper?: (url: string | null) => void | Promise<void>;
 }) {
   const crop = useImageCrop();
+  const [wallpaperError, setWallpaperError] = useState("");
   const patch = (next: Partial<DesktopAppearance>) => onChangeAppearance({ ...appearance, ...next });
   const blur = appearance.wallpaperBlur;
   const setBlur = (wallpaperBlur: number) => patch({ wallpaperBlur });
@@ -113,13 +115,19 @@ export function AppearanceControls({
                 blur,
                 onBlur: setBlur,
                 useOriginal: true,
-                onSave: (url) => onChangeWallpaper?.(url),
+                onSave: async (url) => {
+                  setWallpaperError("");
+                  await onChangeWallpaper?.(url);
+                },
               })}
             />
             {wallpaperUrl && (
               <button
                 type="button"
-                onClick={() => onChangeWallpaper?.(null)}
+                onClick={() => {
+                  setWallpaperError("");
+                  void Promise.resolve(onChangeWallpaper?.(null)).catch((e) => setWallpaperError(errorMessage(e, "清除背景失败")));
+                }}
                 className="px-2.5 py-1.5 rounded-full text-[12px] cursor-pointer veil-card-strong"
               >
                 {chat ? "恢复全局" : "清除背景"}
@@ -127,6 +135,7 @@ export function AppearanceControls({
             )}
           </div>
         </div>
+        {wallpaperError && <p role="alert" className="text-xs text-danger">{wallpaperError}</p>}
         {wallpaperUrl && (
           <div className="space-y-4">
             <div
