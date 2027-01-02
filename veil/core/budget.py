@@ -3,6 +3,7 @@ import json
 import threading
 import uuid
 from collections.abc import Callable
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -29,7 +30,7 @@ from veil.core.facts import (
     native_token_limits,
     usage_status_for,
 )
-from veil.core.model_client import complete_reserved_request, invalid_payload
+from veil.core.model_client import call_model, invalid_payload
 from veil.core.model_settings import PLAN_PROTOCOL, billing_route_key, is_subscription_route
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
@@ -556,10 +557,15 @@ class Budget:
     def settle_upper_bound(self, request_id, accounting='request-usage-unknown'):
         return self.settle_estimate((request_id, None), accounting)
 
-    def settle_failure(self, request_id, cfg, exc, accounting):
+    def settle_failure(self, request_id, cfg, exc, accounting, provider_failure, *, late=False):
+        routed = provider_failure is not None and isinstance(exc, Exception) and not isinstance(exc, (UserError, EOFError))
+        if routed:
+            accounting = provider_failure(exc, late=late) or accounting
         if invalid_payload(exc) and is_deepseek_official(cfg.provider):
-            return self.settle_estimate((request_id, None), 'provider-rejected-payload', settled_amount=0)
-        return self.settle_upper_bound(request_id, accounting=accounting)
+            self.settle_estimate((request_id, None), 'provider-rejected-payload', settled_amount=0)
+        else:
+            self.settle_upper_bound(request_id, accounting=accounting)
+        return routed
 
     @synchronized
     def mark_dispatched(self, request_id):
@@ -595,10 +601,7 @@ class Budget:
                     grant.finish()
                 return
             except BaseException as exc:
-                if provider_failure and isinstance(exc, Exception) and not isinstance(exc, (UserError, EOFError)):
-                    provider_failure(exc, late=True)
-                    return
-                self.settle_failure(request_id, cfg, exc, unknown_accounting)
+                self.settle_failure(request_id, cfg, exc, unknown_accounting, provider_failure, late=True)
                 return
             if response is None:
                 self.settle_upper_bound(request_id, accounting=unknown_accounting)
@@ -671,18 +674,38 @@ class Budget:
             raise BudgetExceeded('后台请求超过模型窗口或可用预算，未发送。')
         cfg = replace(cfg, max_output_tokens=tokens)
         req_id, _ = self.reserve(cfg, estimated_input_tokens=in_tok, category=category, accounting=accounting)
-        return self.dispatch_reserved_model(req_id, cfg, model, messages, accounting=accounting, role=role, **options)[0]
+        return self.dispatch_reserved_model(req_id, cfg, model, messages, accounting=accounting, role=role, max_tokens=tokens, **options)[0]
 
-    def dispatch_reserved_model(self, request_id, cfg, model, messages, *, accounting, role=CHAT_MODEL_SLOT, category=None,
-                                input_bytes=None, accept_unknown_usage=True, **options):
+    def dispatch_reserved_model(self, request_id, cfg, model, messages, *, accounting=None, role=CHAT_MODEL_SLOT, category=None,
+                                input_bytes=None, previous_usage=(None, None), accept_unknown_usage=True,
+                                provider_failure=None, stopped=None, already_dispatched=False, **options):
+        if not already_dispatched:
+            try:
+                self.mark_dispatched(request_id)
+            except (OSError, UserError) as exc:
+                raise RequestNotSent('费用账本无法登记发送，请求未发出。') from exc
+        unknown = f"{accounting or 'request'}-usage-unknown"
+        details = dict(input_bytes=input_bytes, accounting=accounting, category=category, previous_usage=previous_usage)
         try:
-            self.mark_dispatched(request_id)
-        except (OSError, UserError) as exc:
-            raise RequestNotSent('费用账本无法登记发送，请求未发出。') from exc
-        resp, settled, _ = complete_reserved_request(
-            self, model, messages, cfg, role, request_id, accounting=accounting, category=category, input_bytes=input_bytes,
-            accept_unknown_usage=accept_unknown_usage, unknown_accounting=f'{accounting}-usage-unknown', max_tokens=cfg.max_output_tokens, **options)
-        return resp, settled
+            response = call_model(model, messages, cfg, role, stopped=stopped, **options)
+        except RequestNotSent:
+            self.release_not_sent(request_id)
+            raise
+        except BaseException as exc:
+            if self.settle_failure(request_id, cfg, exc, unknown, provider_failure):
+                return None, None
+            raise
+        if isinstance(response, Future):
+            self.settle_after_stop(response, request_id, cfg, unknown_accounting=unknown, provider_failure=provider_failure, **details)
+            return None, None
+        if response is None and (stopped is not None or provider_failure is not None):
+            self.settle_upper_bound(request_id, accounting=unknown)
+            return None, None
+        try:
+            return response, self.settle_response(request_id, cfg, response, accept_unknown_usage=accept_unknown_usage, **details)
+        except (KeyboardInterrupt, EOFError):
+            self.settle_upper_bound(request_id, accounting=unknown)
+            raise
 
     def settle_response(self, request_id, cfg, response, *, input_bytes=None, accounting=None, category=None,
                         previous_usage=(None, None), accept_unknown_usage=False):

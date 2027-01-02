@@ -319,35 +319,6 @@ def invalid_payload(exc):
             and 'failed to deserialize the json body into the target type' in str(getattr(exc, 'message', None) or exc).casefold())
 
 
-def complete_reserved_request(budget, model, messages, cfg, role, reservation, *, stopped=None, input_bytes=None,
-                              accounting=None, category=None, previous_usage=(None, None), accept_unknown_usage=False,
-                              unknown_accounting='request-usage-unknown', provider_failure=None, **options):
-    try:
-        response = call_model(model, messages, cfg, role, stopped=stopped, **options)
-    except RequestNotSent:
-        budget.release_not_sent(reservation)
-        raise
-    except BaseException as exc:
-        if provider_failure is not None and isinstance(exc, Exception) and not isinstance(exc, (UserError, EOFError)):
-            return None, None, provider_failure(exc)
-        budget.settle_failure(reservation, cfg, exc, unknown_accounting)
-        raise
-    if isinstance(response, Future):
-        budget.settle_after_stop(response, reservation, cfg, provider_failure=provider_failure, input_bytes=input_bytes, accounting=accounting,
-                                 category=category, previous_usage=previous_usage, unknown_accounting=unknown_accounting)
-        return None, None, None
-    if response is None and (stopped is not None or provider_failure is not None):
-        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
-        return None, None, None
-    try:
-        settled = budget.settle_response(reservation, cfg, response, input_bytes=input_bytes, accounting=accounting,
-                                         category=category, previous_usage=previous_usage, accept_unknown_usage=accept_unknown_usage)
-    except (KeyboardInterrupt, EOFError):
-        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
-        raise
-    return response, settled, None
-
-
 def _responses_content(content):
     if isinstance(content, str):
         return content
@@ -450,9 +421,31 @@ class ModelConnectionFailed(RequestNotSent):
 
 
 def connection_not_sent(exc):
-    from httpx import ConnectError, ConnectTimeout
+    import httpx
+    import httpx2
     from openai import APIConnectionError
-    return isinstance(exc, APIConnectionError) and isinstance(exc.__cause__, (ConnectError, ConnectTimeout))
+    return isinstance(exc, APIConnectionError) and isinstance(exc.__cause__, (
+        httpx.ConnectError, httpx.ConnectTimeout, httpx2.ConnectError, httpx2.ConnectTimeout))
+
+
+def _post_generation(pool, provider, key, payload, *, extra_headers=None, timeout=None):
+    import httpx
+
+    headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {key}'}
+    if provider.get('protocol') == 'gemini_native':
+        url = gemini_endpoint_url(provider['base_url'], provider['model'])
+        headers['x-goog-api-key'] = key
+    else:
+        url = f"{provider['base_url'].rstrip('/')}/images/generations"
+    if extra_headers:
+        headers.update(extra_headers)
+    try:
+        resp = pool.post(url, json=payload, headers=headers, **({'timeout': timeout} if timeout is not None else {}))
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        raise ModelConnectionFailed('未能建立模型连接，本次未发送。') from exc
+    if resp.status_code >= 400:
+        raise ProviderHTTPError(resp.status_code, resp.text[:400], response=resp)
+    return resp.json()
 
 
 def _chat_completion_payload(provider, messages, tools, options, max_tokens, disabled):
@@ -496,7 +489,6 @@ def _chat_completion_result(response, *, want_message, detail):
 
 def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
     import httpx
-    from httpx import Client, ConnectError, ConnectTimeout
     from openai import APIConnectionError, OpenAI, RateLimitError
     clients, http_pools, lock = {}, {}, threading.Lock()
 
@@ -533,22 +525,6 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
                 http_pools[base_url] = connection_pool(timeout)
             return http_pools[base_url]
 
-    def _call_gemini(p, key, messages, *, max_tokens, tools, options, thinking_disabled, message_output, detail, request_timeout):
-        url = gemini_endpoint_url(p['base_url'], p['model'])
-        payload = _build_gemini_payload(messages, max_tokens=max_tokens,
-                                        tools=tools, options=options, thinking_disabled=thinking_disabled)
-        headers = {'Content-Type': 'application/json', 'x-goog-api-key': key, 'Authorization': f'Bearer {key}',
-                   **(options.get('extra_headers') or {})}
-        pool = _http_pool(p['base_url'])
-        try:
-            resp = pool.post(url, json=payload, headers=headers,
-                             timeout=request_timeout)
-        except (ConnectError, ConnectTimeout) as exc:
-            raise ModelConnectionFailed('未能建立模型连接，本次未发送。') from exc
-        if resp.status_code >= 400:
-            raise ProviderHTTPError(resp.status_code, resp.text[:400], response=resp)
-        return _parse_gemini_response(resp.json(), want_message=tools is not None or message_output, detail=detail)
-
     def _call(messages, *, max_tokens=None, thinking=None, detail=False,
               tools=None, message_output=False, request_timeout=None, _provider=None, _purpose=None):
         raw_p = _provider if _provider is not None else cfg.provider
@@ -562,7 +538,7 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
                 raise RequestNotSent('ChatGPT 订阅仅支持官方地址的文本模型请求。')
             try:
                 with OpenAI(api_key=access_token(root), base_url=PLAN_URL, max_retries=0, timeout=duration,
-                            http_client=Client(timeout=duration, follow_redirects=False)) as client:
+                            http_client=httpx.Client(timeout=duration, follow_redirects=False)) as client:
                     return _call_responses(client, p['model'], messages, tools, options,
                                       want_message=tools is not None or message_output, detail=detail)
             except PlanError as exc:
@@ -592,9 +568,9 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
         cap, _ = output_capacity(p, {'request_options': {role: options}}, role, tools is not None)
         req_tokens = min(req_tokens, cap) if cap else req_tokens
         if p.get('protocol') == 'gemini_native':
-            return _call_gemini(p, key, messages, max_tokens=req_tokens, tools=tools,
-                                options=options, thinking_disabled=disabled, message_output=message_output,
-                                detail=detail, request_timeout=duration)
+            payload = _build_gemini_payload(messages, max_tokens=req_tokens, tools=tools, options=options, thinking_disabled=disabled)
+            data = _post_generation(_http_pool(p['base_url']), p, key, payload, extra_headers=options.get('extra_headers'), timeout=duration)
+            return _parse_gemini_response(data, want_message=tools is not None or message_output, detail=detail)
         client = client_for(p, key=key)
         if duration != timeout:
             client = client.with_options(timeout=duration)
@@ -620,8 +596,6 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
     """Generate one image using the optional image_gen model; reserves and settles via Budget."""
     from dataclasses import replace
 
-    import httpx
-
     from veil.chat.attachment_utils import (
         decode_image_data_uri,
         inspect_attachment,
@@ -639,10 +613,11 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
         raise RequestNotSent('生图模型缺少 API Key，请在模型设置中填写。')
     if stopped and stopped():
         raise RequestNotSent('已停止，未发送生图请求。')
-    if provider.get('protocol') != 'gemini_native' and reference_image:
+    gemini = provider.get('protocol') == 'gemini_native'
+    if not gemini and reference_image:
         raise RequestNotSent('当前 OpenAI 兼容生图协议不支持传入角色参考图，请改用 Gemini 原生协议或关闭 include_self_reference。')
     per_call = provider.get('cny_per_call')
-    if not per_call and provider.get('protocol') != 'gemini_native':
+    if not per_call and not gemini:
         # /images/generations cannot enforce a chat output limit.
         cap = provider.get('provider_output_tokens')
         if not cap and provider['output_cny_per_million']:
@@ -655,18 +630,7 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
         except (TypeError, ValueError) as exc:
             raise UserError('生图接口返回的图片编码无效。') from exc
 
-    def settle_image(prompt_tokens, output_tokens, cache):
-        if per_call:
-            budget.settle_estimate((res_id, None), 'image-gen')
-        else:
-            budget.settle_response(res_id, img_cfg, (None, prompt_tokens, output_tokens, cache),
-                                   accounting='image-gen', category='image_gen', accept_unknown_usage=True)
-
-    gemini = provider.get('protocol') == 'gemini_native'
-    headers = {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'}
     if gemini:
-        url = gemini_endpoint_url(provider['base_url'], provider['model'])
-        headers['x-goog-api-key'] = key
         parts = []
         if reference_image:
             ref_mime, ref_bytes = reference_image
@@ -679,7 +643,6 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
             gen_cfg['imageConfig'] = {'aspectRatio': aspect_ratio}
         body = {'contents': [{'role': 'user', 'parts': parts}], 'generationConfig': gen_cfg}
     else:
-        url = f"{provider['base_url'].rstrip('/')}/images/generations"
         body = {'model': provider['model'], 'prompt': prompt, 'n': 1, 'response_format': 'b64_json'}
         sizes = {'1:1': '1024x1024', '3:4': '1024x1536', '4:3': '1536x1024', '9:16': '1024x1792', '16:9': '1792x1024'}
         if aspect_ratio in sizes:
@@ -693,56 +656,57 @@ def generate_image(root, cfg, budget, prompt, *, reference_image=None, aspect_ra
             raise RequestNotSent('已停止，未发送生图请求。')
         budget.mark_dispatched(res_id)
         dispatched = True
-        resp = client.post(url, json=body, headers=headers)
-        if resp.status_code >= 400:
-            raise ProviderHTTPError(resp.status_code, resp.text[:400], response=resp)
-        data = resp.json()
-        if gemini:
-            settle_image(*_parse_gemini_usage(data.get('usageMetadata')))
-            raw_bytes, suffix, note_parts = None, None, []
-            for part in ((data.get('candidates') or [{}])[0].get('content') or {}).get('parts') or ():
-                if not isinstance(part, dict):
-                    continue
-                if isinstance(inl := part.get('inlineData'), dict) and inl.get('data'):
-                    raw_bytes = decode_image(inl['data'])
-                    kind = sniff_image(raw_bytes)
-                    suffix = f'.{kind}' if kind else '.png'
-                elif isinstance(txt := part.get('text'), str):
-                    if m := _MD_DATA_IMG_RE.search(txt):
-                        if decoded := decode_image_data_uri(m[1]):
-                            suffix, raw_bytes = decoded
-                        txt = _MD_DATA_IMG_RE.sub('', txt).strip()
-                    if txt:
-                        note_parts.append(txt)
-            if not raw_bytes or not suffix:
-                raise UserError('生图接口未返回有效图片数据。')
-            meta = inspect_attachment('generated' + suffix, raw_bytes)
-            return raw_bytes, meta['suffix'], meta['mime'], '\n'.join(note_parts)
-        usage = data.get('usage')
-        if not isinstance(usage, dict):
-            usage = {}
-        settle_image(usage.get('input_tokens', usage.get('prompt_tokens')),
-                     usage.get('output_tokens', usage.get('completion_tokens')), None)
+        data = _post_generation(client, provider, key, body)
+        if per_call:
+            budget.settle_estimate((res_id, None), 'image-gen')
+        else:
+            if gemini:
+                usage = _parse_gemini_usage(data.get('usageMetadata'))
+            else:
+                counts = data.get('usage')
+                if not isinstance(counts, dict):
+                    counts = {}
+                usage = (counts.get('input_tokens', counts.get('prompt_tokens')),
+                         counts.get('output_tokens', counts.get('completion_tokens')), None)
+            budget.settle_response(res_id, img_cfg, (None, *usage),
+                                   accounting='image-gen', category='image_gen', accept_unknown_usage=True)
+    except BaseException as exc:
+        if not dispatched or isinstance(exc, RequestNotSent):
+            budget.release_not_sent(res_id)
+        else:
+            budget.settle_upper_bound(res_id, accounting='image-gen-failed' if isinstance(exc, ProviderHTTPError) else 'image-gen-interrupted')
+        raise
+    finally:
+        if http_client is None and client is not None:
+            client.close()
+
+    if gemini:
+        raw_bytes, note_parts = None, []
+        for part in ((data.get('candidates') or [{}])[0].get('content') or {}).get('parts') or ():
+            if not isinstance(part, dict):
+                continue
+            if isinstance(inl := part.get('inlineData'), dict) and inl.get('data'):
+                raw_bytes = decode_image(inl['data'])
+            elif isinstance(txt := part.get('text'), str):
+                if m := _MD_DATA_IMG_RE.search(txt):
+                    if decoded := decode_image_data_uri(m[1]):
+                        _, raw_bytes = decoded
+                    txt = _MD_DATA_IMG_RE.sub('', txt).strip()
+                if txt:
+                    note_parts.append(txt)
+        if not raw_bytes:
+            raise UserError('生图接口未返回有效图片数据。')
+        note = '\n'.join(note_parts)
+    else:
         item = (data.get('data') or [{}])[0]
         b64 = item.get('b64_json')
         if not isinstance(b64, str) or not b64:
             raise UserError('生图接口未返回 base64 图片数据。')
         raw_bytes = decode_image(b64)
-        kind = sniff_image(raw_bytes) or 'png'
-        meta = inspect_attachment(f'generated.{kind}', raw_bytes)
-        return raw_bytes, meta['suffix'], meta['mime'], str(item.get('revised_prompt') or '')
-    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-        budget.release_not_sent(res_id)
-        raise RequestNotSent('未能建立生图接口连接，本次未发送。') from exc
-    except BaseException as exc:
-        if dispatched:
-            budget.settle_upper_bound(res_id, accounting='image-gen-failed' if isinstance(exc, ProviderHTTPError) else 'image-gen-interrupted')
-        else:
-            budget.release_not_sent(res_id)
-        raise
-    finally:
-        if http_client is None and client is not None:
-            client.close()
+        note = str(item.get('revised_prompt') or '')
+    kind = sniff_image(raw_bytes) or 'png'
+    meta = inspect_attachment(f'generated.{kind}', raw_bytes)
+    return raw_bytes, meta['suffix'], meta['mime'], note
 
 
 class ModelClients:

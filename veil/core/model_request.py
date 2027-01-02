@@ -89,27 +89,24 @@ def prepare_request(cfg, budget, role, history, tools, *, is_default, budget_pre
                     precomputed_tokens=None, media_dir=None, transcribe=None, hold=None):
     proto = cfg.provider.get('protocol', 'openai')
     mod = cfg.provider.get('input_modalities')
-    has_mod = isinstance(mod, list) and bool(mod)
-    allow_image = (not has_mod) or ('image' in mod)
-    allow_audio = (not has_mod) or ('audio' in mod)
-    allow_pdf = (not has_mod) or ('pdf' in mod)
-    allow_video = proto == 'gemini_native' and ((not has_mod) or ('video' in mod))
+    allowed = mod if isinstance(mod, list) and mod else ('image', 'audio', 'pdf', 'video')
+    allow_video = proto == 'gemini_native' and 'video' in allowed
     needed = required_modalities(history)
     if 'video' in needed and not allow_video:
         return 'video_unsupported', None
-    if has_mod and not is_default:
-        for m in ('image', 'video', 'audio', 'pdf'):
-            if m in needed and m not in mod:
+    if not is_default:
+        for m in ('image', 'audio', 'pdf'):
+            if m in needed and m not in allowed:
                 return f'{m}_unsupported', None
-    media = dict(protocol=proto, images=allow_image, audio=allow_audio, files=allow_pdf, video=allow_video)
+    media = dict(protocol=proto, images='image' in allowed, audio='audio' in allowed, files='pdf' in allowed, video=allow_video)
     projected = project_media(history, **media)
     if projected is None:
         return 'pdf_unsupported' if 'pdf' in needed else 'video_unsupported', None
     tokens = precomputed_tokens if projected is history else None
     history = projected
-    if tokens is None and history is not None:
+    if tokens is None:
         tokens = budget.input_tokens(cfg, history, tools)
-    if tokens is not None and tokens > cfg.provider['max_input_tokens']:
+    if tokens > cfg.provider['max_input_tokens']:
         return 'context_too_long', None
     outbound = history
     if media_dir is not None:
@@ -120,8 +117,7 @@ def prepare_request(cfg, budget, role, history, tools, *, is_default, budget_pre
     if outbound != history:
         # Inline media loses its stored token/size metadata when projected for a provider.
         # Keep the larger estimate so a conversion can never make the request look cheaper.
-        projected_tokens = budget.input_tokens(cfg, outbound, tools)
-        tokens = projected_tokens if tokens is None else max(tokens, projected_tokens)
+        tokens = max(tokens, budget.input_tokens(cfg, outbound, tools))
         if tokens > cfg.provider['max_input_tokens']:
             return 'context_too_long', None
     if budget_preflight:

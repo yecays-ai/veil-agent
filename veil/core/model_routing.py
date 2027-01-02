@@ -30,12 +30,7 @@ from veil.core.facts import (
     requires_user_wake_after_system,
     uses_official_responses,
 )
-from veil.core.model_client import (
-    ModelConnectionFailed,
-    SubscriptionLimit,
-    complete_reserved_request,
-    invalid_payload,
-)
+from veil.core.model_client import ModelConnectionFailed, SubscriptionLimit, invalid_payload
 from veil.core.model_request import (
     _portable_history,
     fit_attempt_output,
@@ -204,41 +199,37 @@ def _pricing_summary(provider):
     return {'billing': 'tokens', **{k: format_cny(provider.get(k, Decimal(0))) for k in TOKEN_PRICES}}
 
 
-def _run_reserved_call(budget, model, messages, cfg, role, reservation, *, router=None, route_id=None, source='chat', run_id='',
-                       request_id='', stopped=None, input_bytes=None, previous_usage=(None, None), accept_unknown_usage=False,
-                       accounting=None, unknown_accounting='request-usage-unknown', **options):
+def dispatch_route(budget, model, messages, cfg, role, reservation, *, router, route_id, source, run_id='',
+                   request_id='', accounting=None, accept_unknown_usage=False, **options):
+    error = None
+
     def failed(exc, *, late=False):
+        nonlocal error
         kind, allow, retry_after = classify_provider_error(exc)
         if kind not in ('invalid_payload', 'subscription_limit') and messages_have_images(messages) and is_image_input_rejection(exc):
             kind, allow, retry_after = 'image_unsupported', True, None
-        acct = (unknown_accounting if unknown_accounting != 'request-usage-unknown'
-                else 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}')
-        budget.settle_failure(reservation, cfg, exc, acct)
-        if not late and router and route_id:
+        if not late:
+            error = exc, kind, allow, retry_after
+        if not accounting:
+            return 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}'
+
+    started = time.monotonic()
+    response, _ = budget.dispatch_reserved_model(
+        reservation, cfg, model, messages, role=role, provider_failure=failed, accounting=accounting,
+        accept_unknown_usage=accept_unknown_usage, **options)
+    if error:
+        if router and route_id:
+            exc, kind, _, retry_after = error
             try:
                 router.record_failure(route_id, kind, exc, retry_after=retry_after, cfg=cfg,
                                       request_id=request_id or reservation, source=source, run_id=run_id)
             except Exception as record_exc:
                 _LOG.warning('Could not save route failure statistics: %s', type(record_exc).__name__)
-        return exc, kind, allow
-
-    started = time.monotonic()
-    response, _, error = complete_reserved_request(
-        budget, model, messages, cfg, role, reservation, stopped=stopped, input_bytes=input_bytes, previous_usage=previous_usage,
-        accounting=accounting, accept_unknown_usage=accept_unknown_usage, unknown_accounting=unknown_accounting, provider_failure=failed, **options)
-    if error:
-        return None, 0.0, error
+        return None, 0.0, error[:3]
     latency = round(time.monotonic() - started, 3)
     if response is not None and router and route_id:
         router.record_success(route_id, cfg.provider, latency)
     return response, latency, None
-
-
-def settle_model_call(budget, model, messages, cfg, role, reservation, **kwargs):
-    response, latency, error = _run_reserved_call(budget, model, messages, cfg, role, reservation, **kwargs)
-    if error:
-        raise error[0]
-    return response, latency
 
 
 class ModelRouter:
@@ -464,10 +455,10 @@ class ModelRouter:
         if (health := self.candidate_health(cfg.provider))['in_cooldown'] and not ignore_cooldown:
             return f"in_cooldown:{health['cooldown_until']}", None
         history = self._candidate_messages(cfg.provider, messages)
-        return prepare_request(cfg, budget, role, history, tools, is_default=candidate.get('is_default'),
+        return prepare_request(cfg, budget, role, history, tools, is_default=candidate['is_default'],
                                budget_preflight=budget_preflight or select_only,
                                precomputed_tokens=precomputed_tokens if history is messages else None,
-                               media_dir=None if select_only else media_dir, transcribe=transcribe, hold=hold)
+                               media_dir=media_dir, transcribe=transcribe, hold=hold)
 
     def alternatives(self, chat, role, messages, tools, *, wider_than=0):
         for c in self._ordered_candidates(chat.cfg, role)[1:]:
@@ -554,7 +545,8 @@ class ModelRouter:
             online = not autonomy or not has_real or _internet_connected()
             for cand in ordered:
                 cid = cand['id']
-                if subscription_only and not is_subscription_route(cand['provider']):
+                subscription = is_subscription_route(cand['provider'])
+                if subscription_only and not subscription:
                     continue
                 if not online and not _local_endpoint(cand['provider']):
                     failed.append((cid, 'offline'))
@@ -602,7 +594,6 @@ class ModelRouter:
                 except BaseException:
                     chat.budget.release_not_sent(attempt_res)
                     raise
-                chat.budget.mark_dispatched(attempt_res)
                 attempted.append(route)
                 previous_model = chat.turn.actual_model
                 chat.turn.actual_model = _model_info({**cand, 'provider': p})
@@ -612,7 +603,7 @@ class ModelRouter:
                     opts['message_output'] = True
                 sent = True
                 try:
-                    resp, lat, err = _run_reserved_call(
+                    resp, lat, err = dispatch_route(
                         chat.budget, chat.model, model_msgs, cand_cfg, role, attempt_res, router=self, route_id=cid, source=source, run_id=run_id,
                         request_id=request_id, stopped=None if autonomy else chat.user_stop.is_set, input_bytes=sent_bytes or None,
                         previous_usage=previous_usage if tool_turn and same else (None, None), accept_unknown_usage=not tool_turn, **opts)
@@ -625,6 +616,7 @@ class ModelRouter:
                     if closing or not autonomy or not has_real:
                         raise
                     if isinstance(exc, ModelConnectionFailed):
+                        subscription_only = subscription
                         failed.append((cid, 'unavailable'))
                         online = _internet_connected()
                         if online or _local_endpoint(p):
@@ -638,9 +630,9 @@ class ModelRouter:
                     if record_attempt:
                         record_attempt(model_msgs, cand_cfg, sent, tokens)
                 if err:
-                    subscription_only = is_subscription_route(p)
+                    subscription_only = subscription
                     exc, kind, allow = err
-                    prov_fail = (kind, request_failed(chat, exc, cand_cfg.provider, kind, len(attempted)))
+                    prov_fail = (kind, request_failed(chat, exc, p, kind, len(attempted)))
                     failed.append((cid, kind))
                     if closing or not autonomy or not allow:
                         break

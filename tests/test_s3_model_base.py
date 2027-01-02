@@ -132,7 +132,6 @@ class S3ModelBaseTests(unittest.TestCase):
                     'parameters': {'type': 'object', 'properties': {'x': {'type': 'integer'}}, 'additionalProperties': False},
                 }}, REQUEST_APPROVAL]
                 req_id, _ = budget.reserve(cfg, messages=msgs, tools=tools)
-                budget.mark_dispatched(req_id)
                 resp, _ = budget.dispatch_reserved_model(req_id, cfg, model, msgs, accounting='chat', tools=tools, detail=True)
                 msg, prompt, completion, cache, finish = resp
                 self.assertEqual(prompt, 250)
@@ -201,6 +200,8 @@ class S3ModelBaseTests(unittest.TestCase):
                 t.join(2.0)
 
     def test_token_images_require_a_bound_and_charge_returned_usage_on_both_protocols(self):
+        import httpx
+
         from veil.chat.tool_dispatch import _invoke_generate_image
 
         cfg = load_character(self.root, 'test')
@@ -238,6 +239,9 @@ class S3ModelBaseTests(unittest.TestCase):
                 pool.return_value.post.return_value = _FakeResponse(200, broken)
                 self.assertEqual(_invoke_generate_image(chat, {'prompt': 'boat'}, False)[1], '结果未确认')
                 self.assertEqual(budget.totals()[0] - before, Decimal('0.0644'))
+                pool.return_value.post.side_effect = httpx.ConnectError('refused')
+                self.assertEqual(_invoke_generate_image(chat, {'prompt': 'boat'}, False)[1], '出错')
+                self.assertEqual(self.store.read('costs.jsonl')[-1]['accounting'], 'request-not-sent')
         self.assertEqual(Budget(self.store).totals(), (Decimal('0.1288'), Decimal('0.1288'), 0))
 
     def test_optional_image_gen_and_character_face_reference_closure(self):

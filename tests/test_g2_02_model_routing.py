@@ -349,6 +349,20 @@ class G202ModelRoutingTests(unittest.TestCase):
             hub.chat.send('Continue.', autonomy=True)
         self.assertEqual([r['model'] for r in calls], ['standard', 'quota'])
 
+    def test_subscription_connection_refusal_blocks_later_paid_fallback(self):
+        def respond(req):
+            if req['model'] == 'quota':
+                raise httpx.ConnectError('connection refused')
+            return httpx.Response(503, json={'error': {'message': 'offline'}})
+
+        hub, ids, calls = self._priced_chat(respond)
+        for mid in (ids['quota'], ids['large']):
+            hub.save_models({'fallback': {'id': mid, 'enabled': True}})
+        with patch('veil.core.model_routing._internet_connected', return_value=True), self.assertRaises(RequestFailed):
+            hub.chat.send('Continue.', autonomy=True)
+        self.assertEqual([r['model'] for r in calls], ['standard', 'quota'])
+        self.assertEqual(hub.chat.budget.totals(), (1, 1, 0))
+
     def test_tool_continuation_can_use_an_authorized_subscription_at_the_daily_limit(self):
         def respond(req):
             if len(calls) == 1:
@@ -989,6 +1003,20 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(Decimal(settles[0]['amount']), 0)
         self.assertEqual(settles[1]['prompt_tokens'], 100)
         self.assertEqual(budget.totals()[2], 0)
+
+    def test_sdk_httpx2_connection_refusal_releases_reserve(self):
+        import httpx2
+
+        cfg = load_character(self.root, 'test')
+        store = Store(self.root / 'data')
+        budget = Budget(store)
+        clients, model = make_model(self.root, cfg)
+        with (clients, patch('veil.core.model_client.connection_pool', return_value=None),
+              patch.object(httpx2.Client, 'send', side_effect=httpx2.ConnectError('refused')),
+              self.assertRaises(RequestNotSent)):
+            budget.request_model(cfg, model, [{'role': 'user', 'content': 'fixture'}], category='chat', accounting='chat')
+        self.assertEqual(store.read('costs.jsonl')[-1]['accounting'], 'request-not-sent')
+        self.assertEqual(Budget(Store(store.root)).totals(), (0, 0, 0))
 
     def test_resetting_to_current_route_preserves_its_continuation_field(self):
         def first(_):
@@ -2721,13 +2749,10 @@ class G202ModelRoutingTests(unittest.TestCase):
         from concurrent.futures import Future
 
         from veil.core.model_client import ProviderHTTPError
-        from veil.core.model_routing import settle_model_call
 
         late = Future()
         reserved, _ = budget.reserve(chat.cfg)
-        budget.mark_dispatched(reserved)
-        with patch('veil.core.model_client.call_model', return_value=late):
-            settle_model_call(budget, chat.model, [], chat.cfg, 'peter', reserved)
+        budget.dispatch_reserved_model(reserved, chat.cfg, lambda messages: late, [])
         late.set_exception(ProviderHTTPError(422, bad['error']['message']))
         self.assertEqual(budget.totals(), (0, 0, 0))
         self.assertEqual(Budget(Store(store.root)).totals(), (0, 0, 0))
