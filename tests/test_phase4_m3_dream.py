@@ -616,6 +616,51 @@ class ToolFirstDreamTests(unittest.TestCase):
         self.assertEqual(len(packets[0]['new_memories']), 15)
         self.assertEqual(cons.status()['effective']['pending_memories'], 14)
 
+    def test_previous_review_yields_to_real_tool_continuation(self):
+        from veil.chat.tool_turn import ToolTurn
+        from veil.core.facts import estimate_request_tokens
+        from veil.core.model_settings import request_config
+
+        packets = []
+
+        def model(messages, **kwargs):
+            packet = json.loads(next(m['content'] for m in messages if m['role'] == 'user'))
+            packets.append(packet)
+            if len(packets) == 1:
+                return _tool_msg([('read', 'read_memory', {'memory_id': packet['new_memories'][0]['memory_id']})]), 80, 10, 0, 'tool_calls'
+            self.assertIn('A new story.', messages[-1]['content'])
+            return _text_msg('Reviewed.'), 80, 10, 0, 'stop'
+
+        *_, native, chat = self._build_env(model, max_input_tokens=8000, persona='Short.')
+        cons = chat.consolidation
+        native.invoke('hold', {'title': 'New story', 'content': 'A new story.'})
+        materials = cons._pending_materials(cons._load_state())
+        cfg = request_config(chat.cfg, 'dream', None, chat_limit=False)
+        turn = ToolTurn.dream(chat, cfg, 'fixture', lambda: False, cons.cancel)
+        offered = turn._step_tools(0)
+        base = cons._build_messages(materials, 8000, turn.context.calibration, offered, cfg.provider)
+        packet = json.loads(base[-1]['content'])
+        low, high = 0, 40000
+        while low < high:
+            mid = (low + high + 1) // 2
+            packet['last_review'] = 'x' * mid
+            base[-1]['content'] = json.dumps(packet, ensure_ascii=False, allow_nan=False)
+            size = estimate_request_tokens(base, offered, calibration=turn.context.calibration, provider=cfg.provider)
+            if size <= 8000:
+                low = mid
+            else:
+                high = mid - 1
+        note = 'x' * low
+        cons.store.append(cons.log_file, {'run_id': 'old-review', 'status': 'completed', 'note': note})
+        result = cons.run_once(trigger='manual')
+        self.assertTrue(result['ok'], result['reason'])
+        self.assertEqual(len(packets), 2)
+        self.assertEqual(packets[0]['last_review'], note)
+        self.assertEqual(packets[1]['last_review'], '')
+        self.assertEqual(packets[0]['new_memories'], packets[1]['new_memories'])
+        self.assertEqual(cons.status()['effective']['pending_memories'], 0)
+        self.assertEqual(cons.recent_runs()[-1]['note'], note)
+
     def test_large_dream_directory_can_filter_pending_without_hiding_old_material(self):
         mode = 'prime'
         receipts = {}

@@ -642,6 +642,14 @@ class TurnContext:
                 size = self.request_size(offered)
                 if size <= self.limit:
                     return size
+        if self.turn.dream:
+            packet = self.messages[self.dream_base - 1]
+            data = json.loads(packet['content'])
+            if data.get('last_review'):
+                data['last_review'] = ''
+                packet['content'] = json.dumps(data, ensure_ascii=False, allow_nan=False)
+                if (size := self.request_size(offered)) <= self.limit:
+                    return size
         older = self.messages[self.history_start + self.history_count:]
         for msg in shorten_tool_results(older, self.retained_tool_results, protected):
             self.journal.record_truncation(msg)

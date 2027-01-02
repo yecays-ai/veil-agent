@@ -269,14 +269,20 @@ export function MemoryCognitionPanel() {
             <article className="rounded-[22px] p-5 space-y-3 veil-card-strong text-ink">
               <h2 className="text-[14px] font-semibold">认知整理历史</h2>
               <div className="space-y-2">
-                {cognition.consolidation.recent_runs.map((r, i) => (
+                {cognition.consolidation.recent_runs.map((r, i) => {
+                  const counts = [
+                    r.inputs?.new_memory_ids && `${r.inputs.new_memory_ids.length} 条记忆`,
+                    r.inputs?.autonomy_ids && `${r.inputs.autonomy_ids.length} 次活动`,
+                    r.inputs?.chat_ids && `${r.inputs.chat_ids.length} 条聊天`,
+                  ].filter(Boolean).join(" · ");
+                  return (
                   <details className="rounded-[14px] p-3 text-[13px] bg-surface-muted" key={r.run_id || i}>
                     <summary className="cursor-pointer select-none font-medium">
                       {[format(r.finished_at || r.started_at), r.status, r.cost_cny == null ? "" : `¥${r.cost_cny}`].filter(Boolean).join(" · ")}
                     </summary>
                     {r.model && <p className="mt-1.5 text-xs text-ink-muted">{r.model}{r.model_responses != null ? ` · ${r.model_responses} 次模型响应` : ""}</p>}
-                    {r.inputs && <p className="text-xs text-ink-muted">已读 {r.inputs.new_memory_ids?.length || 0} 条记忆 · {r.inputs.autonomy_ids?.length || 0} 次活动 · {r.inputs.chat_ids?.length || 0} 条聊天</p>}
-                    {r.prompt_tokens != null && <p className="text-xs text-ink-muted">输入 {r.prompt_tokens.toLocaleString()} · 缓存 {(r.cached_tokens || 0).toLocaleString()} · 输出 {(r.completion_tokens || 0).toLocaleString()} token{r.duration_ms != null ? ` · ${(r.duration_ms / 1000).toFixed(1)} 秒` : ""}</p>}
+                    {counts && <p className="text-xs text-ink-muted">{r.model_responses == null ? "材料数量" : "已读"} {counts}</p>}
+                    {r.prompt_tokens != null && <p className="text-xs text-ink-muted">输入 {r.prompt_tokens.toLocaleString()}{r.cached_tokens != null ? ` · 缓存 ${r.cached_tokens.toLocaleString()}` : ""}{r.completion_tokens != null ? ` · 输出 ${r.completion_tokens.toLocaleString()}` : ""} token{r.duration_ms != null ? ` · ${(r.duration_ms / 1000).toFixed(1)} 秒` : ""}</p>}
                     {r.reason && <p className="mt-1.5 text-xs text-ink-muted">{r.reason}</p>}
                     {r.note && <p className="mt-1.5 text-xs whitespace-pre-wrap">{r.note}</p>}
                     {r.changes?.map((c, j) => (
@@ -296,7 +302,8 @@ export function MemoryCognitionPanel() {
                       </div>
                     ))}
                   </details>
-                ))}
+                  );
+                })}
                 {cognition.consolidation.next_before && <MemoryButton disabled={busy || loading} onClick={() => { void loadOlderDreams(); }}>查看更多</MemoryButton>}
               </div>
             </article>

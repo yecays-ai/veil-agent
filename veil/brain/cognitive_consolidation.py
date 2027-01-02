@@ -387,7 +387,7 @@ class CognitiveConsolidator:
 
             base = turn.context.dream_base
             turn.context.history_start, turn.context.history_count = base, len(messages) - base
-            turn.context.fit_history(tools)
+            turn.context.fit_step(tools)
             size = self.budget.input_tokens(cfg, messages, tools)
             if size > limit:
                 return {**usage, 'status': 'failed', 'reason': 'context_limit'}
