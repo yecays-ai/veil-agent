@@ -79,7 +79,6 @@ export function ProtocolOptions<T extends ModelDraft>({ value, onChange }: { val
       <div className="grid grid-cols-2 gap-2">
         {selectField("协议", value, onChange, "protocol", [
           ["openai", "OpenAI 官方 Responses / 兼容接口"],
-          ["chat_completions", "Chat Completions"],
           ["gemini_native", "Gemini 原生"],
         ])}
         {selectField("思考字段", value, onChange, "reasoning_field", [
@@ -222,10 +221,11 @@ export function builtinModelConfig(
     ...(builtinForm.max_output_tokens ? { max_output_tokens: Number(builtinForm.max_output_tokens) } : {}),
     thinking: builtinForm.thinking ? "enabled" : "disabled",
     billing: builtinForm.billing,
-    input_cny_per_million: builtinForm.input_cny_per_million,
-    cached_input_cny_per_million: builtinForm.cached_input_cny_per_million,
-    output_cny_per_million: builtinForm.output_cny_per_million,
   };
+  for (const key of ["input_cny_per_million", "cached_input_cny_per_million", "output_cny_per_million"] as const) {
+    if (builtinForm.billing === "subscription") delete next[key];
+    else next[key] = builtinForm[key];
+  }
   applyCompatibility(next, builtinForm);
   if (!builtinForm.max_output_tokens) delete next.max_output_tokens;
   return next;

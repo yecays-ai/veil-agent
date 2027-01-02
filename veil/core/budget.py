@@ -1,5 +1,4 @@
 """Authorize and account for runtime spending."""
-import hashlib
 import json
 import threading
 import uuid
@@ -37,10 +36,6 @@ from veil.system import ledger_recovery
 from veil.system.ledger_recovery import NOT_SENT_ACCOUNTINGS, synchronized
 
 MILLION = Decimal(1_000_000)
-
-
-def token_calibration_key(provider_name, provider):
-    return hashlib.sha256(f"{provider_name}\0{provider.get('base_url', '')}".encode('utf-8')).hexdigest()
 
 
 class ActivityState:
@@ -384,7 +379,7 @@ class Budget:
             except (KeyError, ValueError, TypeError):
                 return False
         try:
-            return self._recover(stale, lambda _: False, lambda _: 'glance-stale-recovered')
+            return self._recover(stale, lambda _: 'glance-stale-recovered')
         except UserError:
             return 0
 
@@ -409,8 +404,8 @@ class Budget:
     @staticmethod
     def _require_billable(provider):
         if not is_subscription_route(provider) and not (
-                provider.get('cny_per_call', 0) > 0 or
-                (provider.get('input_cny_per_million', 0) > 0 and provider.get('output_cny_per_million', 0) > 0)):
+                (provider.get('cny_per_call') or 0) > 0 or
+                ((provider.get('input_cny_per_million') or 0) > 0 and (provider.get('output_cny_per_million') or 0) > 0)):
             raise RequestNotSent('非订阅线路必须配置正数计费价格，本次未发送。')
 
     def estimate_reserve_amount(self, cfg, *, estimated_input_tokens=None, messages=None, tools=None):
@@ -491,14 +486,14 @@ class Budget:
                 return hold, reserved
             self.release_not_sent(hold)
         return self._reserve_amount(cfg.id, p['model'], amount, accounting, category=category, category_daily=category_daily,
-                                    route_key=billing_route_key(p), provider_key=token_calibration_key(getattr(cfg, 'provider_name', ''), p))
+                                    route_key=billing_route_key(p))
 
     @synchronized
     def estimate(self, character, model, tokens, rate):
         rate = Decimal(str(rate))
         if type(tokens) is not int or tokens < 0 or not rate.is_finite() or rate < 0:
             raise UserError('向量费用配置无效。')
-        return self.reserve_amount(character, model, tokens * rate / MILLION, 'embedding-estimate', estimated_tokens=tokens, dispatch_tracked=True)
+        return self.reserve_amount(character, model, tokens * rate / MILLION, 'embedding-estimate', estimated_tokens=tokens)
 
     @synchronized
     def reserve_amount(self, character, model, amount, accounting, **metadata):
@@ -619,7 +614,7 @@ class Budget:
         return {claim for k, claims in run.dispatches.items() for claim in claims
                 if claim and run.settles.get(k, {}).get('accounting') not in NOT_SENT_ACCOUNTINGS}
 
-    def _recover(self, matches, legacy_charge, accounting):
+    def _recover(self, matches, accounting):
         if ledger_recovery.is_unverified(self.store.root):
             return 0
         run = self._read_cost_totals()
@@ -627,7 +622,7 @@ class Budget:
         for key, row in run.reserves.items():
             if key in run.settles or not matches(row):
                 continue
-            count += (self.settle_upper_bound(key, accounting(row)) if key in run.dispatches or legacy_charge(row)
+            count += (self.settle_upper_bound(key, accounting(row)) if key in run.dispatches
                       else self.release_not_sent(key, 'interrupted-not-sent'))
         return count
 
@@ -641,9 +636,7 @@ class Budget:
 
     @synchronized
     def recover_interrupted(self, *, matches=lambda _: True):
-        return self._recover(matches,
-                             lambda r: r.get('accounting') == 'embedding-estimate' and not r.get('dispatch_tracked'),
-                             lambda r: f"{r.get('accounting') or 'chat'}-recovered")
+        return self._recover(matches, lambda r: f"{r.get('accounting') or 'chat'}-recovered")
 
     def reconcile_unsettled(self, accountings, *, character=None, request_ids=None):
         ids = set(request_ids) if request_ids is not None else None
@@ -659,12 +652,12 @@ class Budget:
     def input_token_ratio(self, cfg):
         rows = self.store.read_incremental('costs.jsonl')
         reserves = {r.get('id'): r for r in rows if r.get('type') == 'reserve'}
-        pkey, highest = token_calibration_key(getattr(cfg, 'provider_name', ''), cfg.provider), None
+        route_key, highest = billing_route_key(cfg.provider), None
         for row in reversed(rows):
             if row.get('type') != 'settle' or type(row.get('input_bytes')) is not int or row['input_bytes'] < MIN_TOKEN_CALIBRATION_BYTES:
                 continue
             res = reserves.get(row.get('id'), {})
-            if (res.get('character') != cfg.id or res.get('model') != cfg.provider['model'] or res.get('provider_key') != pkey
+            if (res.get('character') != cfg.id or res.get('model') != cfg.provider['model'] or res.get('route_key') != route_key
                     or type(row.get('prompt_tokens')) is not int or row['prompt_tokens'] <= 0 or row.get('usage_status') not in (None, 'reported')):
                 continue
             ratio = row['prompt_tokens'] / row['input_bytes']
@@ -807,11 +800,9 @@ class Budget:
         dcap, mcap = self._effective_limits(stamp)
         day, month, pending = self._period_totals(run, stamp)
         chat, _ = self._category_from_totals(run, None, stamp, 'chat')
-        act = {k: self._category_from_totals(run, character, stamp, k)[0] for k in ('autonomy', 'glance', 'delegate', 'short_term_notes')}
-        extras = (('历史短期便签费用', act['short_term_notes']),
-                  *((lbl, self._category_from_totals(run, None, stamp, k)[0]) for k, lbl in (
-                      ('image_gen', '生图'), ('experience_memory', '经历整理'), ('recall_judge', '想起判官'),
-                      ('calendar_agreements', '日历约定判断'), ('cognitive_consolidation', '认知巩固'))))
+        act = {k: self._category_from_totals(run, character, stamp, k)[0] for k in ('autonomy', 'glance', 'delegate')}
+        extras = ((label, self._category_from_totals(run, None, stamp, key)[0]) for key, label in (
+            ('image_gen', '生图'), ('cognitive_consolidation', '认知巩固'), ('translation', '翻译')))
         warn = ('【费用账本有待核实的记录，已暂停所有付费请求；见 python -m veil.system.data_repair ledger-status】'
                 if ledger_recovery.is_unverified(self.store.root) else '')
         return (f'{warn}今天 ¥{day:.6f} / {dcap}；本月 ¥{month:.6f} / {mcap}；待核对预留 ¥{pending:.6f}；'

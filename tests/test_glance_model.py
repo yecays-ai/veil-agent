@@ -34,7 +34,7 @@ class GlanceModelTests(unittest.TestCase):
         view = cfg.models.save({**RELAY, 'endpoints': [endpoint], 'models': models})
         return cfg, {m['label']: m['id'] for m in view['models'] if not m['builtin']}
 
-    def test_glance_follows_chat_when_no_grok_is_configured(self):
+    def test_glance_follows_chat_by_default(self):
         cfg, ids = self.add_models(['Sonnet'])
         self.assertEqual(cfg.models.public()['use']['glance'], FOLLOW_CHAT)
         self.assertEqual(cfg.models.chosen('glance')[0], cfg.models.chosen('peter')[0])
@@ -59,11 +59,10 @@ class GlanceModelTests(unittest.TestCase):
             glance.invalidate_budget_cache()
             self.assertEqual(glance._budget_available()[1], expected)
 
-    def test_glance_keeps_existing_grok_default_until_explicit_choice(self):
-        cfg, ids = self.add_models(['Sonnet', 'grok-4.6'])
+    def test_glance_follows_chat_until_explicit_choice(self):
+        cfg, ids = self.add_models(['Sonnet'])
         chat_before = cfg.models.chosen('peter')[0]
-        self.assertEqual(cfg.models.public()['use']['glance'], ids['grok-4.6'])
-        self.assertEqual(cfg.models.chosen('glance')[0], ids['grok-4.6'])
+        self.assertEqual(cfg.models.chosen('glance')[0], chat_before)
         cfg.models.use('glance', ids['Sonnet'])
         self.assertEqual(cfg.models.chosen('glance')[0], ids['Sonnet'])
         cfg.models.use('glance', FOLLOW_CHAT)
@@ -76,8 +75,8 @@ class GlanceModelTests(unittest.TestCase):
         self.assertEqual(again.models.public()['use']['glance'], FOLLOW_CHAT)
 
     def test_glance_request_uses_its_own_model_and_chat_is_restored(self):
-        cfg, ids = self.add_models(['Sonnet', 'grok-4.6'])
-        cfg.models.use('glance', ids['grok-4.6'])
+        cfg, ids = self.add_models(['Sonnet'])
+        cfg.models.use('glance', ids['Sonnet'])
         store = Store(self.root / 'data')
         requests = []
         with _capture_model_requests(requests):
@@ -88,7 +87,7 @@ class GlanceModelTests(unittest.TestCase):
             chat.send('look', autonomy=True)
             chat.bg = None
             chat.send('hello')
-        self.assertEqual([_request_payload(r)['model'] for r in requests], ['[x]grok-4.6', 'fake-model'])
+        self.assertEqual([_request_payload(r)['model'] for r in requests], ['[x]Sonnet', 'fake-model'])
         self.assertEqual(cfg.provider['model'], 'fake-model')
 
     def test_same_endpoint_switch_between_character_load_and_chat_start(self):
@@ -139,17 +138,6 @@ class GlanceModelTests(unittest.TestCase):
             chat.send('hi')
         self.assertEqual([_request_payload(r)['model'] for r in requests], ['fake-model', 'other-model'])
         self.assertEqual(cfg.provider['model'], 'other-model')
-
-    def test_builtin_grok_does_not_override_explicit_follow_chat(self):
-        toml = TOML + '[providers.grok]\nmodel = "grok-4.6"\nbase_url = "https://g.invalid/v1"\n' \
-            'api_key_env = "FAKE_KEY"\nmax_input_tokens = 6000\ninput_cny_per_million = "1"\n' \
-            'cached_input_cny_per_million = "1"\noutput_cny_per_million = "1"\n'
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(toml, encoding='utf-8')
-        cfg = load_character(self.root, 'test')
-        self.assertEqual(cfg.models.chosen('glance')[0], 'builtin:grok')
-        cfg.models.use('glance', FOLLOW_CHAT)
-        self.assertEqual(cfg.models.public()['use']['glance'], FOLLOW_CHAT)
-        self.assertEqual(cfg.models.chosen('glance')[0], cfg.models.chosen('peter')[0])
 
 
 class StaleGlanceReservationTests(unittest.TestCase):

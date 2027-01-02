@@ -308,8 +308,8 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(sorted(results), [False, True])
 
     def test_recovered_embedding_reservation_is_settled_once_after_restart(self):
-        pending = self.budget.reserve_amount('fake', 'fake-chat', Decimal('0.0002'),
-                                             'embedding-estimate', estimated_tokens=150)
+        pending = self.budget.estimate('fake', 'fake-chat', 150, 2)
+        self.budget.mark_dispatched(pending[0])
         self.memory.__exit__(None, None, None)
         reopened = self.open()
         self.assertEqual(self.budget.totals()[2], 0)

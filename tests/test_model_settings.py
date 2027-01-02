@@ -219,12 +219,16 @@ class ModelSettingsTests(unittest.TestCase):
                     with self.assertRaises(SettingsError):
                         cfg.models.save({'endpoints': [ep], 'models': [model]})
             view = cfg.models.save({'endpoints': [ep], 'models': [{**model, 'billing': 'subscription'}],
-                                    'builtin_overrides': {'fake': {'base_url': url, 'billing': 'subscription'}}})
+                                    'builtin_overrides': {'fake': {'base_url': url, 'billing': 'subscription',
+                                                                   **dict.fromkeys(TOKEN_PRICES, '0')}}})
+            saved = json.loads(cfg.models.path.read_text(encoding='utf-8'))
+            self.assertEqual(saved['builtin_overrides']['fake'], {'base_url': url, 'billing': 'subscription'})
+            self.assertTrue(TOKEN_PRICES.keys().isdisjoint(saved['models'][0]))
             mid = next(m['id'] for m in view['models'] if not m['builtin'])
             for model_id in ('builtin:fake', mid):
                 row = next(m for m in view['models'] if m['id'] == model_id)
                 self.assertEqual(row['billing'], 'subscription')
-                self.assertEqual({Decimal(row[k]) for k in TOKEN_PRICES}, {Decimal(0)})
+                self.assertTrue(TOKEN_PRICES.keys().isdisjoint(row))
                 cfg.models.use('peter', model_id)
                 reloaded = load_character(self.root, 'test')
                 provider = request_config(reloaded, 'peter', 50).provider
@@ -245,6 +249,8 @@ class ModelSettingsTests(unittest.TestCase):
 
         cfg = load_character(self.root, 'test')
         budget = Budget(Store(self.root / 'data'))
+        with self.assertRaises(RequestNotSent):
+            budget.reserve(replace(cfg, provider={**cfg.provider, 'cny_per_call': None, 'output_cny_per_million': None}))
         messages = [{'role': 'user', 'content': 'fixture'}]
         for url in ('https://api.openai.com/v1', 'https://api.deepseek.com/v1'):
             for prices in (dict.fromkeys(TOKEN_PRICES, Decimal(0)), {'input_cny_per_million': Decimal(0)},
@@ -356,6 +362,7 @@ class ModelSettingsTests(unittest.TestCase):
         def transport(request):
             self.assertEqual(request.url.path, '/v1/responses')
             body = _request_payload(request)
+            self.assertNotIn('thinking', body)
             requests.append(body)
             first = len(requests) == 1
             text = 'Checking.<heart>Private' if first else 'Finished.'
@@ -695,16 +702,6 @@ class ModelSettingsTests(unittest.TestCase):
                'use': use, 'limits': {'daily_cny': '30', 'monthly_cny': '600'}}
         path.write_text(json.dumps(raw), encoding='utf-8')
         return path, raw
-
-    def test_unset_glance_keeps_legacy_recipient_until_explicit_change(self):
-        self._write_legacy_models({}, models=[{
-            'id': 'mabcdef', 'endpoint': 'eabcdef', 'model': 'grok-4.6', 'billing': 'tokens',
-            'input_cny_per_million': '1', 'output_cny_per_million': '2',
-        }])
-        settings = load_character(self.root, 'test').models
-        self.assertEqual(settings.chosen('glance')[2]['model'], 'grok-4.6')
-        settings.use('glance', FOLLOW_CHAT)
-        self.assertEqual(settings.chosen('glance')[0], settings.chosen('peter')[0])
 
     def test_normal_anthropic_api_model_named_claude_is_kept(self):
         toml = TOML + '''
@@ -1054,11 +1051,10 @@ output_cny_per_million = "2"
         settles = [row for row in store.read('costs.jsonl') if row['type'] == 'settle']
         self.assertEqual([Decimal(row['amount']) for row in settles], [Decimal('0.06')])
         stamp = budget.clock()
-        for request_id, accounting in [('not-sent', 'request-not-sent'), ('translation', 'bubble-translation')]:
-            store.append('costs.jsonl', {'type': 'reserve', 'id': request_id, 'period': stamp,
-                                        'model': 'excluded-model', 'accounting': accounting, 'amount': '1'})
-            store.append('costs.jsonl', {'type': 'settle', 'id': request_id,
-                                        'accounting': accounting, 'amount': '0'})
+        store.append('costs.jsonl', {'type': 'reserve', 'id': 'not-sent', 'period': stamp,
+                                    'model': 'excluded-model', 'amount': '1'})
+        store.append('costs.jsonl', {'type': 'settle', 'id': 'not-sent',
+                                    'accounting': 'request-not-sent', 'amount': '0'})
         self.assertEqual(budget.cost_lines(stamp=stamp)[2], '今天按模型：[k]fake-sonnet ¥0.0600（1 次）')
 
     def test_background_route_and_charge_are_frozen_until_the_next_request(self):
@@ -1162,7 +1158,7 @@ output_cny_per_million = "2"
         with chat.life_records.transaction() as db:
             self.assertIsNone(db.execute('SELECT 1 FROM undo').fetchone())
 
-    def test_old_options_require_offline_conversion_without_rewriting_config(self):
+    def test_invalid_request_options_are_rejected_without_rewriting_config(self):
         cfg, relay = self.add_relay()
         settings = cfg.models
         settings.use('peter', relay)
@@ -1171,8 +1167,8 @@ output_cny_per_million = "2"
         route, options = next(iter(raw['route_request_options']['peter'].items()))
         old_key = json.dumps(json.loads(route)[:3], separators=(',', ':'))
         cases = [
-            ({**raw, 'route_request_options': {'peter': {old_key: options}}}, '41d7e65b'),
-            ({**raw, 'request_options': {'peter': {'reasoning_effort': 'low'}}}, '41d7e65b'),
+            ({**raw, 'route_request_options': {'peter': {old_key: options}}}, '路由键格式无效'),
+            ({**raw, 'request_options': {'peter': {'reasoning_effort': 'low'}}}, '通用请求参数'),
             ({**raw, 'request_options': {'background': {'temperature': 0.4}}}, '用途无效'),
             ({**raw, 'route_request_options': {'background': {'legacy-key': options}}}, '专属请求参数格式无效'),
         ]
@@ -1240,25 +1236,14 @@ output_cny_per_million = "2"
         save_role_options(cfg.models, 'peter', {})
         self.assertEqual(load_character(self.root, 'test').models.public()['request_options'], {})
 
-    def test_legacy_tool_mark_does_not_break_model_settings(self):
-        cfg = load_character(self.root, 'test')
-        cfg.models.save({'builtin_overrides': {'fake': {'model': 'fixture-model'}}})
-        path = self.root / 'data' / 'test' / 'models.json'
-        raw = json.loads(path.read_text(encoding='utf-8'))
-        raw['builtin_overrides']['fake']['supports_tools'] = False
-        path.write_text(json.dumps(raw), encoding='utf-8')
-        old_file = path.read_bytes()
-
-        reopened = load_character(self.root, 'test')
-        view = reopened.models.public()
-        self.assertEqual(view['builtin_overrides']['fake'], {'model': 'fixture-model'})
-        self.assertTrue(all('supports_tools' not in model for model in view['models']))
-        self.assertEqual(path.read_bytes(), old_file)
+    def test_rejects_chat_completions_protocol(self):
+        cfg, _ = self.add_relay()
+        catalog = cfg.models.public()
+        model = next(m for m in catalog['models'] if not m['builtin'])
         with self.assertRaises(SettingsError):
-            reopened.models.save({'builtin_overrides': {'fake': {'supports_tools': False}}})
-        reopened.models.save({'limits': {'daily_cny': '11'}})
-        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['builtin_overrides'],
-                         {'fake': {'model': 'fixture-model'}})
+            cfg.models.save({'builtin_overrides': {'fake': {'protocol': 'chat_completions'}}})
+        with self.assertRaises(SettingsError):
+            cfg.models.save({'endpoints': catalog['endpoints'], 'models': [{**model, 'protocol': 'chat_completions'}]})
 
     def test_builtin_model_and_reply_limits_are_editable_and_survive_restart(self):
         cfg = load_character(self.root, 'test')

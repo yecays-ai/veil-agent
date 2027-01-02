@@ -29,22 +29,18 @@ def cache_display(run, stamp):
     return res + (f'；另有 {unknown} 次请求未报告缓存用量、无效或无法核实' if unknown else '') + '。不含无缓存计量的向量与语音请求。'
 
 
-def _ledger_route(row):
-    return row.get('route_key') or row.get('provider_key')
-
-
 def today_model_costs(run, stamp, *, by_route=False):
     totals = {}
     for k, row in run.report_rows(stamp[:10]):
         settled = run.settles.get(k)
         if settled is not None and row['period'][:10] != stamp[:10]:
             continue
-        if row.get('accounting') == 'bubble-translation' or (settled is None and not by_route):
+        if settled is None and not by_route:
             continue
         if ((settled or {}).get('accounting') or row.get('accounting')) in NOT_SENT_ACCOUNTINGS:
             continue
         model = row.get('model', '?')
-        key = (_ledger_route(row), model) if by_route else model
+        key = (row.get('route_key'), model) if by_route else model
         spent, calls, pending = totals.get(key, (Decimal(0), 0, Decimal(0)))
         if settled is None:
             totals[key] = spent, calls, pending + Decimal(row['amount'])
@@ -67,10 +63,8 @@ def breakdown(run, stamp, days=30):
     try:
         buckets = {}
         for key, ev in run.report_rows(cutoff):
-            if ev.get('accounting') == 'bubble-translation':
-                continue
             date, settled = str(ev.get('period') or '')[:10], run.settles.get(key)
-            route = str(_ledger_route(ev) or '')
+            route = str(ev.get('route_key') or '')
             route = route if re.fullmatch(r'[a-f0-9]{64}', route) else ''
             bkey = (date or stamp[:10], str(ev.get('category') or 'chat'), str(ev.get('model') or '未知'), route)
             if (b := buckets.get(bkey)) is None:

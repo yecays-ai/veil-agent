@@ -24,7 +24,6 @@ from veil.core.agent_types import (
     format_cny,
     now,
 )
-from veil.core.budget import token_calibration_key
 from veil.core.facts import (
     is_deepseek_official,
     minimum_output_tokens,
@@ -414,10 +413,6 @@ class ModelRouter:
                 'max_output_tokens': p.get('max_output_tokens'),
             }
             paid, _, pending = spend.get((billing_route_key(p), p['model']), (Decimal(0), 0, Decimal(0)))
-            legacy = spend.get((token_calibration_key(c['name'], p), p['model']))
-            if legacy:
-                paid += legacy[0]
-                pending += legacy[2]
             pricing = {**_pricing_summary(p), 'today_spend_cny': format_cny(paid), 'pending_cny': format_cny(pending)}
             rows.append({**_model_info(c), 'is_default': c['is_default'], 'authorized': True, 'key_set': c['key_set'],
                          'capabilities': caps, 'pricing': pricing,
@@ -546,12 +541,12 @@ class ModelRouter:
                       reservation=None, previous_usage=(None, None), prepare_step=None, record_attempt=None,
                       voice_listener=None):
         attempted, failed, hold = [], [], reservation
-        subscription_only = False
         budget_err = prov_fail = not_sent_err = None
         try:
             chat.budget.totals()
             previous_route = getattr(self.turn, 'route_key', None)
             ordered = self._ordered_candidates(chat.cfg, role)
+            subscription_only = bool(ordered) and is_subscription_route(ordered[0]['provider'])
             has_real = self._should_check_key(chat.cfg, chat.model)
             run_id = str((chat.bg.run_id if chat.bg else '') or '') if autonomy else ''
             source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
@@ -559,9 +554,7 @@ class ModelRouter:
             online = not autonomy or not has_real or _internet_connected()
             for cand in ordered:
                 cid = cand['id']
-                if is_subscription_route(cand['provider']):
-                    subscription_only = True
-                elif subscription_only:
+                if subscription_only and not is_subscription_route(cand['provider']):
                     continue
                 if not online and not _local_endpoint(cand['provider']):
                     failed.append((cid, 'offline'))
@@ -645,6 +638,7 @@ class ModelRouter:
                     if record_attempt:
                         record_attempt(model_msgs, cand_cfg, sent, tokens)
                 if err:
+                    subscription_only = is_subscription_route(p)
                     exc, kind, allow = err
                     prov_fail = (kind, request_failed(chat, exc, cand_cfg.provider, kind, len(attempted)))
                     failed.append((cid, kind))

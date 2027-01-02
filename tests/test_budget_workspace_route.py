@@ -176,7 +176,7 @@ class BudgetWorkspaceRouteTest(TestCase):
         ):
             store.append('costs.jsonl', {
                 'type': 'reserve', 'id': key, 'category': 'chat', 'amount': '0.5',
-                'character': 'fixture', 'model': 'same-model', 'period': day, 'provider_key': route * 64,
+                'character': 'fixture', 'model': 'same-model', 'period': day, 'route_key': route * 64,
             })
             store.append('costs.jsonl', {
                 'type': 'settle', 'id': key, 'amount': '0.1', 'prompt_tokens': prompt, 'completion_tokens': 20,
@@ -189,7 +189,7 @@ class BudgetWorkspaceRouteTest(TestCase):
                           a['cache_unknown_calls'], a['spent_cny']), (3000, 1000, 600, 1, '0.2'))
         self.assertEqual((b['cache_reported_input_tokens'], b['cached_tokens'],
                           b['cache_unknown_calls']), (500, 0, 0))
-        self.assertNotIn('provider_key', a)
+        self.assertNotIn('route_key', a)
         self.assertNotIn('cancelled_calls', a)
         self.assertIn('40%', self.budget.cost_lines()[1])
         self.assertIn('600 / 已报告输入 1500 tokens', self.budget.cost_lines()[1])

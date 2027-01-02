@@ -108,17 +108,7 @@ class BudgetGuardTests(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
-    def test_upgrade_still_recovers_an_unsettled_workbench_estimate(self):
-        request_id, _ = self.budget.reserve_amount('fixture', 'm', '0.12', 'embedding-estimate')
-        self.assertEqual(self.budget.recover_interrupted(), 1)
-        settled = next(r for r in self.store.read('costs.jsonl')
-                       if r['type'] == 'settle' and r['id'] == request_id)
-        self.assertEqual(Decimal(settled['amount']), Decimal('0.12'))
-        self.assertEqual(settled['accounting'], 'embedding-estimate-recovered')
-        self.assertEqual(self.budget.recover_interrupted(), 0)
-
-    def test_embedding_recovery_distinguishes_new_unsent_and_legacy_unknown(self):
-        legacy, _ = self.budget.reserve_amount('fixture', 'm', '0.12', 'embedding-estimate')
+    def test_recovery_charges_only_dispatched_requests(self):
         unsent, _ = self.budget.estimate('fixture', 'm', 1000, 10)
         sent, _ = self.budget.estimate('fixture', 'm', 1000, 10)
         self.budget.mark_dispatched(sent)
@@ -134,14 +124,15 @@ class BudgetGuardTests(unittest.TestCase):
             if dispatched:
                 self.store.append('costs.jsonl', {'type': 'dispatch', 'id': key})
         self.assertEqual(self.budget.reconcile_unsettled({'embedding-estimate'}, request_ids=[unsent]), 1)
-        self.assertEqual(self.budget.recover_interrupted(), 6)
+        self.assertEqual(self.budget.recover_interrupted(), 5)
         settled = {row['id']: row for row in self.store.read('costs.jsonl') if row['type'] == 'settle'}
         amounts = {key: Decimal(row['amount']) for key, row in settled.items()}
         self.assertEqual(amounts, {
-            legacy: Decimal('0.12'), unsent: Decimal(0), sent: Decimal('0.01'),
+            unsent: Decimal(0), sent: Decimal('0.01'),
             'chat-unsent': Decimal(0), 'chat-sent': Decimal('0.2'),
             'voice-unsent': Decimal(0), 'voice-sent': Decimal('0.2'),
         })
+        self.assertEqual(settled[sent]['accounting'], 'embedding-estimate-recovered')
         self.assertEqual(settled['chat-sent']['accounting'], 'chat-recovered')
         self.assertEqual(self.budget.category_totals('fixture', stamp='2026-10-02T10:00:00+08:00'), (0, 0))
         self.assertEqual(self.budget.recover_interrupted(), 0)

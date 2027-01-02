@@ -22,8 +22,7 @@ from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 BUILTIN_PREFIX = 'builtin:'
 OPTIONAL_ROLES = ('delegate', 'image_gen', 'translation')
 ROLES = (CHAT_MODEL_SLOT, 'autonomy', 'dream', 'glance', *OPTIONAL_ROLES)
-GLANCE_DEFAULT_MODEL = 'grok-4.6'
-PROTOCOLS = ('openai', 'chat_completions', 'gemini_native')
+PROTOCOLS = ('openai', 'gemini_native')
 INPUT_MODALITIES = ('text', 'image', 'audio', 'pdf', 'video')
 PROTOCOL_FIELDS = ('requires_user_wake',)
 MODEL_CAPABILITIES = ('provider_output_tokens', 'reasoning_field', 'input_modalities', *PROTOCOL_FIELDS)
@@ -68,8 +67,6 @@ def is_subscription_route(provider):
 
 
 def _token_prices(row, *, builtin=False):
-    if is_subscription_route(row):
-        return dict.fromkeys(TOKEN_PRICES, Decimal(0))
     ik, ck, ok = TOKEN_PRICES
     labels = {k: k for k in TOKEN_PRICES} if builtin else TOKEN_PRICES
     entered = _decimal(row.get(ik), labels[ik], maximum=Decimal(10000))
@@ -362,7 +359,7 @@ class ModelSettings:
             data['limits'] = self._limits(raw['limits']) if raw.get('limits') else {}
         except SettingsError as exc:
             raise SettingsError(f'模型配置 models.json 的费用上限无效：{exc}；原文件已保留。') from None
-        data.update(self._settings_options(raw, persisted=True))
+        data.update(self._settings_options(raw))
         data['authorized_models'] = self._authorized_models(data, raw.get('authorized_models', []))
         profiles = raw.get('route_request_options', {})
         if not isinstance(profiles, dict) or any(r not in ROLES or not isinstance(v, dict) for r, v in profiles.items()):
@@ -376,15 +373,15 @@ class ModelSettings:
                    for by in profiles.values() for key in by):
                 raise ValueError
         except (TypeError, ValueError):
-            raise SettingsError('Old model route keys require conversion with VEIL 41d7e65b.') from None
+            raise SettingsError('专属请求参数的路由键格式无效。') from None
         if any(set(values) & ROUTE_REQUEST_FIELDS for values in data['request_options'].values()):
-            raise SettingsError('Old generic request options require conversion with VEIL 41d7e65b.')
+            raise SettingsError('通用请求参数不能包含模型专属字段。')
         return data
 
-    def _settings_options(self, fields, *, persisted=False):
+    def _settings_options(self, fields):
         return {'request_options': self._request_options(fields.get('request_options', {})),
                 'presets': self._presets(fields.get('presets', {})),
-                'builtin_overrides': self._builtin_overrides(fields.get('builtin_overrides', {}), persisted=persisted),
+                'builtin_overrides': self._builtin_overrides(fields.get('builtin_overrides', {})),
                 'output_limits': self._output_limits(fields.get('output_limits', {}))}
 
     def _authorized_models(self, data, raw):
@@ -408,15 +405,13 @@ class ModelSettings:
     def effective_output_limits(self):
         return {**getattr(self, 'output_defaults', {'chat': 1024, 'tools': 1024}), **self.data['output_limits']}
 
-    def _builtin_overrides(self, raw, *, persisted=False):
+    def _builtin_overrides(self, raw):
         allowed = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens', 'billing',
                    'reasoning_field', 'input_modalities', 'protocol', *TOKEN_PRICES, *PROTOCOL_FIELDS}
         if not isinstance(raw, dict) or set(raw) - set(self.builtins):
             raise SettingsError('内置模型配置无效。')
         result = {}
         for name, value in raw.items():
-            if persisted and isinstance(value, dict) and 'supports_tools' in value:
-                value = {k: v for k, v in value.items() if k != 'supports_tools'}
             if not isinstance(value, dict) or set(value) - allowed:
                 raise SettingsError('内置模型字段无效。')
             _protocol_overrides(value)
@@ -437,8 +432,11 @@ class ModelSettings:
                 raise SettingsError('不支持该模型协议。')
             if 'input_modalities' in merged:
                 merged['input_modalities'] = _check_modalities(merged['input_modalities'], unique=True)
-            merged.update(_token_prices(merged, builtin=True))
-            result[name] = {k: str(merged[k]) if k.endswith('_cny_per_million') else merged[k] for k in value}
+            if merged['billing'] == 'subscription':
+                result[name] = {k: merged[k] for k in value if k not in TOKEN_PRICES}
+            else:
+                merged.update(_token_prices(merged, builtin=True))
+                result[name] = {k: str(merged[k]) if k in TOKEN_PRICES else merged[k] for k in value}
         return result
 
     def _effective_id(self, data, role):
@@ -567,8 +565,8 @@ class ModelSettings:
                  'thinking': item.get('thinking', True) is not False, 'billing': billing}
         if billing == 'call':
             model['cny_per_call'] = str(_decimal(item.get('cny_per_call'), '每次价格', maximum=Decimal(100)))
-        else:
-            model.update({k: str(v) for k, v in _token_prices({**item, 'billing': billing}).items()})
+        elif billing == 'tokens':
+            model.update({k: str(v) for k, v in _token_prices(item).items()})
         try:
             mi = int(item.get('max_input_tokens', DEFAULT_MAX_INPUT))
         except (TypeError, ValueError):
@@ -642,13 +640,6 @@ class ModelSettings:
             return data['use'][role]
         if role in OPTIONAL_ROLES:
             return None
-        if role == 'glance':
-            for m in data['models']:
-                if GLANCE_DEFAULT_MODEL in f"{m['label']} {m['model']}".lower() and self._choice_ok(data, role, m['id']):
-                    return m['id']
-            for name, p in self.builtins.items():
-                if GLANCE_DEFAULT_MODEL in f"{name} {p['model']}".lower():
-                    return BUILTIN_PREFIX + name
         return FOLLOW_CHAT if role in ('autonomy', 'glance', 'dream') else self.default
 
     def chosen(self, role):
@@ -734,7 +725,7 @@ class ModelSettings:
                     'thinking': eff.get('thinking', 'enabled'), 'max_input_tokens': eff['max_input_tokens'],
                     'max_output_tokens': eff.get('max_output_tokens'), 'reasoning_field': eff.get('reasoning_field', ''),
                     **_protocol_overrides(eff), 'input_modalities': eff.get('input_modalities'),
-                    **{k: str(eff[k]) for k in TOKEN_PRICES}, 'overridden': name in self.data['builtin_overrides'],
+                    **{k: str(eff[k]) for k in TOKEN_PRICES if eff['billing'] == 'tokens'}, 'overridden': name in self.data['builtin_overrides'],
                     'endpoint_name': name, 'key_set': bool((env.get(base['api_key_env']) or '').strip()),
                 })
             ep_map = {e['id']: e for e in endpoints}
@@ -866,8 +857,7 @@ class ModelSettings:
             return choice or (None, None, None)
 
     def _write(self, data):
-        saved = {**data, 'model_schema': 2}
-        atomic_write_bytes(self.path, (json.dumps(saved, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        atomic_write_bytes(self.path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
     def _write_env(self, new_keys, removed):
         from dotenv import set_key, unset_key

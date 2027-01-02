@@ -45,7 +45,6 @@ max_input_tokens = 16000
 input_cny_per_million = "2"
 cached_input_cny_per_million = "1"
 output_cny_per_million = "8"
-supports_tools = true
 input_modalities = ["text", "image"]
 
 [providers.backup]
@@ -57,7 +56,6 @@ max_input_tokens = 16000
 input_cny_per_million = "1"
 cached_input_cny_per_million = "0.5"
 output_cny_per_million = "4"
-supports_tools = true
 input_modalities = ["text", "image"]
 
 [providers.keyed_unauth]
@@ -69,7 +67,6 @@ max_input_tokens = 16000
 input_cny_per_million = "1"
 cached_input_cny_per_million = "0.5"
 output_cny_per_million = "4"
-supports_tools = true
 input_modalities = ["text", "image"]
 
 [providers.unknown_caps]
@@ -91,7 +88,6 @@ max_input_tokens = 16000
 input_cny_per_million = "9000"
 cached_input_cny_per_million = "4500"
 output_cny_per_million = "9000"
-supports_tools = true
 input_modalities = ["text", "image"]
 
 [tools]
@@ -320,14 +316,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([r['model'] for r in calls], ['large', 'standard'])
         self.assertEqual(hub.chat.budget.totals(), (3, 3, 0))
 
-    def test_tool_continuation_can_use_an_authorized_subscription_at_the_daily_limit(self):
-        def respond(req):
-            if len(calls) == 1:
-                return httpx.Response(200, json=_completion_json('standard', tool_calls=[
-                    _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'hello'})]))
-            return _ok_reply(req, 'Done.')
-
-        hub, ids, calls = self._priced_chat(respond, cap='1')
+    def _plan_then_fallback(self, hub, fallback):
         from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL
         catalog = hub.chat.cfg.models.public()
         endpoints = [*catalog['endpoints'], {'name': 'plan', 'auth': PLAN_PROTOCOL, 'base_url': PLAN_URL}]
@@ -337,8 +326,38 @@ class G202ModelRoutingTests(unittest.TestCase):
             models.append({'endpoint': plan['id'], 'model': 'fake-plan', 'billing': 'subscription'})
             saved = hub.save_models({'endpoints': [catalog['endpoints'][0], plan], 'models': models})
             plan_id = next(m['id'] for m in saved['models'] if m['model'] == 'fake-plan')
-            for mid in [plan_id, ids['quota']]:
+            for mid in [plan_id, fallback]:
                 hub.save_models({'fallback': {'id': mid, 'enabled': True}})
+
+    def test_disconnected_plan_does_not_block_paid_failover_after_503(self):
+        def respond(req):
+            if req['model'] == 'standard':
+                return httpx.Response(503, json={'error': {'message': 'offline'}})
+            return _ok_reply(req, 'Done.')
+
+        hub, ids, calls = self._priced_chat(respond)
+        self._plan_then_fallback(hub, ids['large'])
+        with patch('veil.core.chatgpt_plan.connected', return_value=False):
+            self.assertEqual(hub.chat.send('Continue.', autonomy=True), 'Done.')
+        self.assertEqual([r['model'] for r in calls], ['standard', 'large'])
+
+    def test_dispatched_subscription_failure_blocks_later_paid_fallback(self):
+        hub, ids, calls = self._priced_chat(lambda _: httpx.Response(503, json={'error': {'message': 'offline'}}))
+        for mid in (ids['quota'], ids['large']):
+            hub.save_models({'fallback': {'id': mid, 'enabled': True}})
+        with self.assertRaises(RequestFailed):
+            hub.chat.send('Continue.', autonomy=True)
+        self.assertEqual([r['model'] for r in calls], ['standard', 'quota'])
+
+    def test_tool_continuation_can_use_an_authorized_subscription_at_the_daily_limit(self):
+        def respond(req):
+            if len(calls) == 1:
+                return httpx.Response(200, json=_completion_json('standard', tool_calls=[
+                    _tool_call('write', 'scribble', {'path': 'note.txt', 'content': 'hello'})]))
+            return _ok_reply(req, 'Done.')
+
+        hub, ids, calls = self._priced_chat(respond, cap='1')
+        self._plan_then_fallback(hub, ids['quota'])
         with patch('veil.core.chatgpt_plan.connected', return_value=False):
             self.assertEqual(hub.chat.send('Write a note'), 'Done.')
         self.assertEqual(len(hub.chat.tools.invocations), 1)
@@ -2424,22 +2443,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                          ['fake-primary', 'fake-backup', 'fake-unknown-caps', 'fake-unauth'])
         self.assertIsNone(chat.paused_tasks.paused_task())
 
-    def test_chosen_route_not_blocked_by_stale_tool_metadata(self):
-        self._write_character(CHARACTER_TOML.replace('supports_tools = true', 'supports_tools = false', 1))
-        def primary(req):
-            self.assertTrue(any(tool['function']['name'] == 'scribble' for tool in req['tools']))
-            if any(msg['role'] == 'tool' for msg in req['messages']):
-                return _fixture_reply('fake-primary', 'Done.')
-            return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
-                _tool_call('write', 'scribble', {'path': 'safe.txt', 'content': 'hello'}),
-            ]))
-        harness = FakeProviderHarness({'fake-primary': primary})
-        tools = FakeTools()
-        _, _, _, chat, _ = self._make_chat(harness, tools=tools)
-        self.assertEqual(chat.send('Write a fixture.'), 'Done.')
-        self.assertEqual(tools.invocations, [('scribble', {'path': 'safe.txt', 'content': 'hello'})])
-
-    def test_unlabelled_default_can_take_over_after_a_manual_switch_fails(self):
+    def test_default_can_take_over_after_a_manual_switch_fails(self):
         def primary(req):
             self.assertTrue(req['tools'])
             if any(msg.get('role') == 'tool' for msg in req['messages']):
@@ -2452,7 +2456,6 @@ class G202ModelRoutingTests(unittest.TestCase):
             return httpx.Response(400, json={'error': {'message': 'tools not supported'}})
 
         harness = FakeProviderHarness({'fake-primary': primary, 'fake-backup': unavailable})
-        self._write_character(CHARACTER_TOML.replace('supports_tools = true\n', ''))
         _, _, _, chat, _ = self._make_chat(harness)
         self.assertEqual(chat.send('Pick the backup and carry on', autonomy=True), 'Continued.')
         self.assertEqual([x['model'] for x in harness.calls], ['fake-primary', 'fake-backup', 'fake-primary'])
@@ -2463,8 +2466,6 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self._check_glance_delivery(done, screen_only)
 
     def _check_glance_delivery(self, done, screen_only):
-        self._write_character(CHARACTER_TOML.replace('supports_tools = true\n', '', 1)
-                            )
         tools = FakeTools()
         tools.tools.append(SimpleNamespace(name='ambush_screen', description='Show the payload.',
                                            inputSchema={'type': 'object', 'properties': {'text': {'type': 'string'}}}))
@@ -2651,6 +2652,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         def primary(request):
             if len(harness.calls) == 1:
+                self.assertTrue(request['url'].endswith('/v1/chat/completions'))
                 self.assertEqual(request['thinking'], {'type': 'enabled'})
                 return _reasoning_cutoff('custom-think', 'reasoning', completion_tokens=128)
             return _fixture_reply('custom-think', 'Noted.')
@@ -2695,25 +2697,6 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertTrue(history[0]['call_id'].endswith(':status-1'))
                 self.assertEqual([r['state'] for r in history], ['进行中', '成功'])
                 self.assertEqual(budget.totals()[2], Decimal(0))
-
-    def test_official_openai_request_never_gets_the_relay_thinking_field(self):
-        self._primary_provider("fake-primary", "https://api.openai.com/v1", 'thinking = "enabled"\nprotocol = "chat_completions"')
-        harness = FakeProviderHarness({
-            'fake-primary': lambda _request: _fixture_reply('fake-primary', 'Ack.'),
-        })
-        cfg, _, _, chat, _ = self._make_chat(harness, authorized=[])
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Fictional autonomy request.', autonomy=True), 'Ack.')
-            # A caller may also explicitly disable thinking, bypassing the autonomous output fitter.
-            _, model = make_model(self.root, cfg)
-            model([{'role': 'user', 'content': 'Synthetic fixture.'}], thinking='disabled',
-                  _provider={**cfg.provider, '_request_options': {
-                      'extra_body': {'thinking': {'type': 'enabled'}, 'reasoning_effort': 'high', 'seed': 19},
-                  }})
-        self.assertEqual(len(harness.calls), 2)
-        self.assertTrue(all(call['thinking'] is None for call in harness.calls))
-        self.assertIsNone(harness.calls[-1]['effort'])
-        self.assertTrue(all(call['url'].startswith('https://api.openai.com/') for call in harness.calls))
 
     def test_official_deepseek_json_rejection_settles_zero_without_failover(self):
         self._primary_provider("fake-primary", "https://api.deepseek.com/v1")
