@@ -53,6 +53,7 @@ from veil.core.model_settings import (
     TOKEN_PRICES,
     SettingsError,
     billing_route_key,
+    is_subscription_route,
 )
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
@@ -61,7 +62,7 @@ _LOG = logging.getLogger(__name__)
 TRANSIENT_COOLDOWN_BASE_SECONDS, RATE_LIMIT_COOLDOWN_BASE_SECONDS = 60, 30
 AUTH_COOLDOWN_SECONDS, MAX_COOLDOWN_SECONDS, MAX_RECENT_FAILURES, MAX_RECENT_LATENCIES = 900, 1800, 5, 10
 COOLDOWN_KINDS = ('rate_limit', 'timeout', 'unavailable', 'auth')
-TERMINAL_FAILURE_KINDS = ('provider_error', 'image_unsupported', 'invalid_payload')
+TERMINAL_FAILURE_KINDS = ('provider_error', 'image_unsupported', 'invalid_payload', 'subscription_limit')
 CONTEXT_LIMIT_MARKERS = (
     'context_length_exceeded', 'maximum context length', 'context window exceeded', 'prompt is too long',
     'input token count exceeds', 'input tokens exceed', '上下文长度超过', '超过最大上下文', '输入 token 超过',
@@ -156,6 +157,8 @@ def _can_auto_resume(failures):
 
 
 def classify_provider_error(exc):
+    if isinstance(exc, SubscriptionLimit):
+        return 'subscription_limit', False, None
     status, name, retry_after = getattr(exc, 'status_code', None), type(exc).__name__, _retry_after_seconds(exc)
     lowered = (str(getattr(exc, 'code', '') or '') + ' ' + str(getattr(exc, 'message', None) or exc)).casefold()
     if invalid_payload(exc):
@@ -185,7 +188,7 @@ def request_failed(chat, exc, provider, reason, attempts):
         reason, f'接口返回 HTTP {status}' if isinstance(status, int) else
         '超时' if 'Timeout' in type(exc).__name__ else '连不上接口' if 'Connection' in type(exc).__name__ else type(exc).__name__)
     attempt_info = '未自动重试' if attempts == 1 else f'已尝试 {attempts} 条线路'
-    charge = '本线路未产生按量费用' if provider.get('billing') == 'subscription' else '本线路按预留上限结算'
+    charge = '本线路未产生按量费用' if is_subscription_route(provider) else '本线路按预留上限结算'
     return RequestFailed(f'请求失败，{attempt_info}。{charge}。（{kind}，模型 {provider.get("model")}；详情在 data/{chat.cfg.id}/provider-errors.jsonl）')
 
 
@@ -195,8 +198,8 @@ def _model_info(cand):
 
 
 def _pricing_summary(provider):
-    if provider.get('billing') == 'subscription':
-        return {'billing': 'subscription'}
+    if is_subscription_route(provider):
+        return {'billing': 'subscription', 'rmb_budget': False}
     if provider.get('cny_per_call'):
         return {'billing': 'call', 'cny_per_call': format_cny(provider['cny_per_call'])}
     return {'billing': 'tokens', **{k: format_cny(provider.get(k, Decimal(0))) for k in TOKEN_PRICES}}
@@ -207,7 +210,7 @@ def _run_reserved_call(budget, model, messages, cfg, role, reservation, *, route
                        accounting=None, unknown_accounting='request-usage-unknown', **options):
     def failed(exc, *, late=False):
         kind, allow, retry_after = classify_provider_error(exc)
-        if kind != 'invalid_payload' and messages_have_images(messages) and is_image_input_rejection(exc):
+        if kind not in ('invalid_payload', 'subscription_limit') and messages_have_images(messages) and is_image_input_rejection(exc):
             kind, allow, retry_after = 'image_unsupported', True, None
         acct = (unknown_accounting if unknown_accounting != 'request-usage-unknown'
                 else 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}')
@@ -543,6 +546,7 @@ class ModelRouter:
                       reservation=None, previous_usage=(None, None), prepare_step=None, record_attempt=None,
                       voice_listener=None):
         attempted, failed, hold = [], [], reservation
+        subscription_only = False
         budget_err = prov_fail = not_sent_err = None
         try:
             chat.budget.totals()
@@ -555,6 +559,10 @@ class ModelRouter:
             online = not autonomy or not has_real or _internet_connected()
             for cand in ordered:
                 cid = cand['id']
+                if is_subscription_route(cand['provider']):
+                    subscription_only = True
+                elif subscription_only:
+                    continue
                 if not online and not _local_endpoint(cand['provider']):
                     failed.append((cid, 'offline'))
                     continue
@@ -693,5 +701,6 @@ def _dispatch_failure(chat, role, failed, prov_fail, *, resumable):
             err.chat_message = ('当前没有可用的模型。请在模型设置检查授权和接口。' if failed_reasons and not _can_auto_resume(failed_reasons)
                                 else '当前模型暂时不可用，可以稍后再点「请求回复」。')
     err.failed_candidates = failed_reasons
-    err.all_candidates_unavailable = resumable and not all(r in TERMINAL_FAILURE_KINDS for _, r in failed)
+    err.all_candidates_unavailable = (resumable and not any(r == 'subscription_limit' for _, r in failed)
+                                     and not all(r in TERMINAL_FAILURE_KINDS for _, r in failed))
     return err

@@ -203,6 +203,97 @@ class ModelSettingsTests(unittest.TestCase):
         glance._budget_day = ''
         self.assertTrue(glance._budget_available()[1])
 
+    def test_official_api_zero_prices_require_explicit_subscription_for_builtin_and_custom(self):
+        from veil.core.model_settings import TOKEN_PRICES, is_subscription_route, request_config
+
+        cfg = load_character(self.root, 'test')
+        for url in ('https://api.openai.com/v1', 'https://api.deepseek.com/v1'):
+            for price in ('input_cny_per_million', 'output_cny_per_million'):
+                with self.subTest(url=url, price=price):
+                    with self.assertRaises(SettingsError):
+                        cfg.models.save({'builtin_overrides': {'fake': {'base_url': url, price: '0'}}})
+                    view = cfg.models.save({'endpoints': [{'name': 'official', 'base_url': url, 'key': 'fake'}], 'models': []})
+                    ep = view['endpoints'][0]
+                    model = {'endpoint': ep['id'], 'model': 'official', 'billing': 'tokens',
+                             'input_cny_per_million': '2', 'output_cny_per_million': '8', price: '0'}
+                    with self.assertRaises(SettingsError):
+                        cfg.models.save({'endpoints': [ep], 'models': [model]})
+            view = cfg.models.save({'endpoints': [ep], 'models': [{**model, 'billing': 'subscription'}],
+                                    'builtin_overrides': {'fake': {'base_url': url, 'billing': 'subscription'}}})
+            mid = next(m['id'] for m in view['models'] if not m['builtin'])
+            for model_id in ('builtin:fake', mid):
+                row = next(m for m in view['models'] if m['id'] == model_id)
+                self.assertEqual(row['billing'], 'subscription')
+                self.assertEqual({Decimal(row[k]) for k in TOKEN_PRICES}, {Decimal(0)})
+                cfg.models.use('peter', model_id)
+                reloaded = load_character(self.root, 'test')
+                provider = request_config(reloaded, 'peter', 50).provider
+                self.assertTrue(is_subscription_route(provider))
+                self.assertEqual({provider[k] for k in TOKEN_PRICES}, {Decimal(0)})
+            cfg.models.use('peter', 'builtin:other')
+            cfg.models.save({'builtin_overrides': {}, 'models': []})
+        for billing in ('call', 'free', ''):
+            with self.assertRaises(SettingsError):
+                cfg.models.save({'builtin_overrides': {'fake': {'billing': billing}}})
+
+    def test_budget_rejects_unmarked_zero_pricing_but_keeps_free_embeddings(self):
+        from dataclasses import replace
+
+        from veil.core.agent_types import RequestNotSent
+        from veil.core.budget import UsageUnavailable
+        from veil.core.model_settings import TOKEN_PRICES
+
+        cfg = load_character(self.root, 'test')
+        budget = Budget(Store(self.root / 'data'))
+        messages = [{'role': 'user', 'content': 'fixture'}]
+        for url in ('https://api.openai.com/v1', 'https://api.deepseek.com/v1'):
+            for prices in (dict.fromkeys(TOKEN_PRICES, Decimal(0)), {'input_cny_per_million': Decimal(0)},
+                           {'output_cny_per_million': Decimal(0)}):
+                broken = replace(cfg, provider={**cfg.provider, **prices, 'base_url': url})
+                with self.subTest(url=url, prices=prices):
+                    with self.assertRaises(RequestNotSent):
+                        budget.fit_request(broken, 50, messages=messages, tools=None)
+                    with self.assertRaises(RequestNotSent):
+                        budget.reserve(broken)
+                    model = Mock()
+                    with self.assertRaises(RequestNotSent):
+                        budget.request_model(broken, model, messages, category='chat', accounting='fixture')
+                    model.assert_not_called()
+                    with self.assertRaises(UsageUnavailable):
+                        budget.settle('not-dispatched', broken, 0, 0, 0)
+        self.assertEqual(budget.store.read('costs.jsonl'), [])
+        reservation = budget.estimate(cfg.id, 'BAAI/bge-m3', 100, 0)
+        budget.settle_estimate(reservation)
+        self.assertEqual(budget.totals(), (0, 0, 0))
+
+    def test_plan_limit_recognizes_sdk_and_nested_error_codes(self):
+        from openai import RateLimitError
+
+        from veil.core.model_client import SubscriptionLimit, call_model
+        from veil.core.model_routing import classify_provider_error
+        from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL
+
+        cfg = load_character(self.root, 'test')
+        with patch('veil.core.chatgpt_plan.connected', return_value=True):
+            ep = cfg.models.save({'endpoints': [{'name': 'plan', 'auth': PLAN_PROTOCOL, 'base_url': PLAN_URL}], 'models': []})['endpoints'][0]
+            view = cfg.models.save({'endpoints': [ep], 'models': [{'endpoint': ep['id'], 'model': 'plan', 'billing': 'subscription'}]})
+            cfg.models.use('peter', next(m['id'] for m in view['models'] if not m['builtin']))
+            cfg = load_character(self.root, 'test')
+        clients, model = make_model(self.root, cfg)
+        response = httpx.Response(429, request=httpx.Request('POST', PLAN_URL))
+        cases = [(SubscriptionLimit.code, None, SubscriptionLimit),
+                 (None, {'code': SubscriptionLimit.code}, SubscriptionLimit),
+                 (None, {'error': {'code': SubscriptionLimit.code}}, SubscriptionLimit),
+                 (None, {'error': 'ordinary rate limit'}, RateLimitError), (None, None, RateLimitError)]
+        with clients, patch('veil.core.chatgpt_plan.access_token', return_value='fixture'):
+            for code, body, expected in cases:
+                with self.subTest(code=code, body=body):
+                    exc = RateLimitError('fixture', response=response, body=body)
+                    exc.code = code
+                    with patch('veil.core.model_client._call_responses', side_effect=exc), self.assertRaises(expected):
+                        call_model(model, [{'role': 'user', 'content': 'fixture'}], cfg, 'peter')
+        self.assertEqual(classify_provider_error(SubscriptionLimit()), ('subscription_limit', False, None))
+
     def test_removing_active_quota_model_requires_explicit_route_change(self):
         cfg = load_character(self.root, 'test')
         for role in ('peter', 'dream', 'autonomy', 'glance', 'delegate'):

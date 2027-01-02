@@ -149,6 +149,24 @@ function commonModelParameters(form: ModelDraft) {
   };
 }
 
+export function BillingOptions<T extends ModelDraft>({ value, onChange, builtin = false }: {
+  value: T; onChange: ChangeModelDraft<T>; builtin?: boolean;
+}) {
+  return (
+    <>
+      {selectField("计费", value, onChange, "billing", [
+        ["tokens", "按 token"],
+        ...(!builtin ? [["call", "按次"]] as [string, string][] : []),
+        ["subscription", "订阅·外部额度·赠金，不计人民币预算"],
+      ])}
+      {value.billing === "call"
+        ? draftField("每次价格（元）", value, onChange, "cny_per_call", { type: "number", min: "0", step: "any", required: true })
+        : value.billing === "tokens" ? tokenPriceFields(value, onChange, builtin)
+          : <p className="text-xs">使用外部订阅或赠金额度，不计入本机人民币预算（不等于官方 API 免费），耗尽不会暗转按量付费。</p>}
+    </>
+  );
+}
+
 function applyCompatibility(next: Record<string, unknown>, form: ModelDraft) {
   if (form.wake_boundary) next.requires_user_wake = form.wake_boundary === "true";
   else delete next.requires_user_wake;
@@ -203,6 +221,7 @@ export function builtinModelConfig(
     ...commonModelParameters(builtinForm),
     ...(builtinForm.max_output_tokens ? { max_output_tokens: Number(builtinForm.max_output_tokens) } : {}),
     thinking: builtinForm.thinking ? "enabled" : "disabled",
+    billing: builtinForm.billing,
     input_cny_per_million: builtinForm.input_cny_per_million,
     cached_input_cny_per_million: builtinForm.cached_input_cny_per_million,
     output_cny_per_million: builtinForm.output_cny_per_million,

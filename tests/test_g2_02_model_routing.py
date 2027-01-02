@@ -418,6 +418,56 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_switch_to_subscription_does_not_require_another_paid_request(self):
         self._check_swap_at_limit('quota', '2', mixed=False)
 
+    def test_subscription_failures_never_fall_back_to_cash_after_visible_swap(self):
+        from veil.core.model_client import SubscriptionLimit
+
+        failure = None
+
+        def respond(req):
+            if req['model'] == 'quota':
+                if isinstance(failure, int):
+                    return httpx.Response(failure, json={'error': {'message': 'fixture outage'}})
+                raise failure
+            self.assertEqual(req['model'], 'standard')
+            self.assertLessEqual(len(calls), 2, 'A paid model was dispatched after the subscription failed')
+            if len(calls) == 1:
+                args = {'action': 'inspect'}
+            else:
+                receipt = json.loads(next(m['content'] for m in reversed(req['messages']) if m['role'] == 'tool'))
+                quota = next(c for c in receipt['candidates'] if c['model'] == 'quota')
+                self.assertEqual(quota['pricing']['billing'], 'subscription')
+                self.assertIs(quota['pricing']['rmb_budget'], False)
+                args = {'action': 'select', 'model_id': quota['id']}
+            return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[
+                _tool_call(str(len(calls)), 'swap_brain', args)]))
+
+        hub, ids, calls = self._priced_chat(respond, cap='100')
+        chat = hub.chat
+        chat.budget.autonomy_daily = Decimal(100)
+        for mid in (ids['quota'], ids['large']):
+            hub.save_models({'fallback': {'id': mid, 'enabled': True}})
+        failures = [SubscriptionLimit(), httpx.ConnectError('fixture connection refused'),
+                    httpx.ReadTimeout('fixture timeout'), 429, 503]
+        for autonomy in (False, True):
+            for swapped in (False, True):
+                for failure in failures:
+                    with self.subTest(autonomy=autonomy, swapped=swapped, failure=str(failure)):
+                        self._advance(4000)
+                        calls.clear()
+                        hub.use_model('peter', ids['standard'] if swapped else ids['quota'])
+                        scope = chat.background_turn('fixture-wake', run_budget=Decimal(10)) if autonomy else nullcontext()
+                        with patch('veil.core.model_routing._internet_connected', return_value=True), scope:
+                            with self.assertRaises((RequestFailed, RequestNotSent)) as caught:
+                                chat.send('Inspect available models and use the subscription.', autonomy=autonomy)
+                        self.assertEqual([r['model'] for r in calls], ['standard', 'standard', 'quota'] if swapped else ['quota'])
+                        if isinstance(failure, SubscriptionLimit):
+                            self.assertFalse(caught.exception.all_candidates_unavailable)
+                            self.assertEqual(caught.exception.failed_candidates[-1]['reason'], 'subscription_limit')
+                        self.assertEqual(chat.cfg.models.primary_id(), ids['standard'] if swapped else ids['quota'])
+        ledger = chat.store.read('costs.jsonl')
+        self.assertNotIn('large', {r.get('model') for r in ledger})
+        self.assertEqual(sum(Decimal(r['amount']) for r in ledger if r['type'] == 'settle'), Decimal(20))
+
     def _check_swap_at_limit(self, model, cap, *, mixed):
         def respond(req):
             if len(calls) == 1:

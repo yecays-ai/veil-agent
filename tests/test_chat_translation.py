@@ -167,6 +167,32 @@ class BubbleTranslationTests(TestCase):
         self.assertEqual(self.requests, [])
         self.assertEqual({Decimal(r['amount']) for r in self.budget.store.read('costs.jsonl') if 'amount' in r}, {Decimal(0)})
 
+    def test_all_subscription_translation_routes_preserve_cash_grants_when_budget_is_exhausted(self):
+        for kind in ('builtin', 'gift', 'plan'):
+            with patch('veil.core.chatgpt_plan.connected', return_value=True):
+                self.cfg.models.use('translation', None)
+                if kind == 'builtin':
+                    self.cfg.models.save({'builtin_overrides': {'fake': {'billing': 'subscription'}}})
+                    mid = 'builtin:fake'
+                else:
+                    mid = self.add_model(plan=kind == 'plan')
+                self.cfg.models.use('translation', mid)
+            for exhausted in (False, True):
+                with self.subTest(kind=kind, exhausted=exhausted):
+                    self.budget.daily = self.budget.monthly = Decimal(100)
+                    if exhausted:
+                        self.budget.settle_estimate(self.budget.reserve_amount(self.cfg.id, 'earlier-paid', Decimal(1), 'fixture'))
+                    self.budget.daily = self.budget.monthly = Decimal(1 if exhausted else 0)
+                    before = self.budget.totals()
+                    released = Mock()
+                    with self.budget.granted(Decimal(1), claim_id='fixture-translation', release_unused=released), \
+                         patch('veil.core.chatgpt_plan.access_token', return_value='fixture'), \
+                         patch('veil.core.model_client._call_responses', return_value=(self.output, 100, 20, 0, 'stop')):
+                        self.assertEqual(self.translate(f'Good morning, {kind} {exhausted}.'), (200, {'translation': self.output}))
+                    self.assertEqual(self.budget.totals(), before)
+                    released.assert_called_once()
+        self.assertTrue(all('grant_claim' not in row for row in self.budget.store.read('costs.jsonl')))
+
     def test_unverified_ledger_blocks_fresh_translation(self):
         from veil.system.ledger_recovery import mark_unverified
 

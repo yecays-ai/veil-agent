@@ -39,6 +39,26 @@ class GlanceModelTests(unittest.TestCase):
         self.assertEqual(cfg.models.public()['use']['glance'], FOLLOW_CHAT)
         self.assertEqual(cfg.models.chosen('glance')[0], cfg.models.chosen('peter')[0])
 
+    def test_glance_without_catalog_only_exempts_explicit_subscription(self):
+        from dataclasses import replace
+
+        from veil.autonomy.glance import GlanceController
+        from veil.core.model_settings import PLAN_PROTOCOL
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub
+
+        cfg = replace(load_character(self.root, 'test'), models=None)
+        store = Store(self.root / 'data')
+        chat = Chat(cfg, store, Budget(store), Mock())
+        hub = Hub('Test', ActivityState(store.root / 'test' / 'resident-state.json'))
+        glance = GlanceController(chat, hub, clock=Mock())
+        chat.budget.glance_daily = Decimal(0)
+        zero = {k: Decimal(0) for k in ('input_cny_per_million', 'output_cny_per_million', 'cached_input_cny_per_million')}
+        for route, expected in ((zero, False), ({'billing': 'subscription'}, True), ({'protocol': PLAN_PROTOCOL}, True)):
+            chat.cfg = replace(cfg, provider={**cfg.provider, **route})
+            glance.invalidate_budget_cache()
+            self.assertEqual(glance._budget_available()[1], expected)
+
     def test_glance_keeps_existing_grok_default_until_explicit_choice(self):
         cfg, ids = self.add_models(['Sonnet', 'grok-4.6'])
         chat_before = cfg.models.chosen('peter')[0]

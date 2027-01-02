@@ -568,7 +568,10 @@ def make_model(root, cfg, timeout=MODEL_TIMEOUT_SECONDS):
             except PlanError as exc:
                 raise RequestNotSent(str(exc)) from exc
             except RateLimitError as exc:
-                if exc.code == SubscriptionLimit.code:
+                body = exc.body if isinstance(exc.body, dict) else {}
+                error = body.get('error')
+                if (exc.code == SubscriptionLimit.code or body.get('code') == SubscriptionLimit.code
+                        or (isinstance(error, dict) and error.get('code') == SubscriptionLimit.code)):
                     raise SubscriptionLimit() from exc
                 raise
             except APIConnectionError as exc:

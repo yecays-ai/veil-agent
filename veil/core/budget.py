@@ -31,7 +31,7 @@ from veil.core.facts import (
     usage_status_for,
 )
 from veil.core.model_client import complete_reserved_request, invalid_payload
-from veil.core.model_settings import PLAN_PROTOCOL, billing_route_key
+from veil.core.model_settings import PLAN_PROTOCOL, billing_route_key, is_subscription_route
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import NOT_SENT_ACCOUNTINGS, synchronized
@@ -406,8 +406,18 @@ class Budget:
         upper = estimate_request_tokens(messages, tools, calibration=1, image_tokens=image_tokens_for_provider(provider), provider=provider)
         return min(int(provider['max_input_tokens']), upper)
 
+    @staticmethod
+    def _require_billable(provider):
+        if not is_subscription_route(provider) and not (
+                provider.get('cny_per_call', 0) > 0 or
+                (provider.get('input_cny_per_million', 0) > 0 and provider.get('output_cny_per_million', 0) > 0)):
+            raise RequestNotSent('非订阅线路必须配置正数计费价格，本次未发送。')
+
     def estimate_reserve_amount(self, cfg, *, estimated_input_tokens=None, messages=None, tools=None):
         provider = cfg.provider
+        self._require_billable(provider)
+        if is_subscription_route(provider):
+            return Decimal(0)
         if provider.get('cny_per_call'):
             return provider['cny_per_call']
         inputs = int(provider['max_input_tokens'])
@@ -421,6 +431,7 @@ class Budget:
     def fit_request(self, cfg, ceiling, *, messages, tools, reserved=Decimal(0), remaining_cny=None,
                     context_window=None, output_budget_divisor=1, estimated_input_tokens=None):
         """Return the output limit and the input count to reserve for the same request."""
+        self._require_billable(cfg.provider)
         stamp, ledger = self.clock(), self._read_cost_totals()
         room = min(self._headroom(ledger, stamp)) + reserved
         cat, who, _ = self._activity_context()
@@ -437,7 +448,7 @@ class Budget:
             return 0, estimated_input_tokens
         if context_window is not None:
             ceiling = max(0, min(ceiling, context_window - estimated_input_tokens))
-        if not any(provider.get(key) for key in ('cny_per_call', 'input_cny_per_million', 'output_cny_per_million')):
+        if is_subscription_route(provider):
             return ceiling, estimated_input_tokens
 
         if fee := provider.get('cny_per_call'):
@@ -476,7 +487,7 @@ class Budget:
         amount = self.estimate_reserve_amount(cfg, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)
         if hold:
             reserved = self.matching_hold(hold, cfg)
-            if reserved is not None and reserved >= amount:
+            if reserved is not None and reserved >= amount and (amount > 0 or reserved == 0):
                 return hold, reserved
             self.release_not_sent(hold)
         return self._reserve_amount(cfg.id, p['model'], amount, accounting, category=category, category_daily=category_daily,
@@ -699,6 +710,8 @@ class Budget:
 
     @staticmethod
     def usage_amount(provider, prompt, completion, cached=0):
+        if is_subscription_route(provider):
+            return Decimal(0)
         if fee := provider.get('cny_per_call'):
             return fee
         cost = (prompt - cached) * provider['input_cny_per_million']
@@ -720,7 +733,7 @@ class Budget:
         p = cfg.provider
         if (any(type(n) is not int or n < 0 for n in (prompt, completion))
                 or (prompt == completion == 0 and not p.get('cny_per_call')
-                    and (p.get('input_cny_per_million') or p.get('output_cny_per_million')))
+                    and not is_subscription_route(p))
                 or (cache_reported and (type(cached) is not int or cached < 0 or cached > prompt))):
             raise UsageUnavailable('接口未返回有效用量；本次按预留上限结算。')
         cached = cached if cache_reported else 0

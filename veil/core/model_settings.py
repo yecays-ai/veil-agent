@@ -63,11 +63,17 @@ def _decimal(value, label, *, allow_zero=False, maximum=None):
     return res
 
 
+def is_subscription_route(provider):
+    return isinstance(provider, dict) and (provider.get('billing') == 'subscription' or provider.get('protocol') == PLAN_PROTOCOL)
+
+
 def _token_prices(row, *, builtin=False):
+    if is_subscription_route(row):
+        return dict.fromkeys(TOKEN_PRICES, Decimal(0))
     ik, ck, ok = TOKEN_PRICES
     labels = {k: k for k in TOKEN_PRICES} if builtin else TOKEN_PRICES
-    entered = _decimal(row.get(ik), labels[ik], allow_zero=builtin, maximum=Decimal(10000))
-    output = _decimal(row.get(ok), labels[ok], allow_zero=builtin, maximum=Decimal(10000))
+    entered = _decimal(row.get(ik), labels[ik], maximum=Decimal(10000))
+    output = _decimal(row.get(ok), labels[ok], maximum=Decimal(10000))
     craw = row.get(ck)
     cached = entered if not builtin and craw in (None, '') else _decimal(craw, labels[ck], allow_zero=True, maximum=Decimal(10000) if builtin else None)
     if cached > entered:
@@ -403,7 +409,7 @@ class ModelSettings:
         return {**getattr(self, 'output_defaults', {'chat': 1024, 'tools': 1024}), **self.data['output_limits']}
 
     def _builtin_overrides(self, raw, *, persisted=False):
-        allowed = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens',
+        allowed = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens', 'billing',
                    'reasoning_field', 'input_modalities', 'protocol', *TOKEN_PRICES, *PROTOCOL_FIELDS}
         if not isinstance(raw, dict) or set(raw) - set(self.builtins):
             raise SettingsError('内置模型配置无效。')
@@ -414,7 +420,9 @@ class ModelSettings:
             if not isinstance(value, dict) or set(value) - allowed:
                 raise SettingsError('内置模型字段无效。')
             _protocol_overrides(value)
-            merged = {**self.builtins[name], **value}
+            merged = {'billing': 'tokens', **self.builtins[name], **value}
+            if merged['billing'] not in ('tokens', 'subscription'):
+                raise SettingsError('内置模型计费方式要选“按 token”或“订阅额度”。')
             _text(merged['model'], '内置模型名', 200)
             merged['base_url'] = _base_url(merged['base_url'])
             if merged.get('thinking', 'enabled') not in ('enabled', 'disabled'):
@@ -559,8 +567,8 @@ class ModelSettings:
                  'thinking': item.get('thinking', True) is not False, 'billing': billing}
         if billing == 'call':
             model['cny_per_call'] = str(_decimal(item.get('cny_per_call'), '每次价格', maximum=Decimal(100)))
-        elif billing == 'tokens':
-            model.update({k: str(v) for k, v in _token_prices(item).items()})
+        else:
+            model.update({k: str(v) for k, v in _token_prices({**item, 'billing': billing}).items()})
         try:
             mi = int(item.get('max_input_tokens', DEFAULT_MAX_INPUT))
         except (TypeError, ValueError):
@@ -601,8 +609,8 @@ class ModelSettings:
             name = model_id[len(BUILTIN_PREFIX):]
             if (base := self.builtins.get(name)) is None:
                 return None
-            merged = {'protocol': 'openai', **base, **data.get('builtin_overrides', {}).get(name, {})}
-            return {**merged, **{k: Decimal(merged[k]) for k in TOKEN_PRICES}}
+            merged = {'protocol': 'openai', 'billing': 'tokens', **base, **data.get('builtin_overrides', {}).get(name, {})}
+            return {**merged, **{k: Decimal(0) if is_subscription_route(merged) else Decimal(merged[k]) for k in TOKEN_PRICES}}
         model = next((m for m in data['models'] if m['id'] == model_id), None)
         ep = model and next((e for e in data['endpoints'] if e['id'] == model['endpoint']), None)
         if not ep:
@@ -672,8 +680,8 @@ class ModelSettings:
                 return True
             if model_id not in self.data['authorized_models'] or not self._choice_ok(self.data, role, model_id):
                 return False
-            return (self._provider(self.data, primary).get('billing') != 'subscription'
-                    or self._provider(self.data, model_id).get('billing') == 'subscription')
+            return (not is_subscription_route(self._provider(self.data, primary))
+                    or is_subscription_route(self._provider(self.data, model_id)))
 
     def authorized_candidates(self, role=CHAT_MODEL_SLOT):
         with _ENV_LOCK, self.lock:
@@ -722,7 +730,7 @@ class ModelSettings:
                 models.append({
                     'id': BUILTIN_PREFIX + name, 'builtin': True, 'label': f'{base.get("label", name)}（内置）',
                     'kind': base.get('kind'), 'model': eff['model'], 'base_url': eff['base_url'],
-                    'api_key_env': base['api_key_env'], 'protocol': eff.get('protocol', 'openai'),
+                    'api_key_env': base['api_key_env'], 'protocol': eff.get('protocol', 'openai'), 'billing': eff['billing'],
                     'thinking': eff.get('thinking', 'enabled'), 'max_input_tokens': eff['max_input_tokens'],
                     'max_output_tokens': eff.get('max_output_tokens'), 'reasoning_field': eff.get('reasoning_field', ''),
                     **_protocol_overrides(eff), 'input_modalities': eff.get('input_modalities'),
@@ -806,9 +814,9 @@ class ModelSettings:
             for role in ROLES:
                 old = self._effective_id(self.data, role)
                 previous = self._active_provider(self.data, role)
-                if (previous.get('billing') == 'subscription'
+                if (is_subscription_route(previous)
                         and (self._provider(data, old) is None or previous.get('protocol') == PLAN_PROTOCOL)
-                        and (fallback := self._active_provider(data, role)) and fallback.get('billing') != 'subscription'):
+                        and (fallback := self._active_provider(data, role)) and not is_subscription_route(fallback)):
                     raise SettingsError(f'请先在场景分配中切换{ROLE_LABELS[role]}模型，再删除当前订阅，以免自动切到按量付费接口。')
             ep_ids = {e['id'] for e in endpoints}
             removed = [e['key_env'] for e in self.data['endpoints'] if e['id'] not in ep_ids and e.get('auth') != PLAN_PROTOCOL]

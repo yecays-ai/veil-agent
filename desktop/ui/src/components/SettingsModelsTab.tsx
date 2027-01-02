@@ -16,7 +16,7 @@ import {
   modelDraft,
   ProtocolOptions,
   maxInputField,
-  tokenPriceFields,
+  BillingOptions,
   customModelConfig,
   builtinModelConfig,
 } from "./ModelConfigurationFields";
@@ -268,7 +268,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                   {maxInputField(builtinForm, setBuiltinForm, false)}
                   {draftField("最大输出 tokens", builtinForm, setBuiltinForm, "max_output_tokens", { type: "number", min: "1" })}
                 </div>
-                {tokenPriceFields(builtinForm, setBuiltinForm, true)}
+                <BillingOptions value={builtinForm} onChange={setBuiltinForm} builtin />
                 <ProtocolOptions value={builtinForm} onChange={setBuiltinForm} />
               </>
             ) : endpointForm ? (
@@ -317,14 +317,10 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                 {draftField("显示名", modelForm, setModelForm, "label")}
                 {maxInputField(modelForm, setModelForm, true)}
                 {modelForm.protocol === "chatgpt_plan" ? (
-                  <p className="text-xs">使用 ChatGPT 订阅额度。可调整推理强度，无法指定输出上限。</p>
+                  <p className="text-xs">使用 ChatGPT 订阅额度，不计本机人民币预算，不等于官方 API 免费，耗尽不会暗转按量付费。可调整推理强度，无法指定输出上限。</p>
                 ) : (
                   <>
-                    {selectField("计费", modelForm, setModelForm, "billing", [["tokens", "按 token"], ["call", "按次"], ["subscription", "订阅额度（零元/次）"]])}
-                    {modelForm.billing === "call"
-                      ? draftField("每次价格（元）", modelForm, setModelForm, "cny_per_call", { type: "number", min: "0", step: "any", required: true })
-                      : modelForm.billing === "tokens" ? tokenPriceFields(modelForm, setModelForm, false)
-                        : <p className="text-xs">仅用于已确认按额度、而不按请求扣费的线路。不会自动切换至付费模型。</p>}
+                    <BillingOptions value={modelForm} onChange={setModelForm} />
                     <ProtocolOptions value={modelForm} onChange={setModelForm} />
                   </>
                 )}

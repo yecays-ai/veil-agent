@@ -451,6 +451,47 @@ class ToolFirstDreamTests(unittest.TestCase):
         spent, _ = budget.category_totals('probe', category=COST_CATEGORY)
         self.assertGreater(spent, Decimal('0'))
 
+    def test_subscription_dream_reads_and_finishes_at_zero_or_exhausted_cash_without_using_grant(self):
+        from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL
+
+        for kind in ('builtin', 'gift', 'plan'):
+            for exhausted in (False, True):
+                with self.subTest(kind=kind, exhausted=exhausted), patch('veil.core.chatgpt_plan.connected', return_value=True):
+                    config = {'builtin_overrides': {'fake': {'billing': 'subscription'}}}
+                    if kind != 'builtin':
+                        config.update(endpoints=[{'id': 'e111111', 'name': kind, 'key_env': 'VEIL_KEY_E111111',
+                                                  'base_url': PLAN_URL if kind == 'plan' else 'https://api.deepseek.com/v1',
+                                                  **({'auth': PLAN_PROTOCOL} if kind == 'plan' else {})}],
+                                      models=[{'id': 'm111111', 'endpoint': 'e111111', 'model': kind,
+                                               'billing': 'subscription', 'max_input_tokens': 20000}],
+                                      use={'dream': 'm111111'})
+                    calls = []
+
+                    def model(messages, **kwargs):
+                        calls.append(messages)
+                        if len(calls) == 1:
+                            memory_id = json.loads(messages[-1]['content'])['new_memories'][0]['memory_id']
+                            return _tool_msg([('read', 'read_memory', {'memory_id': memory_id})]), 100, 10, 0, 'tool_calls'
+                        self.assertEqual(messages[-1]['role'], 'tool')
+                        self.assertIn('oat latte', messages[-1]['content'])
+                        return _text_msg('Reviewed the cafe visit.'), 100, 20, 0, 'stop'
+
+                    _, store, budget, _, native, chat = self._build_env(model, models_json=config)
+                    self.assertEqual(native.invoke('hold', {'title': 'Cafe visit', 'content': 'Had oat latte.'})[1], '成功')
+                    if exhausted:
+                        budget.settle_estimate(budget.reserve_amount('probe', 'earlier-paid', Decimal(1), 'fixture'))
+                    budget.daily = budget.monthly = budget.autonomy_daily = budget.glance_daily = Decimal(1 if exhausted else 0)
+                    before = budget.totals()
+                    released = Mock()
+                    with budget.granted(Decimal(1), claim_id='fixture-dream', release_unused=released):
+                        result = chat.consolidation.run_once(trigger='manual')
+                    self.assertTrue(result['ok'], result)
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(chat.consolidation.status()['effective']['pending_memories'], 0)
+                    self.assertEqual(budget.totals(), before)
+                    released.assert_called_once()
+                    self.assertTrue(all('grant_claim' not in row for row in store.read('costs.jsonl')))
+
     def test_monthly_budget_rechecked_before_tool_continuation(self):
         calls = []
 
