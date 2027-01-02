@@ -10,6 +10,8 @@ from veil.persona.persona_versions import list_versions, snapshot, versions_dir
 
 
 def restore_cli():
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description='恢复任一角色的人设历史版本（先退出运行中的角色）')
     parser.add_argument('role', nargs='?', default='peter')
     parser.add_argument('--pick', type=int)

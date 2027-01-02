@@ -68,7 +68,8 @@ class RestorePersonaTests(unittest.TestCase):
             persona_versions.snapshot(persona, at(2))
             persona.write_bytes(b'Fictional three, unsaved\n')
             result = subprocess.run([sys.executable, '-m', 'scripts.windows.restore_persona', 'iris', '--pick', '2'],
-                                    cwd=root, env={**os.environ, 'PYTHONPATH': str(ROOT)}, capture_output=True, timeout=60)
+                                    cwd=root, env={**os.environ, 'PYTHONPATH': str(ROOT), 'PYTHONIOENCODING': 'cp1252'},
+                                    capture_output=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(persona.read_bytes(), b'Fictional one\n')
             self.assertEqual(len(persona_versions.list_versions(persona)), 3)
