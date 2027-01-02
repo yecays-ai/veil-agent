@@ -396,9 +396,11 @@ class Hub:
                 self._flush_autonomy_messages()
                 if self.chat is not None and not self.is_user_composing() and time.monotonic() >= self.next_calendar_poll:
                     self.next_calendar_poll = time.monotonic() + 5
-                    calendar = user_notices.claim_calendar_work(self.chat, time.monotonic() - self.last_interaction >= 1200)
+                    scheduled = user_notices.claim_calendar_work(self.chat, time.monotonic() - self.last_interaction >= 1200)
                     with self.cond:
-                        if (scheduled := calendar or user_notices.claim_due_scheduled_work(self.chat)) is not None:
+                        if scheduled is None and not self.is_user_composing():
+                            scheduled = user_notices.claim_due_scheduled_work(self.chat)
+                        if scheduled is not None:
                             self.busy = True
                             return ChatAction(*scheduled)
                 with self.cond:

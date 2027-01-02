@@ -1,4 +1,11 @@
-from tests.chat_fixture import write_character
+from tests.chat_fixture import (
+    _text_message,
+    _tool_message,
+    set_cash_limit,
+    subscription_routes,
+    unused_cash_grant,
+    write_character,
+)
 from veil.chat.turn import BackgroundContext
 
 """B1 2.2: Peter's one-off requests, grants and the existing pending-decisions card."""
@@ -6,7 +13,7 @@ import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.autonomy.autonomy import AutonomyController
 from veil.core.agent_types import BudgetExceeded, RequestNotSent
@@ -239,19 +246,74 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
     def test_zero_cost_request_does_not_consume_a_money_grant(self):
         from dataclasses import replace
 
-        cfg = replace(self.cfg, provider={**self.cfg.provider, 'input_cny_per_million': Decimal(0),
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'billing': 'subscription', 'input_cny_per_million': Decimal(0),
                                           'output_cny_per_million': Decimal(0), 'cached_input_cny_per_million': Decimal(0)})
         approvals = self.chat.pending_approvals
         messages = [{'role': 'user', 'content': 'hello'}]
         for activity in ('chat', 'glance'):
             approved = self._approved_budget(activity)
+            paid_hold, paid_amount = self.budget.reserve(self.cfg, messages=messages)
+            self.assertGreater(paid_amount, 0)
             with approvals.grant_for_turn(self.budget, activity):
+                subscription_hold, amount = self.budget.reserve(cfg, messages=messages, hold=paid_hold)
+                self.assertEqual(amount, 0)
+                self.assertNotEqual(subscription_hold, paid_hold)
+                self.budget.mark_dispatched(subscription_hold)
+                self.budget.settle(subscription_hold, cfg, 100, 30, 0)
                 self.budget.request_model(cfg, self.model, messages, category=activity, accounting='fixture')
             self.assertEqual(approvals.next_budget_grant(activity)['id'], approved['id'])
         with self.chat.background_turn('fixture-free-wake'):
             self.budget.request_model(cfg, self.model, messages, category='autonomy', accounting='fixture')
         self.assertFalse(self.budget.wake_paid_dispatched(cfg.id, 'fixture-free-wake'))
         self.assertEqual(self.budget.totals(), (0, 0, 0))
+
+    @patch('veil.core.chatgpt_plan.connected', return_value=True)
+    def test_subscription_chat_autonomy_and_glance_preserve_cash_grants(self, _connected):
+        from veil.autonomy.glance import GlanceController
+
+        models = self.cfg.models
+        routes = subscription_routes(models)
+        glance = GlanceController(self.chat, self.hub, clock=Mock())
+        glance._observe = Mock(return_value=({'application': 'fixture'}, 'Fictional window.', None))
+        glance.should_yield = lambda: False
+        grants = {activity: self._approved_budget(activity) for activity in ('chat', 'autonomy', 'glance')}
+        for exhausted in (False, True):
+            cap = set_cash_limit(self.budget, self.cfg.id, exhausted, ('autonomy', 'glance'))
+            self.cfg.autonomy['daily_budget_cny'] = cap
+            before = self.budget.totals()
+            for kind, mid in routes.items():
+                with self.subTest(model=kind, exhausted=exhausted):
+                    for role in ('peter', 'autonomy', 'glance'):
+                        models.use(role, mid)
+                    calls_before = self.model.call_count
+                    self.assertEqual(self.chat.send('fixture hello'), 'ok')
+                    self.controller.run()
+                    self.assertNotIn(self.controller.rows[-1]['result'], ('失败', '搁置'))
+                    self.assertTrue(glance._budget_available()[1])
+                    glance.run()
+                    self.assertEqual(self.store.read(glance.last_path)[-1]['activity']['result'], '完成')
+                    self.assertEqual(self.model.call_count - calls_before, 3)
+                    self.assertEqual(self.budget.totals(), before)
+                    for activity, grant in grants.items():
+                        self.assertEqual(self.chat.pending_approvals.next_budget_grant(activity)['id'], grant['id'])
+        dispatches = [r for r in self.store.read('costs.jsonl') if r['type'] == 'dispatch']
+        self.assertEqual(len(dispatches), 18)
+        self.assertTrue(all('grant_claim' not in row for row in dispatches))
+
+    @patch('veil.core.chatgpt_plan.connected', return_value=True)
+    def test_subscription_tool_continuation_preserves_cash_grant(self, _connected):
+        self.cfg.tools = {'enabled': True, 'max_steps': 2}
+        chat = Chat(self.cfg, self.store, self.budget, self.model, output=lambda *_: None)
+        routes = subscription_routes(self.cfg.models)
+        for exhausted in (False, True):
+            set_cash_limit(self.budget, self.cfg.id, exhausted)
+            for kind, mid in routes.items():
+                with self.subTest(model=kind, exhausted=exhausted), unused_cash_grant(self, self.budget, 'chat'):
+                    self.cfg.models.use('peter', mid)
+                    lookup = _tool_message(('check', 'my_log', {'view': 'capabilities'}))
+                    self.model.side_effect = [(lookup, 100, 10, 0), (_text_message('Done.'), 100, 12, 0)]
+                    self.assertEqual(chat.send('Check your tools.'), 'Done.')
+                    self.assertEqual([(t['tool'], t['state']) for t in chat.turn.tool_summaries], [('my_log', '成功')])
 
     def test_late_connection_refusal_returns_only_an_unused_grant(self):
         from concurrent.futures import Future

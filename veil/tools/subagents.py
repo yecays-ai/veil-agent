@@ -31,7 +31,7 @@ from veil.core.facts import (
     minimum_output_tokens,
     request_byte_size,
 )
-from veil.core.model_routing import settle_model_call
+from veil.core.model_routing import dispatch_route
 from veil.core.model_settings import SettingsError
 from veil.tools.host_execution import truncate_utf8_middle
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path, windows_path
@@ -362,12 +362,14 @@ class Subagents(JobRecords):
                         budget.release_not_sent(reservation)
                         return 'stopped', '', 'Stopped.'
                     budget.mark_dispatched(reservation)
-                response, _ = settle_model_call(
+                response, _, error = dispatch_route(
                     budget, deps['model'], messages, request_cfg, 'delegate', reservation,
                     router=router, route_id=route, source='delegate', stopped=stopped,
                     input_bytes=request_byte_size(messages, step_tools, provider=step_cfg.provider), accounting='subagent',
-                    unknown_accounting='subagent-usage-unknown', request_timeout=MODEL_REQUEST_TIMEOUT,
+                    already_dispatched=True, request_timeout=MODEL_REQUEST_TIMEOUT,
                     tools=step_tools, message_output=True, detail=True, max_tokens=tokens)
+                if error:
+                    raise error[0]
             except RequestNotSent as exc:
                 return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request not sent: ' + str(exc)[:240])
             except Exception as exc:

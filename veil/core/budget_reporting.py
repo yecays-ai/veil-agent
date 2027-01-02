@@ -29,22 +29,18 @@ def cache_display(run, stamp):
     return res + (f'；另有 {unknown} 次请求未报告缓存用量、无效或无法核实' if unknown else '') + '。不含无缓存计量的向量与语音请求。'
 
 
-def _ledger_route(row):
-    return row.get('route_key') or row.get('provider_key')
-
-
 def today_model_costs(run, stamp, *, by_route=False):
     totals = {}
     for k, row in run.report_rows(stamp[:10]):
         settled = run.settles.get(k)
         if settled is not None and row['period'][:10] != stamp[:10]:
             continue
-        if row.get('accounting') == 'bubble-translation' or (settled is None and not by_route):
+        if settled is None and not by_route:
             continue
         if ((settled or {}).get('accounting') or row.get('accounting')) in NOT_SENT_ACCOUNTINGS:
             continue
         model = row.get('model', '?')
-        key = (_ledger_route(row), model) if by_route else model
+        key = (row.get('route_key'), model) if by_route else model
         spent, calls, pending = totals.get(key, (Decimal(0), 0, Decimal(0)))
         if settled is None:
             totals[key] = spent, calls, pending + Decimal(row['amount'])
@@ -58,7 +54,7 @@ def model_display(run, stamp):
     return '今天按模型：' + '；'.join(f'{m} ¥{a:.4f}（{c} 次）' for m, (a, c, _) in sorted(totals.items())) if totals else ''
 
 
-def breakdown(run, stamp, days=30):
+def breakdown(run, stamp, days=30, *, category_spend=None):
     try:
         today_date = datetime.fromisoformat(stamp).date()
     except ValueError:
@@ -67,10 +63,8 @@ def breakdown(run, stamp, days=30):
     try:
         buckets = {}
         for key, ev in run.report_rows(cutoff):
-            if ev.get('accounting') == 'bubble-translation':
-                continue
             date, settled = str(ev.get('period') or '')[:10], run.settles.get(key)
-            route = str(_ledger_route(ev) or '')
+            route = str(ev.get('route_key') or '')
             route = route if re.fullmatch(r'[a-f0-9]{64}', route) else ''
             bkey = (date or stamp[:10], str(ev.get('category') or 'chat'), str(ev.get('model') or '未知'), route)
             if (b := buckets.get(bkey)) is None:
@@ -81,11 +75,17 @@ def breakdown(run, stamp, days=30):
                     'cache_reported_input_tokens': 0, 'cache_reported_calls': 0, 'cache_unknown_calls': 0,
                     'estimated_calls': 0, 'estimated_tokens': 0,
                 }
+            amount = Decimal((ev if settled is None else settled)['amount'])
+            # Count only the primary category. Outstanding holds carry across days.
+            if category_spend is not None and (settled is None or date == stamp[:10]):
+                category = b['category']
+                paid, held = category_spend.get(category, (Decimal(0), Decimal(0)))
+                category_spend[category] = (paid, held + amount) if settled is None else (paid + amount, held)
             if settled is None:
                 b['pending_calls'] += 1
-                b['pending_cny'] += Decimal(ev['amount'])
+                b['pending_cny'] += amount
                 continue
-            b['spent_cny'] += Decimal(settled['amount'])
+            b['spent_cny'] += amount
             if (settled.get('accounting') or ev.get('accounting') or '') in NOT_SENT_ACCOUNTINGS:
                 continue
             b['calls'] += 1

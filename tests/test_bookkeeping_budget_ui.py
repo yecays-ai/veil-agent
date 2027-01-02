@@ -37,7 +37,7 @@ class BookkeepingBudgetUiTest(TestCase):
         ):
             fixture.store.append('costs.jsonl', {'type': 'reserve', 'id': n, 'category': cat,
                 'amount': '2', 'character': fixture.cfg.id, 'model': model, 'period': budget.clock(),
-                'provider_key': n * 64})
+                'route_key': n * 64})
             fixture.store.append('costs.jsonl', {'type': 'settle', 'id': n, 'amount': amount,
                 'prompt_tokens': 1000, 'completion_tokens': 50, 'cached_tokens': 600 if reported else 0,
                 'cache_reported': reported})

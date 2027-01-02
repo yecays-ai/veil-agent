@@ -67,7 +67,7 @@ class CacheUsage:
     modality_tokens: dict | None = None
 
 
-def _usage_path(value, path):
+def response_field(value, path):
     for part in path.split('.'):
         value = value.get(part) if isinstance(value, dict) else getattr(value, part, None)
         if value is None:
@@ -88,19 +88,19 @@ def parse_cache_usage(usage, prompt_tokens, response=None):
     )
     found, invalid = [], []
     for field, source, path in fields:
-        raw = _usage_path(source, path)
+        raw = response_field(source, path)
         if raw is None:
             continue
         if type(raw) is not int or raw < 0 or type(prompt_tokens) is not int or raw > prompt_tokens:
             invalid.append(field)
         else:
             found.append((field, raw))
-    reasoning = _usage_path(usage, 'completion_tokens_details.reasoning_tokens')
+    reasoning = response_field(usage, 'completion_tokens_details.reasoning_tokens')
     if reasoning is None:
-        reasoning = _usage_path(usage, 'output_tokens_details.reasoning_tokens')
+        reasoning = response_field(usage, 'output_tokens_details.reasoning_tokens')
     if reasoning is None:
-        reasoning = _usage_path(usage, 'thoughtsTokenCount') or _usage_path(response, 'usageMetadata.thoughtsTokenCount')
-    creation = _usage_path(usage, 'cache_creation_input_tokens')
+        reasoning = response_field(usage, 'thoughtsTokenCount') or response_field(response, 'usageMetadata.thoughtsTokenCount')
+    creation = response_field(usage, 'cache_creation_input_tokens')
     details = (reasoning if type(reasoning) is int and reasoning >= 0 else None,
                creation if type(creation) is int and creation >= 0 else None)
     if invalid:

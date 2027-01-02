@@ -246,6 +246,23 @@ if (require.main === module) {
     return { f, sent };
   }
   const change = (f, n, value) => f.act(n, "onChange", { target: { value } });
+  test("switching an existing model to subscription removes all old prices", async () => {
+    const view = base();
+    const prices = { cny_per_call: "1", input_cny_per_million: "2", cached_input_cny_per_million: "1", output_cny_per_million: "3" };
+    Object.assign(view.models[0], prices, { billing: "tokens", provider_output_tokens: 8192 });
+    let saved;
+    const f = fixture("UnifiedSettingsView", async (path, body) => {
+      if (body) saved = body.models[0];
+      return { models: view };
+    });
+    await f.settle();
+    await f.act(f.find(n => n.props["aria-label"] === "编辑模型"));
+    await change(f, f.find(n => n.type === "select" && n.props.value === "tokens"), "subscription");
+    await f.act(f.find(n => n.type === "form"), "onSubmit", { preventDefault() {} });
+    assert.equal(saved.billing, "subscription");
+    assert.equal(saved.provider_output_tokens, 8192);
+    for (const key of Object.keys(prices)) assert.ok(!(key in saved));
+  });
   test("Dream selection and effort are independent until following chat again", async () => {
     const { f, sent } = await setup();
     await f.act(f.button("场景分配"));

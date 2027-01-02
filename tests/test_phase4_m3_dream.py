@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from tests.chat_fixture import set_cash_limit, subscription_routes, unused_cash_grant
 from veil.brain.cognitive_consolidation import COST_CATEGORY
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -70,14 +71,7 @@ class ToolFirstDreamTests(unittest.TestCase):
             path = root / 'data' / 'probe' / 'models.json'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(models_json), encoding='utf-8')
-            cfg = Character(
-                'probe', 'Probe', persona, 20, 4096, provider, 'fake',
-                {'mode': 'native', 'events': {'enabled': True}},
-                {'enabled': True, 'max_steps': 12},
-                profile={'learned': True, 'file': 'learned-context.json'},
-                models=ModelSettings(root, 'probe', {'fake': provider}, 'fake'),
-            )
-            memory.cfg = cfg
+            cfg.models = ModelSettings(root, 'probe', {'fake': provider}, 'fake')
         native = NativeMemoryTools(memory, 8192)
         tools = ToolDirectory([
             ToolBinding(lambda: native.tools, lambda n, a, ap, st, _o: native.invoke(n, a, ap, should_stop=st), native.preview_summary),
@@ -450,6 +444,34 @@ class ToolFirstDreamTests(unittest.TestCase):
         self.assertEqual(cons.status()['effective']['pending_memories'], 0)
         spent, _ = budget.category_totals('probe', category=COST_CATEGORY)
         self.assertGreater(spent, Decimal('0'))
+
+    @patch('veil.core.chatgpt_plan.connected', return_value=True)
+    def test_subscription_dream_reads_and_finishes_without_using_grant(self, _connected):
+        for kind in ('builtin', 'gift', 'plan'):
+            for exhausted in (False, True):
+                with self.subTest(kind=kind, exhausted=exhausted):
+                    calls = []
+
+                    def model(messages, **kwargs):
+                        calls.append(messages)
+                        if len(calls) == 1:
+                            memory_id = json.loads(messages[-1]['content'])['new_memories'][0]['memory_id']
+                            return _tool_msg([('read', 'read_memory', {'memory_id': memory_id})]), 100, 10, 0, 'tool_calls'
+                        self.assertEqual(messages[-1]['role'], 'tool')
+                        self.assertIn('oat latte', messages[-1]['content'])
+                        return _text_msg('Reviewed the cafe visit.'), 100, 20, 0, 'stop'
+
+                    _, _, budget, _, native, chat = self._build_env(model, models_json={})
+                    routes = subscription_routes(chat.cfg.models)
+                    if kind != 'builtin':
+                        chat.cfg.models.use('dream', routes[kind])
+                    self.assertEqual(native.invoke('hold', {'title': 'Cafe visit', 'content': 'Had oat latte.'})[1], '成功')
+                    set_cash_limit(budget, 'probe', exhausted)
+                    with unused_cash_grant(self, budget, 'dream'):
+                        result = chat.consolidation.run_once(trigger='manual')
+                    self.assertTrue(result['ok'], result)
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(chat.consolidation.status()['effective']['pending_memories'], 0)
 
     def test_monthly_budget_rechecked_before_tool_continuation(self):
         calls = []

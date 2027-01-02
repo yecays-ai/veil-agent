@@ -12,7 +12,13 @@ from urllib.request import Request, urlopen
 
 import httpx
 
-from tests.chat_fixture import write_character
+from tests.chat_fixture import (
+    completion_json,
+    set_cash_limit,
+    subscription_routes,
+    unused_cash_grant,
+    write_character,
+)
 from veil.core.budget import Budget
 from veil.core.model_client import SubscriptionLimit, make_model
 from veil.core.model_settings import PLAN_PROTOCOL, PLAN_URL
@@ -37,10 +43,9 @@ class BubbleTranslationTests(TestCase):
 
     def respond(self, req):
         self.requests.append(json.loads(req.content))
-        return httpx.Response(self.status, json={'id': 'fixture', 'object': 'chat.completion', 'created': 0,
-            'model': self.requests[-1]['model'], 'choices': [{'index': 0, 'finish_reason': self.finish,
-                'message': {'role': 'assistant', 'content': self.output}}],
-            'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120}})
+        body = completion_json(self.requests[-1]['model'], self.output)
+        body['choices'][0]['finish_reason'] = self.finish
+        return httpx.Response(self.status, json=body)
 
     def translate(self, text):
         return translate_bubble(text, self.chat)
@@ -166,6 +171,19 @@ class BubbleTranslationTests(TestCase):
             self.assertEqual(self.translate('Second bubble.')[0], 429)
         self.assertEqual(self.requests, [])
         self.assertEqual({Decimal(r['amount']) for r in self.budget.store.read('costs.jsonl') if 'amount' in r}, {Decimal(0)})
+
+    @patch('veil.core.chatgpt_plan.connected', return_value=True)
+    def test_all_subscription_translation_routes_preserve_cash_grants(self, _connected):
+        routes = subscription_routes(self.cfg.models)
+        with patch('veil.core.chatgpt_plan.access_token', return_value='fixture'), \
+             patch('veil.core.model_client._call_responses', return_value=(self.output, 100, 20, 0, 'stop')):
+            for exhausted in (False, True):
+                set_cash_limit(self.budget, self.cfg.id, exhausted)
+                for kind, mid in routes.items():
+                    with self.subTest(kind=kind, exhausted=exhausted), unused_cash_grant(self, self.budget, 'translation'):
+                        self.cfg.models.use('translation', mid)
+                        result = self.translate(f'Good morning, {kind} {exhausted}.')
+                        self.assertEqual(result, (200, {'translation': self.output}))
 
     def test_unverified_ledger_blocks_fresh_translation(self):
         from veil.system.ledger_recovery import mark_unverified

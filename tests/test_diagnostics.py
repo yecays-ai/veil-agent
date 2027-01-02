@@ -450,12 +450,13 @@ class ReviewFixTests(Base):
         write_rows(self.root / self.role / 'context-log.jsonl', [
             {'time': iso(29), 'request_id': 'req-A', 'kind': 'chat', 'sent': True}])
         write_rows(self.root / 'costs.jsonl', [
-            {'id': 'req-A', 'type': 'reserve', 'character': self.role, 'amount': 0.04},
+            {'id': 'req-A', 'type': 'reserve', 'character': self.role, 'amount': 0.04, 'category': 'chat', 'model': 'fixture'},
             {'id': 'req-A', 'type': 'dispatch'}, {'id': 'req-A', 'type': 'settle', 'amount': 0.02},
             {'id': 'req-B', 'type': 'reserve', 'character': 'other', 'amount': 0.03},
             {'id': 'req-B', 'type': 'settle', 'amount': 0.03}])
         chain = diagnostics.trace(self.root, self.role, request_id='req-A')
         self.assertEqual([row['amount'] for row in chain['costs']], [0.04, None, 0.02])
+        self.assertEqual([(row['category'], row['model']) for row in chain['costs']], [('chat', 'fixture')] * 3)
         self.assertEqual(chain['context'][0]['kind'], 'chat')
         self.assertEqual(chain['request_ids'], ['req-A'])
         self.assertEqual(len(chain['messages']), 1)

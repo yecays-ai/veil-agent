@@ -14,11 +14,9 @@ import {
   type BuiltinModelDraft,
   type FetchedModel,
   modelDraft,
-  ProtocolOptions,
+  ModelOptions,
   maxInputField,
-  tokenPriceFields,
-  customModelConfig,
-  builtinModelConfig,
+  modelConfig,
 } from "./ModelConfigurationFields";
 
 type SettingsEndpoint = {
@@ -42,7 +40,7 @@ export type SettingsView = {
   use: Record<string, string>;
   authorized_models: string[];
   request_options: Record<string, Record<string, unknown>>;
-  builtin_overrides?: Record<string, unknown>;
+  builtin_overrides?: Record<string, Partial<Model>>;
   limits?: Record<string, string>;
 };
 
@@ -102,7 +100,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
   const setModelForm = (draft: ModelDraft) => setForm({ kind: "custom", draft });
   const setBuiltinForm = (draft: BuiltinModelDraft) => setForm({ kind: "builtin", draft });
 
-  const catalog = (endpoints: Partial<SettingsEndpoint>[], models: Model[]) => onSave({ endpoints, models });
+  const catalog = (endpoints: Partial<SettingsEndpoint>[], models: Partial<Model>[]) => onSave({ endpoints, models });
   const models = view.models || [];
   const custom = models.filter((m) => !m.builtin);
   const endpoint = view.endpoints.find((e) => e.id === selected);
@@ -111,8 +109,8 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
     ? models.filter((m) => m.builtin)
     : custom.filter((m) => m.endpoint === endpoint?.id);
 
-  function selectProvider(id: string) {
-    onStateChange((prev) => ({ ...prev, selected: id, form: null, fetched: [] }));
+  function closeForm(id?: string) {
+    onStateChange((prev) => ({ ...prev, selected: id ?? prev.selected, form: null, fetched: [] }));
   }
 
   function editModel(m: Model) {
@@ -146,9 +144,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
     const endpoints = endpointForm.id
       ? view.endpoints.map((p) => (p.id === endpointForm.id ? { ...p, ...item } : p))
       : [...view.endpoints, item];
-    if (await catalog(endpoints, custom)) {
-      onStateChange((prev) => ({ ...prev, form: null, fetched: [] }));
-    }
+    if (await catalog(endpoints, custom)) closeForm();
   }
 
   const fetchModels = (endpointId: string) =>
@@ -164,31 +160,28 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
   async function removeEndpoint(p: SettingsEndpoint) {
     if (!window.confirm(`删除「${p.name}」及其模型？`)) return;
     if (await catalog(view.endpoints.filter((e) => e.id !== p.id), custom.filter((m) => m.endpoint !== p.id))) {
-      onStateChange((prev) => ({ ...prev, selected: "", fetched: [] }));
+      closeForm("");
     }
   }
 
   async function saveModel(e: FormEvent) {
     e.preventDefault();
-    if (!modelForm) return;
-    const next = customModelConfig(modelForm, custom.find((m) => m.id === modelForm.id), fetched);
-    const nextModels = modelForm.id ? custom.map((m) => (m.id === modelForm.id ? next : m)) : [...custom, next];
-    if (await catalog(view.endpoints, nextModels)) {
-      onStateChange((prev) => ({ ...prev, form: null, fetched: [] }));
+    const draft = builtinForm || modelForm;
+    if (!draft) return;
+    const original = models.find((m) => m.id === draft.id);
+    if (builtinForm) {
+      const { endpoint_name: name, key } = builtinForm;
+      const next = modelConfig(builtinForm, original, fetched, view.builtin_overrides?.[name]);
+      const saved = await onSave({
+        builtin_overrides: { ...view.builtin_overrides, [name]: next },
+        ...(key ? { builtin_keys: { [name]: key } } : {}),
+      });
+      if (saved) setForm(null);
+    } else {
+      const next = modelConfig(draft, original, fetched);
+      const nextModels = draft.id ? custom.map((m) => (m.id === draft.id ? next : m)) : [...custom, next];
+      if (await catalog(view.endpoints, nextModels)) closeForm();
     }
-  }
-
-  async function saveBuiltin(e: FormEvent) {
-    e.preventDefault();
-    if (!builtinForm) return;
-    const original = view.models.find((m) => m.builtin && m.endpoint_name === builtinForm.endpoint_name);
-    const previous = view.builtin_overrides?.[builtinForm.endpoint_name] as Record<string, unknown> | undefined;
-    const next = builtinModelConfig(builtinForm, original, previous);
-    const changes = {
-      builtin_overrides: { ...view.builtin_overrides, [builtinForm.endpoint_name]: next },
-      ...(builtinForm.key ? { builtin_keys: { [builtinForm.endpoint_name]: builtinForm.key } } : {}),
-    };
-    if (await onSave(changes)) setForm(null);
   }
 
   async function resetBuiltin() {
@@ -216,7 +209,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
               active={selected === p.id && !endpointForm}
               title={p.name}
               subtitle={`${view.models.filter((m) => m.endpoint === p.id).length} 模型 · ${authStatus(p)}`}
-              onClick={() => selectProvider(p.id)}
+              onClick={() => closeForm(p.id)}
             />
           ))}
           {view.models.some((m) => m.builtin) && (
@@ -224,7 +217,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
               active={builtinView && !endpointForm}
               title="内置模型"
               subtitle={`${view.models.filter((m) => m.builtin).length} 模型`}
-              onClick={() => selectProvider("builtin")}
+              onClick={() => closeForm("builtin")}
             />
           )}
           <button
@@ -249,7 +242,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                 : modelForm?.id ? "编辑模型" : "添加模型"
             }
             busy={busy}
-            onSubmit={builtinForm ? saveBuiltin : endpointForm ? saveEndpoint : saveModel}
+            onSubmit={endpointForm ? saveEndpoint : saveModel}
             onClose={() => setForm(null)}
             extraActions={
               builtinForm && view.models.find((m) => m.builtin && m.endpoint_name === builtinForm.endpoint_name)?.overridden && (
@@ -268,8 +261,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                   {maxInputField(builtinForm, setBuiltinForm, false)}
                   {draftField("最大输出 tokens", builtinForm, setBuiltinForm, "max_output_tokens", { type: "number", min: "1" })}
                 </div>
-                {tokenPriceFields(builtinForm, setBuiltinForm, true)}
-                <ProtocolOptions value={builtinForm} onChange={setBuiltinForm} />
+                <ModelOptions value={builtinForm} onChange={setBuiltinForm} builtin />
               </>
             ) : endpointForm ? (
               <>
@@ -316,18 +308,7 @@ export function SettingsModelsTab({ view, busy, state, onStateChange, onSave, on
                 {draftField("模型 ID", modelForm, setModelForm, "model", { required: true })}
                 {draftField("显示名", modelForm, setModelForm, "label")}
                 {maxInputField(modelForm, setModelForm, true)}
-                {modelForm.protocol === "chatgpt_plan" ? (
-                  <p className="text-xs">使用 ChatGPT 订阅额度。可调整推理强度，无法指定输出上限。</p>
-                ) : (
-                  <>
-                    {selectField("计费", modelForm, setModelForm, "billing", [["tokens", "按 token"], ["call", "按次"], ["subscription", "订阅额度（零元/次）"]])}
-                    {modelForm.billing === "call"
-                      ? draftField("每次价格（元）", modelForm, setModelForm, "cny_per_call", { type: "number", min: "0", step: "any", required: true })
-                      : modelForm.billing === "tokens" ? tokenPriceFields(modelForm, setModelForm, false)
-                        : <p className="text-xs">仅用于已确认按额度、而不按请求扣费的线路。不会自动切换至付费模型。</p>}
-                    <ProtocolOptions value={modelForm} onChange={setModelForm} />
-                  </>
-                )}
+                <ModelOptions value={modelForm} onChange={setModelForm} />
               </>
             )}
           </CatalogForm>

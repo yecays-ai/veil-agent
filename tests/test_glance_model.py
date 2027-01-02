@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -5,27 +6,21 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
-from test_model_settings import RELAY, TOML, _capture_model_requests, _request_payload
-
+from tests.chat_fixture import RELAY, ModelCase
+from veil.autonomy.glance import GlanceController
 from veil.chat.turn import BackgroundContext
-from veil.core.model_client import make_model
-from veil.core.model_settings import FOLLOW_CHAT, SettingsError
-from veil.core.veil_agent import Budget, Chat, Store, TooLong, load_character
+from veil.core.model_settings import (
+    FOLLOW_CHAT,
+    PLAN_PROTOCOL,
+    TOKEN_PRICES,
+    SettingsError,
+)
+from veil.core.veil_agent import Budget, Store, TooLong
 
 
-class GlanceModelTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(TOML, encoding='utf-8')
-        (self.root / '.env').write_text('FAKE_KEY=fake\n', encoding='utf-8')
-
+class GlanceModelTests(ModelCase):
     def add_models(self, labels):
-        cfg = load_character(self.root, 'test')
+        cfg = self.load()
         view = cfg.models.save(RELAY)
         endpoint = {k: v for k, v in view['endpoints'][0].items() if k in ('id', 'name', 'base_url')}
         models = [{'endpoint': endpoint['id'], 'model': f'[x]{label}', 'label': label, 'thinking': True,
@@ -34,16 +29,25 @@ class GlanceModelTests(unittest.TestCase):
         view = cfg.models.save({**RELAY, 'endpoints': [endpoint], 'models': models})
         return cfg, {m['label']: m['id'] for m in view['models'] if not m['builtin']}
 
-    def test_glance_follows_chat_when_no_grok_is_configured(self):
+    def test_glance_without_catalog_only_exempts_explicit_subscription(self):
+        from dataclasses import replace
+
+        hub = self.hub()
+        chat = hub.chat
+        cfg = replace(chat.cfg, models=None)
+        glance = GlanceController(chat, hub, clock=Mock())
+        chat.budget.glance_daily = Decimal(0)
+        zero = dict.fromkeys(TOKEN_PRICES, Decimal(0))
+        for route, expected in ((zero, False), ({'billing': 'subscription'}, True), ({'protocol': PLAN_PROTOCOL}, True)):
+            chat.cfg = replace(cfg, provider={**cfg.provider, **route})
+            glance.invalidate_budget_cache()
+            self.assertEqual(glance._budget_available()[1], expected)
+
+    def test_glance_follows_chat_until_explicit_choice(self):
         cfg, ids = self.add_models(['Sonnet'])
         self.assertEqual(cfg.models.public()['use']['glance'], FOLLOW_CHAT)
-        self.assertEqual(cfg.models.chosen('glance')[0], cfg.models.chosen('peter')[0])
-
-    def test_glance_keeps_existing_grok_default_until_explicit_choice(self):
-        cfg, ids = self.add_models(['Sonnet', 'grok-4.6'])
         chat_before = cfg.models.chosen('peter')[0]
-        self.assertEqual(cfg.models.public()['use']['glance'], ids['grok-4.6'])
-        self.assertEqual(cfg.models.chosen('glance')[0], ids['grok-4.6'])
+        self.assertEqual(cfg.models.chosen('glance')[0], chat_before)
         cfg.models.use('glance', ids['Sonnet'])
         self.assertEqual(cfg.models.chosen('glance')[0], ids['Sonnet'])
         cfg.models.use('glance', FOLLOW_CHAT)
@@ -52,40 +56,31 @@ class GlanceModelTests(unittest.TestCase):
         with self.assertRaises(SettingsError):
             cfg.models.use('peter', FOLLOW_CHAT)
         # Survives a restart.
-        again = load_character(self.root, 'test')
+        again = self.load()
         self.assertEqual(again.models.public()['use']['glance'], FOLLOW_CHAT)
 
     def test_glance_request_uses_its_own_model_and_chat_is_restored(self):
-        cfg, ids = self.add_models(['Sonnet', 'grok-4.6'])
-        cfg.models.use('glance', ids['grok-4.6'])
-        store = Store(self.root / 'data')
-        requests = []
-        with _capture_model_requests(requests):
-            clients, model = make_model(self.root, cfg)
-            self.addCleanup(clients.close)
-            chat = Chat(cfg, store, Budget(store), model)
-            chat.bg = BackgroundContext(glance_steps=4)
-            chat.send('look', autonomy=True)
-            chat.bg = None
-            chat.send('hello')
-        self.assertEqual([_request_payload(r)['model'] for r in requests], ['[x]grok-4.6', 'fake-model'])
+        cfg, ids = self.add_models(['Sonnet'])
+        cfg.models.use('glance', ids['Sonnet'])
+        chat, requests = self.capture(cfg)
+        chat.bg = BackgroundContext(glance_steps=4)
+        chat.send('look', autonomy=True)
+        chat.bg = None
+        chat.send('hello')
+        self.assertEqual([json.loads(r.content)['model'] for r in requests], ['[x]Sonnet', 'fake-model'])
         self.assertEqual(cfg.provider['model'], 'fake-model')
 
     def test_same_endpoint_switch_between_character_load_and_chat_start(self):
         cfg, ids = self.add_models(['first', 'second'])
         cfg.models.use('peter', ids['first'])
-        cfg = load_character(self.root, 'test')
+        cfg = self.load()
         cfg.models.use('peter', ids['second'])
-        store = Store(self.root / 'data')
-        requests = []
-        with _capture_model_requests(requests):
-            clients, model = make_model(self.root, cfg)
-            self.addCleanup(clients.close)
-            Chat(cfg, store, Budget(store), model).send('hello')
-        self.assertEqual(_request_payload(requests[0])['model'], '[x]second')
+        chat, requests = self.capture(cfg)
+        chat.send('hello')
+        self.assertEqual(json.loads(requests[0].content)['model'], '[x]second')
 
     def test_autonomy_follows_chat_until_explicitly_selected(self):
-        cfg = load_character(self.root, 'test')
+        cfg = self.load()
         self.assertEqual(cfg.models.public()['use']['autonomy'], FOLLOW_CHAT)
         self.assertFalse(cfg.models.public()['use_explicit']['autonomy'])
         cfg.models.use('peter', 'builtin:other')
@@ -97,39 +92,23 @@ class GlanceModelTests(unittest.TestCase):
         self.assertFalse(cfg.models.public()['use_explicit']['autonomy'])
         self.assertEqual(cfg.models.public()['use']['autonomy'], FOLLOW_CHAT)
         self.assertEqual(cfg.models.chosen('autonomy')[0], cfg.models.chosen('peter')[0])
-        again = load_character(self.root, 'test')
+        again = self.load()
         self.assertEqual(again.models.public()['use']['autonomy'], FOLLOW_CHAT)
         self.assertFalse(again.models.public()['use_explicit']['autonomy'])
 
     def test_autonomy_uses_its_api_model_and_restores_chat(self):
         (self.root / '.env').write_text('FAKE_KEY=fake\nOTHER_KEY=other\n', encoding='utf-8')
-        cfg = load_character(self.root, 'test')
-        store = Store(self.root / 'data')
-        requests = []
-        with _capture_model_requests(requests):
-            clients, model = make_model(self.root, cfg)
-            self.addCleanup(clients.close)
-            chat = Chat(cfg, store, Budget(store), model)
-            cfg.models.use('peter', 'builtin:other')
-            cfg.models.use('autonomy', 'builtin:fake')
-            cfg.autonomy['max_input_tokens'] = 10000
-            with self.assertRaises(TooLong):
-                chat.send('x' * 16000, autonomy=True)
-            chat.send('wake', autonomy=True)
-            chat.send('hi')
-        self.assertEqual([_request_payload(r)['model'] for r in requests], ['fake-model', 'other-model'])
+        cfg = self.load()
+        chat, requests = self.capture(cfg)
+        cfg.models.use('peter', 'builtin:other')
+        cfg.models.use('autonomy', 'builtin:fake')
+        cfg.autonomy['max_input_tokens'] = 10000
+        with self.assertRaises(TooLong):
+            chat.send('x' * 16000, autonomy=True)
+        chat.send('wake', autonomy=True)
+        chat.send('hi')
+        self.assertEqual([json.loads(r.content)['model'] for r in requests], ['fake-model', 'other-model'])
         self.assertEqual(cfg.provider['model'], 'other-model')
-
-    def test_builtin_grok_does_not_override_explicit_follow_chat(self):
-        toml = TOML + '[providers.grok]\nmodel = "grok-4.6"\nbase_url = "https://g.invalid/v1"\n' \
-            'api_key_env = "FAKE_KEY"\nmax_input_tokens = 6000\ninput_cny_per_million = "1"\n' \
-            'cached_input_cny_per_million = "1"\noutput_cny_per_million = "1"\n'
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(toml, encoding='utf-8')
-        cfg = load_character(self.root, 'test')
-        self.assertEqual(cfg.models.chosen('glance')[0], 'builtin:grok')
-        cfg.models.use('glance', FOLLOW_CHAT)
-        self.assertEqual(cfg.models.public()['use']['glance'], FOLLOW_CHAT)
-        self.assertEqual(cfg.models.chosen('glance')[0], cfg.models.chosen('peter')[0])
 
 
 class StaleGlanceReservationTests(unittest.TestCase):
