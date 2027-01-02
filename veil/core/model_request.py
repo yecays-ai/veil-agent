@@ -31,20 +31,16 @@ def required_modalities(messages, *, include_historical_images=False):
             kind = p.get('type')
             if kind == 'image_url' and (include_historical_images or not p.get('historical')):
                 mods.add('image')
-            elif kind == 'input_audio':
-                mods.add('audio')
-            elif kind == 'file':
-                mods.add('pdf')
+            elif kind in ('input_audio', 'file'):
+                mods.add('audio' if kind == 'input_audio' else 'pdf')
             elif kind in ('video', 'video_url', 'media'):
                 mods.add('video')
             elif kind == 'media_reference' and not p.get('historical'):
                 mime = str(p.get('mime') or '')
-                if mime.startswith('audio/'):
-                    mods.add('audio')
+                if mime.startswith(('audio/', 'video/')):
+                    mods.add(mime.partition('/')[0])
                 elif mime == 'application/pdf':
                     mods.add('pdf')
-                elif mime.startswith('video/'):
-                    mods.add('video')
     return mods
 
 
@@ -58,10 +54,6 @@ def is_image_input_rejection(exc):
         status in (400, 413, 415, 422) or any(
             t in detail for t in ('not support', 'unsupported', 'does not support', 'invalid type',
                                   'not allowed', 'unrecognized', 'unknown content', 'not implemented')))
-
-
-def planning_output(cfg, role, *, tool_turn):
-    return replace(cfg, max_output_tokens=minimum_output_tokens(cfg.provider)) if request_output_capacity(cfg, role, tool_turn)[0] else cfg
 
 
 def remaining_wake_budget(chat):
@@ -99,20 +91,21 @@ def prepare_request(cfg, budget, role, history, tools, *, is_default, budget_pre
             if m in needed and m not in allowed:
                 return f'{m}_unsupported', None
     media = dict(protocol=proto, images='image' in allowed, audio='audio' in allowed, files='pdf' in allowed, video=allow_video)
+    unsupported = 'pdf_unsupported' if 'pdf' in needed else 'video_unsupported'
     projected = project_media(history, **media)
     if projected is None:
-        return 'pdf_unsupported' if 'pdf' in needed else 'video_unsupported', None
-    tokens = precomputed_tokens if projected is history else None
+        return unsupported, None
+    tokens = precomputed_tokens
+    if projected is not history or tokens is None:
+        tokens = budget.input_tokens(cfg, projected, tools)
     history = projected
-    if tokens is None:
-        tokens = budget.input_tokens(cfg, history, tools)
     if tokens > cfg.provider['max_input_tokens']:
         return 'context_too_long', None
     outbound = history
     if media_dir is not None:
         outbound = project_media(history, **media, media_dir=media_dir, transcribe=transcribe)
         if outbound is None:
-            return 'pdf_unsupported' if 'pdf' in needed else 'video_unsupported', None
+            return unsupported, None
     outbound, voice_listens = outbound_voice_receipts(outbound)
     if outbound != history:
         # Inline media loses its stored token/size metadata when projected for a provider.

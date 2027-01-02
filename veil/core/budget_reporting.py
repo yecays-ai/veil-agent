@@ -54,7 +54,7 @@ def model_display(run, stamp):
     return '今天按模型：' + '；'.join(f'{m} ¥{a:.4f}（{c} 次）' for m, (a, c, _) in sorted(totals.items())) if totals else ''
 
 
-def breakdown(run, stamp, days=30):
+def breakdown(run, stamp, days=30, *, category_spend=None):
     try:
         today_date = datetime.fromisoformat(stamp).date()
     except ValueError:
@@ -75,11 +75,17 @@ def breakdown(run, stamp, days=30):
                     'cache_reported_input_tokens': 0, 'cache_reported_calls': 0, 'cache_unknown_calls': 0,
                     'estimated_calls': 0, 'estimated_tokens': 0,
                 }
+            amount = Decimal((ev if settled is None else settled)['amount'])
+            # Count only the primary category. Outstanding holds carry across days.
+            if category_spend is not None and (settled is None or date == stamp[:10]):
+                category = b['category']
+                paid, held = category_spend.get(category, (Decimal(0), Decimal(0)))
+                category_spend[category] = (paid, held + amount) if settled is None else (paid + amount, held)
             if settled is None:
                 b['pending_calls'] += 1
-                b['pending_cny'] += Decimal(ev['amount'])
+                b['pending_cny'] += amount
                 continue
-            b['spent_cny'] += Decimal(settled['amount'])
+            b['spent_cny'] += amount
             if (settled.get('accounting') or ev.get('accounting') or '') in NOT_SENT_ACCOUNTINGS:
                 continue
             b['calls'] += 1

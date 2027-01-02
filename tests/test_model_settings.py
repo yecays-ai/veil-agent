@@ -175,7 +175,7 @@ class ModelSettingsTests(unittest.TestCase):
             with self.assertRaises(SettingsError):
                 cfg.models.save({'endpoints': [{**endpoint, 'base_url': 'https://relay.invalid/v1'}], 'models': []})
 
-        self.assertIn('chatgpt_plan login', cfg.models.public()['migration_notice'])
+        self.assertFalse(cfg.models.public()['endpoints'][0]['key_set'])
         with self.assertRaisesRegex(SettingsError, '输出上限'):
             save_role_options(cfg.models, 'peter', {'max_tokens': 100})
         cfg.models.use('peter', 'builtin:fake')
@@ -719,7 +719,6 @@ output_cny_per_million = "2"
         cfg = load_character(self.root, 'test')
         self.assertEqual(cfg.provider['model'], 'claude-api-model')
         self.assertEqual(cfg.models.public()['use']['peter'], 'builtin:claude')
-        self.assertEqual(cfg.models.public()['migration_notice'], '')
 
     def test_custom_api_model_with_claude_in_its_name_is_kept(self):
         models = [{'id': 'mabcdef', 'endpoint': 'eabcdef', 'model': '[k]claude-sonnet-5.5',
@@ -755,14 +754,13 @@ output_cny_per_million = "2"
         cfg = load_character(self.root, 'test')
         self.assertTrue(cfg.provider.get('missing'))
         self.assertIsNone(cfg.models.public()['use']['peter'])
-        self.assertIn('还没有可用的聊天模型', cfg.models.public()['migration_notice'])
 
-    def test_saving_settings_keeps_a_missing_key_warning(self):
+    def test_saving_settings_keeps_missing_key_status(self):
         (self.root / '.env').write_text('UNRELATED=fake\n', encoding='utf-8')
         cfg = load_character(self.root, 'test')
         cfg.models.save({'endpoints': [], 'models': [],
                          'limits': {'daily_cny': '30', 'monthly_cny': '600'}})
-        self.assertIn('缺少 API Key', cfg.models.public()['migration_notice'])
+        self.assertFalse(next(m for m in cfg.models.public()['models'] if m['id'] == 'builtin:fake')['key_set'])
 
     def test_saving_first_endpoint_and_model_works_without_a_chat_model(self):
         from dataclasses import replace
@@ -777,7 +775,7 @@ output_cny_per_million = "2"
                   media_root=store.root / 'test' / 'media')
         model = Mock()
         hub.chat = Chat(cfg, store, Budget(store), model)
-        self.assertIn('还没有可用的聊天模型', cfg.models.public()['migration_notice'])
+        self.assertIsNone(cfg.models.public()['use']['peter'])
         self.assertFalse(memory_available(replace(cfg, memory={'enabled': True})))
         with self.assertRaises(UserError):
             hub.chat.send('fake')

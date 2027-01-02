@@ -1,6 +1,14 @@
 import { draftField, selectField } from "./uiPrimitives";
 
-export type Model = {
+const tokenPrices = {
+  input_cny_per_million: "输入 / 百万",
+  cached_input_cny_per_million: "缓存 / 百万",
+  output_cny_per_million: "输出 / 百万",
+};
+type TokenPrices = Record<keyof typeof tokenPrices, string>;
+type Billing = "call" | "tokens" | "subscription";
+
+export type Model = Partial<TokenPrices> & {
   base_url?: string;
   max_output_tokens?: number;
   overridden?: boolean;
@@ -11,34 +19,28 @@ export type Model = {
   label: string;
   builtin: boolean;
   key_set: boolean;
-  billing?: "call" | "tokens" | "subscription";
+  billing?: Billing;
   thinking?: boolean | "enabled" | "disabled";
   protocol?: string;
   max_input_tokens?: number;
   provider_output_tokens?: number;
   reasoning_field?: string;
   cny_per_call?: string;
-  input_cny_per_million?: string;
-  cached_input_cny_per_million?: string;
-  output_cny_per_million?: string;
   [key: string]: unknown;
 };
 
-export type ModelDraft = {
+export type ModelDraft = TokenPrices & {
   id?: string;
   endpoint: string;
   model: string;
   label: string;
   thinking: boolean;
-  billing: "call" | "tokens" | "subscription";
+  billing: Billing;
   protocol: string;
   max_input_tokens: string;
   reasoning_field: string;
   wake_boundary: string;
   cny_per_call: string;
-  input_cny_per_million: string;
-  cached_input_cny_per_million: string;
-  output_cny_per_million: string;
 };
 
 export type BuiltinModelDraft = ModelDraft & {
@@ -73,9 +75,25 @@ export const modelDraft = (endpoint: string, m?: Model, auth?: "chatgpt_plan"): 
 
 type ChangeModelDraft<T extends ModelDraft> = (next: T) => void;
 
-export function ProtocolOptions<T extends ModelDraft>({ value, onChange }: { value: T; onChange: ChangeModelDraft<T> }) {
+export function ModelOptions<T extends ModelDraft>({ value, onChange, builtin = false }: {
+  value: T;
+  onChange: ChangeModelDraft<T>;
+  builtin?: boolean;
+}) {
+  if (value.protocol === "chatgpt_plan") {
+    return <p className="text-xs">使用 ChatGPT 订阅额度，不计本机人民币预算，不等于官方 API 免费，耗尽不会暗转按量付费。可调整推理强度，无法指定输出上限。</p>;
+  }
   return (
     <>
+      {selectField("计费", value, onChange, "billing", [
+        ["tokens", "按 token"],
+        ...(!builtin ? [["call", "按次"]] as [string, string][] : []),
+        ["subscription", "订阅·外部额度·赠金，不计人民币预算"],
+      ])}
+      {value.billing === "call"
+        ? draftField("每次价格（元）", value, onChange, "cny_per_call", { type: "number", min: "0", step: "any", required: true })
+        : value.billing === "tokens" ? tokenPriceFields(value, onChange, builtin)
+          : <p className="text-xs">使用外部订阅或赠金额度，不计入本机人民币预算（不等于官方 API 免费），耗尽不会暗转按量付费。</p>}
       <div className="grid grid-cols-2 gap-2">
         {selectField("协议", value, onChange, "protocol", [
           ["openai", "OpenAI 官方 Responses / 兼容接口"],
@@ -115,21 +133,11 @@ export function maxInputField<T extends ModelDraft>(value: T, onChange: ChangeMo
   });
 }
 
-export function tokenPriceFields<T extends ModelDraft>(
-  value: T,
-  onChange: ChangeModelDraft<T>,
-  requireCached: boolean,
-) {
+function tokenPriceFields<T extends ModelDraft>(value: T, onChange: ChangeModelDraft<T>, requireCached: boolean) {
   return (
     <div className="grid grid-cols-3 gap-2">
-      {(
-        [
-          ["input_cny_per_million", "输入 / 百万"],
-          ["cached_input_cny_per_million", "缓存 / 百万"],
-          ["output_cny_per_million", "输出 / 百万"],
-        ] as const
-      ).map(([key, label]) =>
-        draftField(label, value, onChange, key, {
+      {Object.entries(tokenPrices).map(([key, label]) =>
+        draftField(label, value, onChange, key as keyof TokenPrices, {
           type: "number",
           min: "0",
           step: "any",
@@ -140,93 +148,46 @@ export function tokenPriceFields<T extends ModelDraft>(
   );
 }
 
-function commonModelParameters(form: ModelDraft) {
-  return {
+export function modelConfig(
+  form: ModelDraft | BuiltinModelDraft,
+  original: Model | undefined,
+  fetched: FetchedModel[],
+  overrides?: Record<string, unknown>,
+) {
+  const builtin = "base_url" in form;
+  const model = builtin ? form.model : form.model.trim();
+  const same = original && original.model === model && (original.protocol || "openai") === form.protocol
+    && (builtin ? original.base_url === form.base_url : original.endpoint === form.endpoint);
+  const previous = builtin ? overrides : original;
+  const next: Partial<Model> = {
+    ...(same ? previous : {}),
+    model,
     protocol: form.protocol,
     reasoning_field: form.reasoning_field,
     max_input_tokens: Number(form.max_input_tokens),
+    billing: form.billing,
   };
-}
-
-export function BillingOptions<T extends ModelDraft>({ value, onChange, builtin = false }: {
-  value: T; onChange: ChangeModelDraft<T>; builtin?: boolean;
-}) {
-  return (
-    <>
-      {selectField("计费", value, onChange, "billing", [
-        ["tokens", "按 token"],
-        ...(!builtin ? [["call", "按次"]] as [string, string][] : []),
-        ["subscription", "订阅·外部额度·赠金，不计人民币预算"],
-      ])}
-      {value.billing === "call"
-        ? draftField("每次价格（元）", value, onChange, "cny_per_call", { type: "number", min: "0", step: "any", required: true })
-        : value.billing === "tokens" ? tokenPriceFields(value, onChange, builtin)
-          : <p className="text-xs">使用外部订阅或赠金额度，不计入本机人民币预算（不等于官方 API 免费），耗尽不会暗转按量付费。</p>}
-    </>
-  );
-}
-
-function applyCompatibility(next: Record<string, unknown>, form: ModelDraft) {
   if (form.wake_boundary) next.requires_user_wake = form.wake_boundary === "true";
   else delete next.requires_user_wake;
-}
-
-export function customModelConfig(modelForm: ModelDraft, previous: Model | undefined, fetched: FetchedModel[]): Model {
-  const trimmedModel = modelForm.model.trim();
-  const same =
-    previous &&
-    previous.endpoint === modelForm.endpoint &&
-    previous.model === trimmedModel &&
-    (previous.protocol || "openai") === modelForm.protocol;
-  const next = {
-    ...(same ? previous : {}),
-    ...(modelForm.id ? { id: modelForm.id } : {}),
-    endpoint: modelForm.endpoint,
-    model: trimmedModel,
-    label: modelForm.label.trim(),
-    thinking: modelForm.thinking,
-    billing: modelForm.billing,
-    ...commonModelParameters(modelForm),
-  } as Model;
-  if (modelForm.billing === "call") next.cny_per_call = modelForm.cny_per_call;
-  if (modelForm.billing === "tokens") {
-    next.input_cny_per_million = modelForm.input_cny_per_million;
-    next.cached_input_cny_per_million = modelForm.cached_input_cny_per_million || modelForm.input_cny_per_million;
-    next.output_cny_per_million = modelForm.output_cny_per_million;
+  if (form.billing === "call") next.cny_per_call = form.cny_per_call;
+  else delete next.cny_per_call;
+  for (const key of Object.keys(tokenPrices) as (keyof TokenPrices)[]) {
+    if (form.billing === "tokens") next[key] = form[key];
+    else delete next[key];
   }
-  applyCompatibility(next, modelForm);
-  const providerOutput =
-    fetched.find((item) => item.id === trimmedModel)?.max_output_tokens ??
-    (same ? previous?.provider_output_tokens : undefined);
-  if (providerOutput) next.provider_output_tokens = providerOutput;
+  if (builtin) {
+    if (form.max_output_tokens) next.max_output_tokens = Number(form.max_output_tokens);
+    else delete next.max_output_tokens;
+    next.base_url = form.base_url;
+    next.thinking = form.thinking ? "enabled" : "disabled";
+    return next;
+  }
+  if (form.billing === "tokens" && !form.cached_input_cny_per_million) {
+    next.cached_input_cny_per_million = form.input_cny_per_million;
+  }
+  const output = fetched.find((item) => item.id === model)?.max_output_tokens ?? next.provider_output_tokens;
+  if (output) next.provider_output_tokens = output;
   else delete next.provider_output_tokens;
-  return next;
-}
-
-export function builtinModelConfig(
-  builtinForm: BuiltinModelDraft,
-  original: Model | undefined,
-  previous: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  const same =
-    original &&
-    original.model === builtinForm.model &&
-    original.base_url === builtinForm.base_url &&
-    (original.protocol || "openai") === builtinForm.protocol;
-  const next: Record<string, unknown> = {
-    ...(same && previous ? previous : {}),
-    model: builtinForm.model,
-    base_url: builtinForm.base_url,
-    ...commonModelParameters(builtinForm),
-    ...(builtinForm.max_output_tokens ? { max_output_tokens: Number(builtinForm.max_output_tokens) } : {}),
-    thinking: builtinForm.thinking ? "enabled" : "disabled",
-    billing: builtinForm.billing,
-  };
-  for (const key of ["input_cny_per_million", "cached_input_cny_per_million", "output_cny_per_million"] as const) {
-    if (builtinForm.billing === "subscription") delete next[key];
-    else next[key] = builtinForm[key];
-  }
-  applyCompatibility(next, builtinForm);
-  if (!builtinForm.max_output_tokens) delete next.max_output_tokens;
-  return next;
+  if (form.id) next.id = form.id;
+  return { ...next, endpoint: form.endpoint, label: form.label.trim(), thinking: form.thinking };
 }
