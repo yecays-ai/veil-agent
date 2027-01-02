@@ -153,7 +153,7 @@ ENTRIES = (
     Entry('autonomy.glance.rules', 'autonomy', '瞄一眼的说明',
           '瞄一眼请求的 system 上下文', max_bytes=3000),
     Entry('autonomy.previous.frame', 'autonomy', '上一次自主活动的简短说明',
-          '醒来提示里', max_bytes=900, editable=False),
+          '醒来提示里', max_bytes=900, editable=False, placeholders=('started_at',)),
     Entry('autonomy.glance.note', 'autonomy', '瞄一眼的收尾要求',
           '瞄一眼请求的 system 上下文末尾', max_bytes=1500),
 

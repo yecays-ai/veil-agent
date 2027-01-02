@@ -105,12 +105,23 @@ export function LiveProfileView(props: LiveProfileProps & { member?: "user" | "c
   function save() {
     if (!edit) return;
     return task.run(async () => {
-      await changePage(
-        edit === "identity_reference"
-          ? { action: "save_identity_reference", description: draft }
-          : { action: `save_${edit}`, text: draft, previous_text: baseText },
-      );
-      setEdit(null);
+      try {
+        await changePage(
+          edit === "identity_reference"
+            ? { action: "save_identity_reference", description: draft }
+            : { action: `save_${edit}`, text: draft, previous_text: baseText },
+        );
+        setEdit(null);
+      } catch (e) {
+        if ((e as { status?: number }).status === 409 && edit !== "identity_reference") {
+          const latest = await api<PersonaPage>("/api/character-page").catch(() => null);
+          if (latest) {
+            setPage(latest);
+            setBaseText(latest[edit]?.text || "");
+          }
+        }
+        throw e;
+      }
     });
   }
 

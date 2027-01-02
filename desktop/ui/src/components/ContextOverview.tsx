@@ -58,7 +58,7 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
       if (!value) throw Error("当前上下文暂不可读");
       setData(value);
     });
-  const saveVoice = (body: { enabled?: boolean; text?: string }) =>
+  const saveVoice = (body: { enabled?: boolean; text?: string; previous_text?: string }) =>
     run(async () => {
       const result = await api<{ voice_style: Voice }>("/api/voice-style", body);
       setData((old) => old && { ...old, voice_style: result.voice_style });
@@ -193,7 +193,7 @@ export function ContextOverview({ read, readOnly }: { read: () => Promise<LiveCo
                 />
                 {!readOnly && draft !== null && (
                   <div className="flex gap-2">
-                    <MemoryButton type="button" disabled={busy} onClick={() => void saveVoice({ text: draft })}>保存</MemoryButton>
+                    <MemoryButton type="button" disabled={busy} onClick={() => void saveVoice({ text: draft, previous_text: voice.text ?? "" })}>保存</MemoryButton>
                     <MemoryButton type="button" disabled={busy} onClick={() => setDraft(null)}>取消</MemoryButton>
                   </div>
                 )}

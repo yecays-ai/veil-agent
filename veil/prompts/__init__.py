@@ -12,8 +12,7 @@ from .store import PromptStore
 DEFAULTS = Path(__file__).with_name('defaults')
 OVERRIDES = ROOT / 'persona' / 'instructions'
 
-_store = None  # Explicit global override (used by isolated unit tests).
-_default_store = None  # Process default bound by web_agent startup.
+_default_store = None  # Process default bound by web_agent / CLI startup.
 _fallback_store = None
 _active_store = ContextVar('veil_prompt_store', default=None)
 
@@ -32,8 +31,6 @@ def set_default_store(prompt_store):
 
 def store(chat=None):
     global _fallback_store
-    if _store is not None:
-        return _store
     if chat is not None and (bound := getattr(chat, 'prompts', None)) is not None:
         return bound
     if (active := _active_store.get()) is not None:

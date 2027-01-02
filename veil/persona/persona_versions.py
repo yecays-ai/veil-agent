@@ -35,6 +35,8 @@ def list_versions(persona_path):
 def snapshot(persona_path, now=None):
     """Save a versioned copy unless an identical copy exists. Never raises on I/O issues."""
     persona_path = Path(persona_path)
+    if not persona_path.exists():
+        return None
     try:
         data = persona_path.read_bytes()
         if not data.strip():
@@ -112,19 +114,20 @@ def write_page_file(path, text):
 def sync_persona(cfg, *, force=False):
     """Keep cfg.persona aligned with the authoritative persona file when it changes on disk."""
     raw_path = getattr(cfg, 'persona_path', None)
+    current = getattr(cfg, 'persona', None) or ''
     if not raw_path:
         if force:
             raise UserError('这个角色没有本机人设文件。')
-        return cfg.persona or ''
+        return current
     path = Path(raw_path)
     try:
         ident = file_identity(path.stat())
     except OSError as exc:
         if force:
             raise UserError(f'读不到人设：{exc}') from exc
-        return cfg.persona or ''
+        return current
     if not force and getattr(cfg, '_persona_file_id', None) == ident:
-        return cfg.persona or ''
+        return current
     try:
         text = path.read_text(encoding='utf-8-sig').strip()
     except OSError as exc:
@@ -262,13 +265,15 @@ def read_response_directive(chat, *, editing=False):
         return ''
 
 
-def _read_background(chat, path):
+def _read_background(chat, path, *, editing=False):
     try:
         return path.read_text(encoding='utf-8-sig') if path else ''
     except FileNotFoundError:
         return ''
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         _page_error(chat, 'read_background', path, exc)
+        if editing:
+            raise UserError('无法读取背景资料，原文已保留。请检查文件后重试。') from exc
         return ''
 
 
@@ -280,7 +285,7 @@ def _section_state(chat, section):
         return Path(chat.cfg.persona_path), sync_persona(chat.cfg)
     if section == 'background':
         path = Path(chat.cfg.background)
-        return path, _read_background(chat, path)
+        return path, _read_background(chat, path, editing=True)
     if not getattr(chat, 'user_persona', None):
         raise UserError(identity_text('这个角色没有配置关于你（{user_name} 的人设）。', getattr(chat, 'cfg', None)))
     return chat.user_persona.path, chat.user_persona.read()

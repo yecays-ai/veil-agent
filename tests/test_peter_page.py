@@ -25,7 +25,7 @@ class PeterPageTests(unittest.TestCase):
         (self.root / 'persona').mkdir()
         (self.root / 'persona' / 'lan.md').write_text('Lan is a designer.', encoding='utf-8')
         cfg = write_character(self.root, persona='Old persona',
-                              config='[profile]\nfile = "learned-context.json"\nlearned = true\nmax_bytes = 4000\n[user_persona]\nfile = "lan.md"\nmax_bytes = 4000\n')
+                              config='[profile]\nfile = "learned-context.json"\n[user_persona]\nfile = "lan.md"\n')
         store = Store(self.root / 'data')
         (self.root / 'data' / 'test').mkdir(parents=True, exist_ok=True)
         chat = Chat(cfg, store, Budget(store), Mock(return_value=('ok', 1, 1, 0)), output=lambda _: None)
@@ -259,8 +259,13 @@ class PeterPageTests(unittest.TestCase):
             page = persona_versions.peter_page(self.hub.chat)
             ver = page['persona']['versions'][0]['name']
             self.assertEqual(request(desktop, path, {'action': 'restore', 'section': 'persona', 'version': ver, 'previous_text': 'Old persona'}, key=phone_test.LOCAL_KEY)[0], 409)
-            # External disk edit to persona is reflected immediately on page load and next request.
+            # External disk edit to persona syncs chat.cfg, live chat, and Dream without visiting peter_page first.
             (self.root / 'persona' / 'test.md').write_text('EXTERNAL_DISK_EDIT', encoding='utf-8')
-            self.assertEqual(persona_versions.peter_page(self.hub.chat)['persona']['text'], 'EXTERNAL_DISK_EDIT')
             self.hub.chat.send('Check live persona')
             self.assertEqual(self.hub.chat.model.call_args.args[0][0]['content'], 'EXTERNAL_DISK_EDIT')
+            self.assertEqual(self.hub.chat.cfg.persona, 'EXTERNAL_DISK_EDIT')
+            self.assertEqual(persona_versions.peter_page(self.hub.chat)['persona']['text'], 'EXTERNAL_DISK_EDIT')
+            (self.root / 'persona' / 'test.md').write_text('DREAM_EXTERNAL_EDIT', encoding='utf-8')
+            dream_msgs = self.hub.chat.consolidation._build_messages(
+                {'last_success_at': '', 'counts': {}, 'new_memories': [], 'autonomy_items': []}, 8000, 0.4, [], self.hub.chat.cfg.provider)
+            self.assertEqual(dream_msgs[0]['content'], 'DREAM_EXTERNAL_EDIT')

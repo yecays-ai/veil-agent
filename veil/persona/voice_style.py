@@ -68,7 +68,7 @@ class VoiceStyle:
         except (OSError, UnicodeDecodeError):
             return ''
 
-    def save(self, text):
+    def save(self, text, *, previous_text=None):
         if self.path is None:
             raise UserError('这个角色没有本机人设文件，无法保存说话样例。')
         if not isinstance(text, str):
@@ -77,6 +77,8 @@ class VoiceStyle:
         if len(cleaned) > MAX_CHARS:
             raise UserError(f'说话样例太长（{len(cleaned)} 字），最多 {MAX_CHARS} 字；它每次请求都会带上。')
         from veil.persona import persona_versions
+        if previous_text is not None:
+            persona_versions._check_conflict(self.text(), {'previous_text': previous_text}, '说话样例', new_text=cleaned)
         persona_versions.write_page_file(self.path, cleaned)
         return self.status()
 

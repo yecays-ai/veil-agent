@@ -42,7 +42,8 @@ class SelectionTests(unittest.TestCase):
 
     def test_matches_real_keywords_and_body_text_without_false_substrings(self):
         for current, recent, expected in (
-            ("how's May doing?", '', [(2, 'keyword+text')]),
+            ("how's May doing?", '', [(2, 'keyword')]),
+            ('her wheatcakes are great', '', [(2, 'keyword+text')]),
             ('this game looks fun', '', [(3, 'keyword')]),
             ('the gamer tag is weird', '', []),
             ('Maybe later', '', []),
@@ -54,6 +55,7 @@ class SelectionTests(unittest.TestCase):
         ):
             with self.subTest(current=current, recent=recent):
                 self.assertEqual(self.pick(current, recent), expected)
+        self.assertEqual(select_background([{'index': 1, 'text': 'I may fix the roof.', 'keywords': []}], 'You may want to rest.', '')[0], [])
 
     def test_matching_passages_share_the_character_budget(self):
         library = '\n\n'.join(f'Paragraph {i} about pizza.' for i in range(6))

@@ -11,7 +11,6 @@ CONTEXT_LOG_KEEP = 500
 MARKER = re.compile(r'^\s*[\[【]\s*(?:常驻|core)\s*[\]】]\s*', re.I)
 KEYWORD_LINE = re.compile(r'^[ \t]*(?:关键词|关键字|keywords?)[ \t]*[:：][ \t]*(.*)$', re.I | re.M)
 LATIN_KEYWORD = re.compile(r"^[A-Za-z0-9À-ɏ\s'’.-]+$")
-_BODY_STOPWORDS = ENGLISH_STOPWORDS - {'may'}
 
 
 def normalize(text):
@@ -22,7 +21,7 @@ def _terms(text):
     """Reuse VEIL's jieba tokenizer + stopword lists instead of a parallel NLP stemmer."""
     return {
         tok for tok in tokenize(normalize(text), stopwords_enabled=True)
-        if tok not in _BODY_STOPWORDS and (len(tok) >= 3 if tok.isascii() else len(tok) >= 2)
+        if tok not in ENGLISH_STOPWORDS and (len(tok) >= 3 if tok.isascii() else len(tok) >= 2)
     }
 
 

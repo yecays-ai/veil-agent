@@ -849,7 +849,7 @@ def _identity_context(request, stable, profile, user_persona, voice_style):
     projection = profile.build_prompt() if profile else {}
     request.relationship = build_relationship_base(projection, request.cfg.profile) if profile else {}
     request.relationship_base_message = relationship_message(request.relationship)
-    request.add(request.head, ('identity.persona', sync_persona(request.cfg)),
+    request.add(request.head, ('identity.persona', request.cfg.persona),
                 ('identity.user', user_persona.context() if user_persona else None),
                 ('voice.frame', voice_style.context() if voice_style else None),
                 ('memory.learned', projection.get('stable')),
@@ -929,6 +929,9 @@ def prepare_request(chat, request, text, *, stamp, persist_user, system_event, r
     tool_rows = chat.recent_tools
     interactions = interaction.read_interactions(chat)
     stable, changing = _runtime_facts(chat, request, stamp, system_event, interactions)
+    persona_text = sync_persona(chat.cfg)
+    request.cfg.persona = persona_text
+    request.cfg._persona_file_id = getattr(chat.cfg, '_persona_file_id', None)
     ongoing = _identity_context(request, stable, chat.profile, chat.user_persona, chat.voice_style)
     request.read_tools, request.experience_entries = reading_tools(tool_schema), []
     request.experience_message = request.experience_original = (

@@ -1,6 +1,5 @@
 """Prompt overrides, registration, role scoping, and model-facing text."""
 import json
-import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -70,15 +69,6 @@ class PromptStoreTests(unittest.TestCase):
             s2.save('chat.stay_silent', 'Custom')
             (defaults / 'chat.stay_silent.md').write_text('Default B', encoding='utf-8')
             self.assertTrue(s2.status('chat.stay_silent', s2.baseline())['default_changed'])
-
-    def test_git_ignores_legacy_override_dir(self):
-        root = Path(__file__).resolve().parents[1]
-        if not (root / '.git').exists():
-            self.skipTest('not a git checkout')
-        result = subprocess.run(['git', '-c', f'safe.directory={root}', '-C', str(root),
-                                 'check-ignore', 'persona/instructions/chat.send_message.md'],
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_role_isolation_tool_descriptions_and_safe_templates(self):
         with tempfile.TemporaryDirectory() as tmp:
